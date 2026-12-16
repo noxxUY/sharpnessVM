@@ -173,6 +173,13 @@ impl ScreenView {
         }
     }
 
+    /// Queues one named key (`down`, `enter`...) to be pressed through the PS/2 keyboard (self-test).
+    pub fn press_named(&mut self, key: &str) {
+        if let Some(t) = scancodes::translate(key, None, false, false) {
+            self.queue.push_back(Action::Press(t));
+        }
+    }
+
     fn drop_picture(&mut self) {
         self.retired.extend(self.image.take());
         self.mode = None;

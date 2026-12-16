@@ -39,7 +39,11 @@ fn key(name: &str) -> Option<(u8, bool)> {
     })
 }
 
-pub fn parse(spec: &str) -> Result<Vec<Step>, String> {
+/// The steps of one `--inject-keys` value (a newtype: clap would read a bare `Vec` as repeated values).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Steps(pub Vec<Step>);
+
+pub fn parse(spec: &str) -> Result<Steps, String> {
     spec.split(',')
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -49,12 +53,13 @@ pub fn parse(spec: &str) -> Result<Vec<Step>, String> {
             }
             key(t).map(|(c, e)| Step::Key(c, e)).ok_or_else(|| format!("unknown key '{t}'"))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(Steps)
 }
 
 /// Runs the steps (a short pause between keys so a polling reader sees each one).
-pub fn run(steps: Vec<Step>, ps2: Ps2Input, control: Arc<VmControl>) {
-    for step in steps {
+pub fn run(steps: Steps, ps2: Ps2Input, control: Arc<VmControl>) {
+    for step in steps.0 {
         if control.is_stopped() {
             return;
         }
@@ -78,7 +83,7 @@ mod tests {
     fn parses_waits_and_keys() {
         let s = parse("wait:1500, down,enter ,2,a,z,m").unwrap();
         assert_eq!(
-            s,
+            s.0,
             [
                 Step::Wait(Duration::from_millis(1500)),
                 Step::Key(0x50, true),
@@ -89,7 +94,7 @@ mod tests {
                 Step::Key(0x32, false),
             ]
         );
-        assert_eq!(parse("0").unwrap(), [Step::Key(0x0B, false)]);
+        assert_eq!(parse("0").unwrap().0, [Step::Key(0x0B, false)]);
         assert!(parse("wait:x").is_err());
         assert!(parse("f13").is_err());
     }

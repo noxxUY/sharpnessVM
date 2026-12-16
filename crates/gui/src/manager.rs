@@ -79,6 +79,8 @@ struct SelfTest {
     since: std::time::Instant,
     /// Screen/keyboard variant (stages 10+).
     screen: bool,
+    /// `--selftest-menu`: drive the firmware boot menu with the PS/2 keyboard (stages 30+).
+    menu: bool,
     cpu_mark: (std::time::Instant, Duration),
     frames_mark: u64,
 }
@@ -135,7 +137,7 @@ impl Render for NewVmForm {
 }
 
 impl Manager {
-    pub fn new(selftest_vm: Option<String>, selftest_screen_vm: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(selftest_vm: Option<String>, selftest_screen_vm: Option<String>, selftest_menu_vm: Option<String>, cx: &mut Context<Self>) -> Self {
         let lib = Arc::new(Library::default_location());
         let _ = std::fs::create_dir_all(lib.root());
         let vms = lib.list();
@@ -150,11 +152,16 @@ impl Manager {
         })
         .detach();
         Self { lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
-            selftest: selftest_screen_vm.map(|vm| (vm, true)).or(selftest_vm.map(|vm| (vm, false))).map(|(vm, screen)| SelfTest {
+            selftest: selftest_menu_vm
+                .map(|vm| (vm, true, true))
+                .or(selftest_screen_vm.map(|vm| (vm, true, false)))
+                .or(selftest_vm.map(|vm| (vm, false, false)))
+                .map(|(vm, screen, menu)| SelfTest {
                 vm,
                 stage: 0,
                 since: std::time::Instant::now(),
                 screen,
+                menu,
                 cpu_mark: (std::time::Instant::now(), Duration::ZERO),
                 frames_mark: 0,
             }) }
@@ -236,7 +243,7 @@ impl Manager {
                 self.selected = Some(st.vm.clone());
                 self.start_inner(cx);
                 println!("selftest: started {}", st.vm);
-                st.stage = 1;
+                st.stage = if st.menu { 30 } else { 1 };
             }
             1 => {
                 if let Some(rt) = rt {
@@ -287,8 +294,9 @@ impl Manager {
                         match s.lit_pixels() {
                             Some((w, h, lit)) if lit > 300 => {
                                 println!("selftest: screen {w}x{h}, {lit} lit pixels (sampled), {} frames so far", s.frames);
-                                if (w, h) != (1024, 768) {
-                                    fail(&format!("unexpected screen mode {w}x{h}"), cx);
+                                let expected = self.vms.iter().find(|v| v.config.name == st.vm).and_then(|v| v.config.resolution().ok()).unwrap_or((1024, 768));
+                                if (w, h) != expected {
+                                    fail(&format!("unexpected screen mode {w}x{h}, the VM is configured for {}x{}", expected.0, expected.1), cx);
                                 }
                                 rt.screen.update(cx, |s, _| s.type_text("root\n"));
                                 println!("selftest: typed root + Enter through the PS/2 keyboard");
@@ -427,6 +435,51 @@ impl Manager {
                     }
                 }
             }
+            30 => {
+                // The firmware menu is on the serial console and drawn on the screen.
+                if let Some(rt) = rt {
+                    let text = rt.terminal.read(cx).screen_text();
+                    let lit = rt.screen.read(cx).lit_pixels();
+                    if text.contains("SharpnessVM boot menu") && lit.is_some_and(|(_, _, n)| n > 300) {
+                        let (w, h, n) = lit.unwrap();
+                        println!("selftest: boot menu on the serial console and on the screen ({w}x{h}, {n} lit pixels sampled)");
+                        self.save_screenshots(cx, &st.vm, "boot-menu-1");
+                        rt.screen.update(cx, |s, _| s.press_named("down"));
+                        println!("selftest: pressed Down on the PS/2 keyboard");
+                        st.stage = 31;
+                        st.since = std::time::Instant::now();
+                    }
+                }
+            }
+            31 => {
+                if let Some(rt) = rt {
+                    let text = rt.terminal.read(cx).screen_text();
+                    if text.contains("> 2) ") {
+                        println!("selftest: the menu moved to entry 2");
+                        self.save_screenshots(cx, &st.vm, "boot-menu-2");
+                        rt.screen.update(cx, |s, _| s.press_named("enter"));
+                        println!("selftest: pressed Enter on the PS/2 keyboard");
+                        st.stage = 32;
+                        st.since = std::time::Instant::now();
+                    } else if elapsed > Duration::from_secs(15) {
+                        fail("Down did not move the menu selection", cx);
+                    }
+                }
+            }
+            32 => {
+                if let Some(rt) = rt {
+                    let text = rt.terminal.read(cx).screen_text();
+                    if text.contains("Kernel command line") && text.contains("entry=two") {
+                        println!("selftest: MENU_OK the second entry booted (kernel command line has entry=two)");
+                        self.stop(cx);
+                        st.stage = 3;
+                    } else if text.contains("Kernel command line") {
+                        fail("the kernel booted, but not the second entry", cx);
+                    } else if elapsed > Duration::from_secs(40) {
+                        fail("the second entry did not boot", cx);
+                    }
+                }
+            }
             3 => {
                 if rt.is_some_and(|r| r.state == RunState::Stopped) {
                     println!("selftest: stopped ({})", rt.and_then(|r| r.note.clone()).unwrap_or_default());
@@ -437,6 +490,26 @@ impl Manager {
             _ => {}
         }
         self.selftest = Some(st);
+    }
+
+    /// Self-test helper: this window (via `PrintWindow`) and the guest framebuffer as PNGs.
+    fn save_screenshots(&self, cx: &mut Context<Self>, vm: &str, name: &str) {
+        let dir = std::path::Path::new("docs/screenshots");
+        match crate::capture::save_own_window_png(&dir.join(format!("gui-{name}.png"))) {
+            Ok(()) => println!("selftest: saved docs/screenshots/gui-{name}.png (own window)"),
+            Err(e) => println!("selftest: window screenshot failed: {e:#}"),
+        }
+        let Some(rt) = self.runtimes.get(vm) else { return };
+        let screen = rt.screen.read(cx);
+        if let (Some(m), Some(display)) = (screen.mode(), screen.display_handle()) {
+            let mut raw = Vec::new();
+            if display.scanout().is_some_and(|sc| sc.copy_packed(&mut raw)) {
+                match crate::capture::save_bgrx_png(&dir.join(format!("guest-{name}.png")), m.width, m.height, &raw) {
+                    Ok(()) => println!("selftest: saved docs/screenshots/guest-{name}.png (guest framebuffer)"),
+                    Err(e) => println!("selftest: guest screenshot failed: {e:#}"),
+                }
+            }
+        }
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {

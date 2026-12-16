@@ -70,7 +70,7 @@ enum Command {
         /// Test hook: type keys on the PS/2 keyboard once the VM runs, e.g. `wait:3000,down,enter`.
         /// Steps: `wait:MS`, `up down left right home end enter esc backspace space tab`, `0`-`9`, `a`-`z`.
         #[arg(long, hide = true, value_name = "STEPS", value_parser = keys::parse)]
-        inject_keys: Option<Vec<keys::Step>>,
+        inject_keys: Option<keys::Steps>,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
