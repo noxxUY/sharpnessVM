@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hv", "crates/vmm", "crates/devices", "crates/acpi", "crates/cli", "crates/disk", "crates/library"]
+members = ["crates/hv", "crates/vmm", "crates/devices", "crates/acpi", "crates/cli", "crates/disk", "crates/library", "crates/gui"]
 # The firmware is built for x86_64-unknown-none and has its own workspace.
 exclude = ["crates/firmware"]
 
