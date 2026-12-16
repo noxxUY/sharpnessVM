@@ -56,6 +56,10 @@ enum Command {
         /// Start the VM without the std-VGA display (the guest is serial-only).
         #[arg(long)]
         no_display: bool,
+        /// Screen size, e.g. 1280x720 (default 1024x768): used by the firmware's GOP and, through the
+        /// virtual monitor's EDID, by the guest's display driver.
+        #[arg(long, value_name = "WxH", value_parser = parse_resolution)]
+        resolution: Option<(u32, u32)>,
         /// Forward a host port to the guest: `tcp:127.0.0.1:2222-:22` (repeatable).
         #[arg(long = "hostfwd", value_parser = parse_hostfwd)]
         hostfwd: Vec<vmm::HostFwd>,
@@ -82,6 +86,12 @@ fn parse_hostfwd(s: &str) -> Result<vmm::HostFwd, String> {
         host: std::net::SocketAddr::new(haddr, hport.parse().map_err(|_| bad())?),
         guest_port: gport.parse().map_err(|_| bad())?,
     })
+}
+
+fn parse_resolution(s: &str) -> Result<(u32, u32), String> {
+    let (w, h) = devices::edid::parse_resolution(s)?;
+    devices::edid::check_resolution(w, h, devices::bochs::VRAM_SIZE)?;
+    Ok((w, h))
 }
 
 fn parse_size(s: &str) -> Result<u64, String> {
@@ -114,7 +124,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, hostfwd, pointer_demo } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, hostfwd, pointer_demo } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -161,6 +171,7 @@ fn real_main() -> Result<i32> {
                         doorbells,
                         enlightenments: !no_enlightenments,
                         display: !no_display,
+                        resolution,
                         net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
                     },
                 )?;

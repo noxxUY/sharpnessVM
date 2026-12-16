@@ -1,6 +1,6 @@
 //! Bochs/QEMU "std VGA" display (PCI `1234:1111`), dispi interface only.
 //!
-//! * BAR0: 16 MiB linear framebuffer, backed by host memory that the VMM maps into the guest
+//! * BAR0: 32 MiB linear framebuffer, backed by host memory that the VMM maps into the guest
 //!   (no exits on pixel writes). The mapping follows the BAR through [`PciFunction::bar_moved`].
 //! * BAR2: 4 KiB MMIO, laid out like QEMU's `bochs-display`: dispi registers at `0x500`
 //!   (register `n` at `0x500 + 2n`), QEMU extended registers at `0x600`, VGA port window at
@@ -17,7 +17,8 @@ use crate::pci::{BarSpec, PciFunction, PciIds};
 
 pub const VENDOR: u16 = 0x1234;
 pub const DEVICE: u16 = 0x1111;
-pub const VRAM_SIZE: u64 = 16 << 20;
+/// Holds two 2560x1440x32 frames (or 1920x1080 with room to spare).
+pub const VRAM_SIZE: u64 = 32 << 20;
 pub const MMIO_SIZE: u64 = 4096;
 pub const BAR_FB: u8 = 0;
 pub const BAR_MMIO: u8 = 2;
@@ -71,6 +72,8 @@ struct Inner {
 
 struct Shared {
     memory: Arc<FbMemory>,
+    /// EDID block read through BAR2 `0x000..0x080`.
+    edid: [u8; 128],
     inner: Mutex<Inner>,
     generation: AtomicU64,
 }
@@ -216,8 +219,14 @@ pub struct BochsDisplay {
 
 impl BochsDisplay {
     pub fn new(mapper: Arc<dyn MemoryMapper>) -> (Self, Arc<dyn Display>) {
+        Self::with_preferred(mapper, crate::edid::DEFAULT_RESOLUTION)
+    }
+
+    /// `preferred` is the size the guest's driver should pick (advertised through the EDID).
+    pub fn with_preferred(mapper: Arc<dyn MemoryMapper>, preferred: (u32, u32)) -> (Self, Arc<dyn Display>) {
         let shared = Arc::new(Shared {
             memory: Arc::new(FbMemory::new(VRAM_SIZE as usize)),
+            edid: crate::edid::generate(preferred.0, preferred.1),
             inner: Mutex::new(Inner { regs: Regs { id: DISPI_ID5, bpp: 32, ..Default::default() }, mode: None, offset: 0 }),
             generation: AtomicU64::new(0),
         });
@@ -261,6 +270,12 @@ impl PciFunction for BochsDisplay {
         if bar != BAR_MMIO {
             // BAR0 is normally mapped as memory and never reaches us; read as zero if it does.
             data.fill(0);
+            return;
+        }
+        if offset < self.shared.edid.len() as u64 {
+            for (i, b) in data.iter_mut().enumerate() {
+                *b = self.shared.edid.get(offset as usize + i).copied().unwrap_or(0);
+            }
             return;
         }
         let v = (self.shared.read32(offset & !3) as u64) >> ((offset & 3) * 8);
@@ -334,7 +349,7 @@ mod tests {
     fn id_and_vram_size() {
         let (mut d, _) = BochsDisplay::new(Arc::new(Recorder::default()));
         assert_eq!(r(&mut d, INDEX_ID), DISPI_ID5);
-        assert_eq!(r(&mut d, INDEX_VIDEO_MEMORY_64K), 256);
+        assert_eq!(r(&mut d, INDEX_VIDEO_MEMORY_64K), 512);
         let mut b = [0u8; 4];
         d.bar_read(BAR_MMIO, 0x600, &mut b);
         assert_eq!(u32::from_le_bytes(b), 8);
@@ -368,7 +383,7 @@ mod tests {
         assert_eq!(unsafe { d.shared.memory.as_ptr().read() }, 0xAA);
         set_mode(&mut d, 1024, 768, 0);
         assert_eq!(unsafe { d.shared.memory.as_ptr().read() }, 0);
-        // 16000 x 12000 x 4 bytes does not fit in 16 MiB.
+        // 16000 x 12000 x 4 bytes does not fit in the video memory.
         w(&mut d, INDEX_ENABLE, 0);
         w(&mut d, INDEX_XRES, 16000);
         w(&mut d, INDEX_YRES, 12000);
@@ -405,5 +420,33 @@ mod tests {
             rec.0.lock().unwrap().as_slice(),
             &[(true, 0xC100_0000), (false, 0xC100_0000), (true, 0xC200_0000), (false, 0xC200_0000)]
         );
+    }
+
+    #[test]
+    fn edid_is_readable_and_follows_the_preferred_mode() {
+        let (mut d, _) = BochsDisplay::with_preferred(Arc::new(Recorder::default()), (1280, 720));
+        let mut e = [0u8; 128];
+        // Byte-wise, like memcpy_fromio.
+        for (i, b) in e.iter_mut().enumerate() {
+            let mut x = [0u8];
+            d.bar_read(BAR_MMIO, i as u64, &mut x);
+            *b = x[0];
+        }
+        assert_eq!(e, crate::edid::generate(1280, 720));
+        // 32-bit reads agree.
+        let mut q = [0u8; 4];
+        d.bar_read(BAR_MMIO, 54, &mut q);
+        assert_eq!(&q[..], &e[54..58]);
+        // Past the EDID, the old layout is intact.
+        d.bar_read(BAR_MMIO, 0x600, &mut q);
+        assert_eq!(u32::from_le_bytes(q), 8);
+    }
+
+    #[test]
+    fn a_1920x1080_double_buffer_fits() {
+        let (mut d, disp) = BochsDisplay::new(Arc::new(Recorder::default()));
+        set_mode(&mut d, 1920, 1080, 0);
+        assert_eq!(disp.scanout().unwrap().mode.stride, 7680);
+        assert!(r(&mut d, INDEX_VIRT_HEIGHT) >= 2 * 1080, "virt height {}", r(&mut d, INDEX_VIRT_HEIGHT));
     }
 }

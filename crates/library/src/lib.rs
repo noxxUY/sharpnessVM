@@ -29,11 +29,26 @@ pub struct VmConfig {
     pub firmware: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_timeout_ms: Option<u32>,
+    /// Screen size as `"WIDTHxHEIGHT"`; absent = 1024x768.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 impl VmConfig {
+    /// The screen size of the VM (default 1024x768).
+    pub fn resolution(&self) -> Result<(u32, u32)> {
+        match &self.resolution {
+            None => Ok(devices::edid::DEFAULT_RESOLUTION),
+            Some(s) => {
+                let (w, h) = devices::edid::parse_resolution(s).map_err(anyhow::Error::msg)?;
+                devices::edid::check_resolution(w, h, devices::bochs::VRAM_SIZE).map_err(anyhow::Error::msg)?;
+                Ok((w, h))
+            }
+        }
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None }
+        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None }
     }
 }
 
@@ -97,6 +112,7 @@ fn validate(c: &VmConfig) -> Result<()> {
     validate_name(&c.name)?;
     ensure!(c.memory_mib >= 16, "la memoria mínima es 16 MiB");
     ensure!((1..=64).contains(&c.cpus), "la cantidad de CPUs tiene que estar entre 1 y 64");
+    c.resolution()?;
     Ok(())
 }
 
@@ -124,6 +140,8 @@ pub struct NewVm {
     /// Create an Alpine boot disk (downloads Alpine on first use).
     pub alpine_disk: bool,
     pub disk_size_mib: u64,
+    /// Screen size, `None` = the default (1024x768).
+    pub resolution: Option<(u32, u32)>,
 }
 
 pub struct Library {
@@ -185,6 +203,7 @@ impl Library {
         let mut config = VmConfig::new(opts.name.clone());
         config.memory_mib = opts.memory_mib;
         config.cpus = opts.cpus;
+        config.resolution = opts.resolution.map(|(w, h)| format!("{w}x{h}"));
         validate(&config)?;
         let dir = self.vm_dir(&opts.name);
         if dir.exists() {
@@ -229,7 +248,7 @@ mod tests {
     use super::*;
 
     fn opts(name: &str) -> NewVm {
-        NewVm { name: name.into(), memory_mib: 512, cpus: 2, alpine_disk: false, disk_size_mib: 1024 }
+        NewVm { name: name.into(), memory_mib: 512, cpus: 2, alpine_disk: false, disk_size_mib: 1024, resolution: None }
     }
 
     #[test]
@@ -281,5 +300,29 @@ mod tests {
         let mut vm = Vm { dir: "C:/vms/a".into(), config: VmConfig::new("a") };
         vm.config.firmware = Some("fw.bin".into());
         assert_eq!(vm.firmware_path(), PathBuf::from("C:/vms/a/fw.bin"));
+    }
+
+    #[test]
+    fn resolution_default_roundtrip_and_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::new(tmp.path());
+        let vm = lib.create(opts("def"), &mut |_| {}).unwrap();
+        assert_eq!(vm.config.resolution().unwrap(), (1024, 768));
+        // The default is not written to vm.toml (old files stay valid and new ones stay small).
+        assert!(!std::fs::read_to_string(tmp.path().join("def").join(VM_FILE)).unwrap().contains("resolution"));
+        let mut o = opts("wide");
+        o.resolution = Some((1920, 1080));
+        let vm = lib.create(o, &mut |_| {}).unwrap();
+        assert_eq!(vm.config.resolution.as_deref(), Some("1920x1080"));
+        assert_eq!(lib.load("wide").unwrap().config.resolution().unwrap(), (1920, 1080));
+        let mut bad = opts("bad");
+        bad.resolution = Some((100, 100));
+        assert!(lib.create(bad, &mut |_| {}).is_err());
+        // A hand-edited vm.toml with garbage is rejected on save, not silently used.
+        let mut vm = lib.load("wide").unwrap();
+        vm.config.resolution = Some("big".into());
+        assert!(lib.save(&vm).is_err());
+        vm.config.resolution = Some("1280 x 720".into());
+        assert_eq!(vm.config.resolution().unwrap(), (1280, 720));
     }
 }

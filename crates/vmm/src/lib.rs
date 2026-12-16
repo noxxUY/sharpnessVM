@@ -52,6 +52,9 @@ pub struct MachineConfig {
     pub net: Option<net::UserNetConfig>,
     /// Bochs/QEMU std-VGA display (PCI `1234:1111`); `false` leaves the VM without a screen.
     pub display: bool,
+    /// Screen size the firmware's GOP starts in and the guest's DRM driver prefers (EDID).
+    /// `None` = 1024x768. Only meaningful with `display`.
+    pub resolution: Option<(u32, u32)>,
 }
 
 /// Backs a device's host memory with a guest-physical mapping (video memory behind a PCI BAR).
@@ -213,6 +216,11 @@ impl<H: Hypervisor> Machine<H> {
             bail!("firmware image must be 1 byte..16 MiB, got {} bytes", cfg.firmware.len());
         }
 
+        let resolution = cfg.resolution.unwrap_or(devices::edid::DEFAULT_RESOLUTION);
+        if cfg.display {
+            devices::edid::check_resolution(resolution.0, resolution.1, devices::bochs::VRAM_SIZE).map_err(anyhow::Error::msg)?;
+        }
+
         let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments })?);
         let control = Arc::new(VmControl::new());
 
@@ -317,7 +325,7 @@ impl<H: Hypervisor> Machine<H> {
             None => None,
         };
         let display = if cfg.display {
-            let (function, display) = devices::bochs::BochsDisplay::new(Arc::new(VmMapper(vm.clone())));
+            let (function, display) = devices::bochs::BochsDisplay::with_preferred(Arc::new(VmMapper(vm.clone())), resolution);
             pci.lock().unwrap().add(Box::new(function));
             Some(display)
         } else {
@@ -341,6 +349,11 @@ impl<H: Hypervisor> Machine<H> {
         let mut fw_cfg = devices::fw_cfg::FwCfg::new(cfg.cpus as u16);
         fw_cfg.add_file("etc/e820", devices::fw_cfg::e820(&e820));
         fw_cfg.add_file("opt/sharpnessvm/platform", platform_blob(cfg.cpus));
+        if cfg.display {
+            let mut r = resolution.0.to_le_bytes().to_vec();
+            r.extend(resolution.1.to_le_bytes());
+            fw_cfg.add_file("opt/sharpnessvm/resolution", r);
+        }
         if let Some(t) = cfg.boot_timeout_ms {
             fw_cfg.add_file("opt/sharpnessvm/boot-timeout", t.to_le_bytes().to_vec());
         }

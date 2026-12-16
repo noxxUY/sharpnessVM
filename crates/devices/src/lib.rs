@@ -6,6 +6,7 @@ pub mod cmos;
 pub mod control;
 pub mod debug;
 pub mod display;
+pub mod edid;
 pub mod fw_cfg;
 pub mod i8042;
 pub mod ioapic;

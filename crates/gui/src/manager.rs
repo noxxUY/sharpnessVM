@@ -97,6 +97,7 @@ struct NewVmForm {
     name: Entity<InputState>,
     memory: Entity<InputState>,
     cpus: Entity<InputState>,
+    resolution: Entity<InputState>,
     alpine: bool,
 }
 
@@ -108,6 +109,13 @@ impl Render for NewVmForm {
             .child(h_flex().items_center().child(label("Nombre")).child(div().flex_1().child(Input::new(&self.name))))
             .child(h_flex().items_center().child(label("Memoria (MiB)")).child(div().flex_1().child(Input::new(&self.memory))))
             .child(h_flex().items_center().child(label("CPUs")).child(div().flex_1().child(Input::new(&self.cpus))))
+            .child(h_flex().items_center().child(label("Resolución")).child(div().flex_1().child(Input::new(&self.resolution))))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Tamaño de la pantalla, por ejemplo 800x600, 1280x720, 1280x1024 o 1920x1080."),
+            )
             .child(
                 Checkbox::new("alpine")
                     .label("Crear disco con Alpine Linux")
@@ -521,6 +529,7 @@ impl Manager {
             name: cx.new(|cx| InputState::new(window, cx).default_value("Alpine").placeholder("Nombre de la VM")),
             memory: cx.new(|cx| InputState::new(window, cx).default_value("1024")),
             cpus: cx.new(|cx| InputState::new(window, cx).default_value("1")),
+            resolution: cx.new(|cx| InputState::new(window, cx).default_value("1024x768").placeholder("1024x768")),
             alpine: true,
         });
         let this = cx.entity();
@@ -533,9 +542,15 @@ impl Manager {
                 .child(form.clone())
                 .footer(footer("Crear", false))
                 .on_ok(move |_, window, cx| {
-                    let (name, mem, cpus, alpine) = {
+                    let (name, mem, cpus, res, alpine) = {
                         let f = form_for_ok.read(cx);
-                        (f.name.read(cx).value().to_string(), f.memory.read(cx).value().to_string(), f.cpus.read(cx).value().to_string(), f.alpine)
+                        (
+                            f.name.read(cx).value().to_string(),
+                            f.memory.read(cx).value().to_string(),
+                            f.cpus.read(cx).value().to_string(),
+                            f.resolution.read(cx).value().to_string(),
+                            f.alpine,
+                        )
                     };
                     let parsed = (|| -> Result<NewVm, String> {
                         library::validate_name(name.trim()).map_err(|e| e.to_string())?;
@@ -547,7 +562,14 @@ impl Manager {
                         if !(1..=64).contains(&cpus) {
                             return Err("Las CPUs tienen que estar entre 1 y 64".into());
                         }
-                        Ok(NewVm { name: name.trim().to_string(), memory_mib, cpus, alpine_disk: alpine, disk_size_mib: 1024 })
+                        let resolution = if res.trim().is_empty() {
+                            None
+                        } else {
+                            let (w, h) = devices::edid::parse_resolution(&res)?;
+                            devices::edid::check_resolution(w, h, devices::bochs::VRAM_SIZE)?;
+                            Some((w, h))
+                        };
+                        Ok(NewVm { name: name.trim().to_string(), memory_mib, cpus, alpine_disk: alpine, disk_size_mib: 1024, resolution })
                     })();
                     match parsed {
                         Ok(opts) => {

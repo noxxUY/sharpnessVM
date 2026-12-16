@@ -76,6 +76,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
             Ok(DiskConfig { backend: Arc::new(f), read_only: d.read_only })
         })
         .collect::<Result<Vec<_>>>()?;
+    let resolution = cfg.resolution().map_err(|e| anyhow::anyhow!("Resolución inválida en vm.toml: {e:#}"))?;
     let whp = Whp::new().context("Windows Hypervisor Platform no está disponible")?;
     // A guest reset rebuilds the machine with the same disks (like pressing the reset button).
     loop {
@@ -93,6 +94,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 enlightenments: true,
                 net: Some(vmm::UserNetConfig::default()),
                 display: true,
+                resolution: Some(resolution),
             },
         )?;
         let _ = ev.send(Event::Ready {
