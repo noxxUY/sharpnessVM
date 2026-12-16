@@ -11,7 +11,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
-use gpui::prelude::*;
+
 
 pub const W: u32 = 1024;
 pub const H: u32 = 768;
@@ -30,7 +30,6 @@ struct Window1s {
     build_ns: u64,
     upload_ns: u64,
     max_paint_ns: u64,
-    produce_ns: u64,
 }
 
 pub struct FbDemo {

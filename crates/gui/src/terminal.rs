@@ -1,6 +1,7 @@
 //! Serial console: `alacritty_terminal` grid + a GPUI view that paints it and forwards keys.
 
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
@@ -23,15 +24,24 @@ const SCROLLBACK: usize = 5000;
 pub const DEFAULT_COLS: usize = 80;
 pub const DEFAULT_ROWS: usize = 25;
 
+/// COM1 input of the running machine; empty until the VM is built.
+pub type SharedInput = Arc<Mutex<Option<SerialInput>>>;
+
+fn push_input(input: &SharedInput, bytes: &[u8]) {
+    if let Some(i) = input.lock().unwrap().as_ref() {
+        i.push(bytes);
+    }
+}
+
 struct Listener {
-    input: SerialInput,
+    input: SharedInput,
 }
 
 impl EventListener for Listener {
     fn send_event(&self, event: TermEvent) {
         // Answers to terminal queries (cursor position reports etc.) go back to the guest.
         if let TermEvent::PtyWrite(s) = event {
-            self.input.push(s.as_bytes());
+            push_input(&self.input, s.as_bytes());
         }
     }
 }
@@ -56,7 +66,7 @@ impl Dimensions for Size {
 pub struct TerminalView {
     term: Term<Listener>,
     parser: Processor<StdSyncHandler>,
-    input: SerialInput,
+    input: SharedInput,
     rx: Receiver<Vec<u8>>,
     focus: FocusHandle,
     cols: usize,
@@ -66,7 +76,7 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(input: SerialInput, rx: Receiver<Vec<u8>>, cx: &mut Context<Self>) -> Self {
+    pub fn new(input: SharedInput, rx: Receiver<Vec<u8>>, cx: &mut Context<Self>) -> Self {
         let size = Size { cols: DEFAULT_COLS, rows: DEFAULT_ROWS };
         let config = Config { scrolling_history: SCROLLBACK, ..Config::default() };
         let term = Term::new(config, &size, Listener { input: input.clone() });
@@ -102,6 +112,7 @@ impl TerminalView {
     }
 
     /// Feeds bytes directly (used by tests and local notices).
+    #[allow(dead_code)]
     pub fn feed(&mut self, bytes: &[u8]) {
         self.received += bytes.len() as u64;
         self.parser.advance(&mut self.term, bytes);
@@ -137,10 +148,29 @@ impl TerminalView {
         let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
         if let Some(bytes) = to_vt(&key, app_cursor) {
             self.term.scroll_display(Scroll::Bottom);
-            self.input.push(&bytes);
+            push_input(&self.input, &bytes);
             cx.stop_propagation();
             cx.notify();
         }
+    }
+}
+
+impl TerminalView {
+    /// Visible screen as text, one line per row (for the self-test).
+    pub fn screen_text(&self) -> String {
+        let grid = self.term.grid();
+        (0..self.rows)
+            .map(|r| {
+                let line: String = (0..self.cols).map(|c| grid[Line(r as i32)][Column(c)].c).collect();
+                line.trim_end().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("
+")
+    }
+
+    pub fn focus_handle_pub(&self) -> FocusHandle {
+        self.focus.clone()
     }
 }
 

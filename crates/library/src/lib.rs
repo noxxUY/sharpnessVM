@@ -84,8 +84,11 @@ pub fn default_firmware_path() -> PathBuf {
     PathBuf::from("crates/firmware/target").join(FIRMWARE_FILE)
 }
 
-/// `%USERPROFILE%\SharpnessVM`.
+/// `%USERPROFILE%\SharpnessVM` (override with the `SHARPNESSVM_HOME` environment variable).
 pub fn default_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("SHARPNESSVM_HOME") {
+        return PathBuf::from(p);
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
     home.unwrap_or_else(|| PathBuf::from(".")).join("SharpnessVM")
 }
