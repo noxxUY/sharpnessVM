@@ -1,28 +1,36 @@
 # `net`
 
-`VirtioNet` implements modern virtio-net with receive queue 0, transmit queue 1,
-a 12-byte virtio-net header, configurable MAC, and link status.
+User-mode (slirp-style) networking for SharpnessVM: no TAP driver, no admin rights.
 
-`attach(mac, config, mem, irq)` constructs the virtio PCI function and starts a
-network worker. Insert the returned `VirtioHandle<VirtioNet>` into the PCI bus
-(the handle implements `PciFunction`) and retain the returned `NetHandle` until
-the VM stops. The worker polls smoltcp every 2 ms, injects outgoing Ethernet
-frames into virtio RX, and calls `notify(0)` so guest buffers are processed.
-Guest transmit frames enter the same `UserNet` instance through `FrameBackend`.
+Guest view: `10.0.2.15/24`, gateway `10.0.2.2`, DNS `10.0.2.3`.
 
 ```rust
-let (net_function, net_lifetime) = net::attach(
-    mac,
-    net::UserNetConfig::default(),
-    guest_memory.clone(),
-    irq_sink.clone(),
-);
-pci_bus.add_function(net_function);
-// Keep net_lifetime in the VM object; dropping it joins the worker.
+let (function, net_lifetime) = net::attach(mac, net::UserNetConfig::default(), mem, irq)?;
+pci.add(Box::new(function));   // keep `net_lifetime` for the VM's lifetime; dropping it joins the worker
 ```
 
-`UserNet` currently provides a smoltcp Ethernet interface and guest/host frame
-handoff. DHCP service, DNS forwarding, TCP/UDP NAT, ICMP gateway responses,
-host port forwarding, Windows resolver discovery, and end-to-end guest access
-are not implemented yet. This is a transport and poller foundation, not yet a
-complete user-mode NAT.
+CLI: `--net user` (default), `--no-net`, `--hostfwd tcp:127.0.0.1:2222-:22` (repeatable).
+
+## What it does
+
+| Feature | How |
+|---|---|
+| DHCP | Hand-rolled server (`dhcp.rs`): offer/ack/nak/inform, lease 1 day, mask, router, DNS, broadcast, MTU. Works with busybox `udhcpc`. |
+| DNS | UDP to `10.0.2.3:53` is relayed to the host's first IPv4 resolver (`GetNetworkParams`, refreshed every 30 s; falls back to 1.1.1.1). `UserNetConfig::dns_upstream` overrides it. TCP to `10.0.2.3:53` goes to the same resolver. |
+| TCP | The guest's SYN is held while a host `TcpStream` connects (10 s timeout). On success smoltcp (any-IP, a listener per destination) accepts the guest side and a pump moves bytes both ways; smoltcp's windows give back-pressure. On failure the guest gets a RST (connection refused). FIN/RST are propagated in both directions. |
+| UDP | NAT by hand, one host socket per (guest port, destination) flow, 60 s idle timeout (15 s for DNS). Replies larger than the MTU are IP-fragmented. |
+| ICMP | Echo to `10.0.2.2`/`10.0.2.3` is answered locally. Echo to other hosts uses `IcmpSendEcho` (no admin). |
+| Port forward | `HostFwd { host, guest_port }`: the host listens, each accepted connection is opened by smoltcp from `10.0.2.2` to `10.0.2.15:guest_port`. |
+| Host access | The guest reaches the host's loopback services through `10.0.2.2` (like QEMU). |
+
+The worker thread blocks in `mio` (IOCP/AFD) on host sockets and a waker that the virtio TX path
+fires, with a timeout from `smoltcp::Interface::poll_delay`; idle CPU is ~0.
+
+## Limits / not implemented
+
+- TCP forwards only (no UDP `hostfwd`), IPv4 only, no IPv6.
+- Guest→host IP fragments are dropped (not reassembled); non-DHCP broadcast/multicast is dropped.
+- ICMP to external hosts: only echo; TTL-expired / unreachable replies are not reported (no traceroute),
+  a failed ping just times out. Pings go through the Windows ICMP service (can be blocked by firewalls).
+- At most 1024 TCP connections, 512 UDP flows, 16 concurrent pings.
+- virtio-net has no offloads (no TSO/GSO/checksum offload): one Ethernet frame per descriptor chain.
