@@ -32,6 +32,12 @@ enum Command {
         /// Boot menu timeout passed to the firmware, in milliseconds.
         #[arg(long)]
         boot_timeout: Option<u32>,
+        /// Raw disk image attached as virtio-blk (repeatable, in boot order).
+        #[arg(long = "disk")]
+        disks: Vec<PathBuf>,
+        /// Attach disks read-only.
+        #[arg(long)]
+        read_only: bool,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
@@ -67,7 +73,18 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only } => {
+            let disks = disks
+                .iter()
+                .map(|p| {
+                    let f = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(!read_only)
+                        .open(p)
+                        .with_context(|| format!("opening disk {}", p.display()))?;
+                    Ok(vmm::DiskConfig { backend: std::sync::Arc::new(f), read_only })
+                })
+                .collect::<Result<Vec<_>>>()?;
             let rom = std::fs::read(&firmware).with_context(|| format!("reading {}", firmware.display()))?;
             let debugcon_out: Box<dyn std::io::Write + Send> = match debugcon {
                 Some(p) => Box::new(std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?),
@@ -83,6 +100,7 @@ fn real_main() -> Result<i32> {
                     serial_out: Box::new(std::io::stdout()),
                     debugcon_out,
                     boot_timeout_ms: boot_timeout,
+                    disks,
                 },
             )?;
             let input = machine.serial_input();

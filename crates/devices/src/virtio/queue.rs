@@ -1,0 +1,166 @@
+//! Split virtqueue (virtio 1.x §2.7).
+
+use crate::mem::{BadAddress, GuestMemoryAccess, GuestMemoryExt, barrier};
+
+pub const DESC_F_NEXT: u16 = 1;
+pub const DESC_F_WRITE: u16 = 2;
+pub const DESC_F_INDIRECT: u16 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Descriptor {
+    pub addr: u64,
+    pub len: u32,
+    /// Device-writable (guest receives data here).
+    pub write: bool,
+}
+
+/// One request: the head index (returned in the used ring) and its flattened buffers.
+#[derive(Debug, Clone)]
+pub struct DescChain {
+    pub head: u16,
+    pub descs: Vec<Descriptor>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum QueueError {
+    #[error(transparent)]
+    Memory(#[from] BadAddress),
+    #[error("malformed descriptor chain: {0}")]
+    Malformed(&'static str),
+}
+
+#[derive(Debug, Clone)]
+pub struct Queue {
+    pub max_size: u16,
+    pub size: u16,
+    pub ready: bool,
+    pub desc_table: u64,
+    pub avail_ring: u64,
+    pub used_ring: u64,
+    pub msix_vector: u16,
+    next_avail: u16,
+    next_used: u16,
+}
+
+impl Queue {
+    pub fn new(max_size: u16) -> Self {
+        Self {
+            max_size,
+            size: max_size,
+            ready: false,
+            desc_table: 0,
+            avail_ring: 0,
+            used_ring: 0,
+            msix_vector: 0xFFFF,
+            next_avail: 0,
+            next_used: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.max_size);
+    }
+
+    fn read_desc(mem: &dyn GuestMemoryAccess, table: u64, i: u16) -> Result<(u64, u32, u16, u16), BadAddress> {
+        let base = table + i as u64 * 16;
+        Ok((mem.read_u64(base)?, mem.read_u32(base + 8)?, mem.read_u16(base + 12)?, mem.read_u16(base + 14)?))
+    }
+
+    /// Takes the next available chain, if any.
+    pub fn pop(&mut self, mem: &dyn GuestMemoryAccess) -> Result<Option<DescChain>, QueueError> {
+        if !self.ready || self.size == 0 {
+            return Ok(None);
+        }
+        let avail_idx = mem.read_u16(self.avail_ring + 2)?;
+        if avail_idx == self.next_avail {
+            return Ok(None);
+        }
+        barrier(); // read ring entries only after seeing the index
+        let slot = self.next_avail % self.size;
+        let head = mem.read_u16(self.avail_ring + 4 + slot as u64 * 2)?;
+        self.next_avail = self.next_avail.wrapping_add(1);
+
+        let mut descs = Vec::new();
+        let (mut table, mut table_len, mut i) = (self.desc_table, self.size, head);
+        let mut budget = self.size as usize + 1;
+        loop {
+            if i >= table_len {
+                return Err(QueueError::Malformed("descriptor index out of range"));
+            }
+            budget = budget.checked_sub(1).ok_or(QueueError::Malformed("descriptor loop"))?;
+            let (addr, len, flags, next) = Self::read_desc(mem, table, i)?;
+            if flags & DESC_F_INDIRECT != 0 {
+                if table != self.desc_table || len % 16 != 0 || len == 0 {
+                    return Err(QueueError::Malformed("bad indirect descriptor"));
+                }
+                table = addr;
+                table_len = (len / 16) as u16;
+                budget = table_len as usize + 1;
+                i = 0;
+                continue;
+            }
+            descs.push(Descriptor { addr, len, write: flags & DESC_F_WRITE != 0 });
+            if flags & DESC_F_NEXT == 0 {
+                break;
+            }
+            i = next;
+        }
+        Ok(Some(DescChain { head, descs }))
+    }
+
+    /// Returns a chain to the driver with `len` bytes written into its writable buffers.
+    pub fn push_used(&mut self, mem: &dyn GuestMemoryAccess, head: u16, len: u32) -> Result<(), QueueError> {
+        let slot = self.next_used % self.size;
+        let entry = self.used_ring + 4 + slot as u64 * 8;
+        mem.write_u32(entry, head as u32)?;
+        mem.write_u32(entry + 4, len)?;
+        self.next_used = self.next_used.wrapping_add(1);
+        barrier(); // entry visible before the index
+        mem.write_u16(self.used_ring + 2, self.next_used)?;
+        Ok(())
+    }
+
+    /// Whether the driver asked not to be interrupted (VIRTQ_AVAIL_F_NO_INTERRUPT).
+    pub fn interrupts_suppressed(&self, mem: &dyn GuestMemoryAccess) -> bool {
+        barrier();
+        mem.read_u16(self.avail_ring).map(|f| f & 1 != 0).unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::TestMemory;
+
+    #[test]
+    fn pop_chain_and_push_used() {
+        let mem = TestMemory::new(0x10000);
+        let mut q = Queue::new(8);
+        q.desc_table = 0x1000;
+        q.avail_ring = 0x2000;
+        q.used_ring = 0x3000;
+        q.ready = true;
+        // desc 0 -> desc 1 (writable)
+        let d = |i: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let b = 0x1000 + i * 16;
+            mem.write_bytes(b, &addr.to_le_bytes()).unwrap();
+            mem.write_u32(b + 8, len).unwrap();
+            mem.write_u16(b + 12, flags).unwrap();
+            mem.write_u16(b + 14, next).unwrap();
+        };
+        d(0, 0x4000, 16, DESC_F_NEXT, 1);
+        d(1, 0x5000, 512, DESC_F_WRITE, 0);
+        mem.write_u16(0x2004, 0).unwrap(); // ring[0] = head 0
+        mem.write_u16(0x2002, 1).unwrap(); // idx = 1
+        let c = q.pop(&mem).unwrap().unwrap();
+        assert_eq!(c.head, 0);
+        assert_eq!(c.descs, vec![
+            Descriptor { addr: 0x4000, len: 16, write: false },
+            Descriptor { addr: 0x5000, len: 512, write: true }
+        ]);
+        assert!(q.pop(&mem).unwrap().is_none());
+        q.push_used(&mem, 0, 513).unwrap();
+        assert_eq!(mem.read_u16(0x3002).unwrap(), 1);
+        assert_eq!(mem.read_u32(0x3008).unwrap(), 513);
+    }
+}

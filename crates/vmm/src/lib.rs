@@ -9,9 +9,14 @@ use std::thread;
 
 use anyhow::{Context, Result, bail};
 use devices::bus::{Bus, SharedDevice};
+use devices::ioapic::{ApicMessage, IoApic};
+use devices::irq::InterruptSink;
+use devices::pci::{PciConfigIo, PciEcam, PciMmioWindow, PciRoot};
 use devices::serial::{Serial, SerialInput};
+use devices::virtio::VirtioPci;
+use devices::virtio::blk::{BlockBackend, VirtioBlk};
 use devices::{StopReason, VmControl};
-use hv::{Exit, Hypervisor, MemFlags, Vcpu, Vm, VmConfig};
+use hv::{Exit, Hypervisor, Interrupt, MemFlags, Vcpu, Vm, VmConfig};
 use memory::{GuestMemory, HostRegion};
 
 pub const LOW_RAM_LIMIT: u64 = 0xB000_0000;
@@ -35,6 +40,35 @@ pub struct MachineConfig {
     pub serial_out: Box<dyn Write + Send>,
     pub debugcon_out: Box<dyn Write + Send>,
     pub boot_timeout_ms: Option<u32>,
+    pub disks: Vec<DiskConfig>,
+}
+
+pub struct DiskConfig {
+    pub backend: Arc<dyn BlockBackend>,
+    pub read_only: bool,
+}
+
+/// Routes device interrupts: GSIs through the IOAPIC model, MSIs straight to the hypervisor.
+struct IrqRouter {
+    ioapic: Arc<Mutex<IoApic>>,
+    deliver: devices::ioapic::Deliver,
+}
+
+impl InterruptSink for IrqRouter {
+    fn msi(&self, address: u64, data: u32) {
+        if let Some(m) = ApicMessage::from_msi(address, data) {
+            (self.deliver)(m);
+        }
+    }
+    fn set_gsi(&self, gsi: u32, level: bool) {
+        self.ioapic.lock().unwrap().set_irq(gsi as usize, level);
+    }
+}
+
+impl devices::mem::GuestMemoryAccess for GuestMemory {
+    fn host_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+        GuestMemory::host_ptr(self, gpa, len)
+    }
 }
 
 pub struct Machine<H: Hypervisor> {
@@ -96,16 +130,54 @@ impl<H: Hypervisor> Machine<H> {
                 .with_context(|| format!("mapping guest memory at {:#x}", r.gpa))?;
         }
 
+        let memory = Arc::new(memory);
+
+        // Interrupts.
+        let vm_for_irq = vm.clone();
+        let deliver: devices::ioapic::Deliver = Arc::new(move |m: ApicMessage| {
+            let irq = Interrupt {
+                vector: m.vector,
+                destination: m.destination,
+                logical_destination: m.logical,
+                level_triggered: m.level,
+                asserted: true,
+            };
+            if let Err(e) = vm_for_irq.inject_interrupt(irq) {
+                log::error!("interrupt injection failed: {e}");
+            }
+        });
+        let ioapic = Arc::new(Mutex::new(IoApic::new(deliver.clone())));
+        let irq: Arc<dyn InterruptSink> = Arc::new(IrqRouter { ioapic: ioapic.clone(), deliver });
+
         // Devices.
         let mut pio = Bus::new();
-        let mmio = Bus::new();
-        let (serial, serial_input) = Serial::new(cfg.serial_out);
-        pio.insert(0x3F8, 8, shared(serial));
+        let mut mmio = Bus::new();
+        let (mut serial, serial_input) = Serial::new(cfg.serial_out);
+        let irq4 = irq.clone();
+        serial.set_irq(Box::new(move |level| irq4.set_gsi(4, level)));
+        let serial = Arc::new(Mutex::new(serial));
+        let serial_for_input = serial.clone();
+        serial.lock().unwrap().set_input_notify(move || serial_for_input.lock().unwrap().update_irq());
+        pio.insert(0x3F8, 8, serial);
         pio.insert(0x70, 2, shared(devices::cmos::Cmos::new()));
         pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(cfg.debugcon_out)));
         pio.insert(0x501, 1, shared(devices::debug::DebugExit::new(control.clone())));
         pio.insert(PM_BASE as u64, 0x80, shared(devices::pm::AcpiPm::new(control.clone())));
         pio.insert(0xCF9, 1, shared(devices::pm::ResetPort::new(control.clone())));
+        mmio.insert(IOAPIC_BASE, 0x1000, ioapic);
+
+        let pci = Arc::new(Mutex::new(PciRoot::new()));
+        let mem_access: Arc<dyn devices::mem::GuestMemoryAccess> = memory.clone();
+        for (i, d) in cfg.disks.into_iter().enumerate() {
+            let blk = VirtioBlk::new(d.backend, d.read_only, &format!("sharpnessvm-disk{i}"));
+            pci.lock().unwrap().add(Box::new(VirtioPci::new(blk, mem_access.clone(), irq.clone())));
+        }
+        // 0xCF8 is a dword register but 0xCF9 is the reset port: claim 0xCF8 alone and 0xCFC..0xCFF.
+        pio.insert(0xCF8, 1, shared(PciConfigIo(pci.clone())));
+        pio.insert(0xCFC, 4, Arc::new(Mutex::new(PciConfigIoData(pci.clone()))));
+        mmio.insert(ECAM_BASE, 0x1000_0000, shared(PciEcam(pci.clone())));
+        mmio.insert(MMIO32_BASE, MMIO32_END - MMIO32_BASE, shared(PciMmioWindow { root: pci.clone(), base: MMIO32_BASE }));
+        mmio.insert(MMIO64_BASE, MMIO64_SIZE, shared(PciMmioWindow { root: pci, base: MMIO64_BASE }));
 
         let mut fw_cfg = devices::fw_cfg::FwCfg::new(cfg.cpus as u16);
         fw_cfg.add_file("etc/e820", devices::fw_cfg::e820(&e820));
@@ -126,7 +198,7 @@ impl<H: Hypervisor> Machine<H> {
             mmio: Arc::new(mmio),
             control,
             serial_input,
-            _memory: Arc::new(memory),
+            _memory: memory,
         })
     }
 
@@ -218,4 +290,17 @@ fn platform_blob(cpus: u32) -> Vec<u8> {
     }
     v.extend(PM_BASE.to_le_bytes());
     v
+}
+
+/// The data half of config mechanism #1, registered separately because 0xCF9 sits
+/// between the address register (0xCF8, a dword) and the data port.
+struct PciConfigIoData(devices::pci::SharedPci);
+
+impl devices::Device for PciConfigIoData {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        PciConfigIo(self.0.clone()).read(4 + offset, data)
+    }
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        PciConfigIo(self.0.clone()).write(4 + offset, data)
+    }
 }

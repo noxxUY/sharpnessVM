@@ -20,7 +20,7 @@ pub type IrqFn = Box<dyn Fn(bool) + Send>;
 struct Shared {
     rx: VecDeque<u8>,
     /// Set by the input side when bytes arrive, so the device can raise its IRQ.
-    notify: Option<Box<dyn Fn() + Send>>,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Host-side handle to type into the guest's serial port.
@@ -29,16 +29,14 @@ pub struct SerialInput(Arc<Mutex<Shared>>);
 
 impl SerialInput {
     pub fn push(&self, bytes: &[u8]) {
+        // Call the notifier without holding the queue lock: it re-enters the device.
         let notify = {
             let mut s = self.0.lock().unwrap();
             s.rx.extend(bytes);
-            s.notify.is_some()
+            s.notify.clone()
         };
-        if notify {
-            let s = self.0.lock().unwrap();
-            if let Some(f) = &s.notify {
-                f();
-            }
+        if let Some(f) = notify {
+            f();
         }
     }
 }
@@ -84,8 +82,8 @@ impl Serial {
         self.irq = Some(irq);
     }
 
-    pub fn set_input_notify(&self, f: impl Fn() + Send + 'static) {
-        self.shared.lock().unwrap().notify = Some(Box::new(f));
+    pub fn set_input_notify(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.shared.lock().unwrap().notify = Some(Arc::new(f));
     }
 
     fn rx_ready(&self) -> bool {
