@@ -53,6 +53,9 @@ enum Command {
         /// Use the smaller Alpine netboot payload instead of the offline virt ISO.
         #[arg(long)]
         netboot: bool,
+        /// Extra boot menu entry with the same kernel and initrd: `NAME;TITLE;CMDLINE` (repeatable).
+        #[arg(long = "entry", value_parser = parse_entry)]
+        entries: Vec<disk::ExtraEntry>,
     },
     Ls {
         image: PathBuf,
@@ -122,6 +125,7 @@ fn main() -> Result<()> {
             version,
             cmdline,
             netboot,
+            entries,
         } => {
             let mut spec = BootDiskSpec::new(out, size);
             if netboot {
@@ -142,6 +146,7 @@ fn main() -> Result<()> {
                 spec.initrd_esp_path = "\\alpine\\initramfs-virt".into();
                 spec.cmdline = cmdline.unwrap_or_else(|| ALPINE_CMDLINE.into());
             }
+            spec.extra_entries = entries;
             create_boot_disk(&spec)?;
         }
         Command::Ls { image, path } => {
