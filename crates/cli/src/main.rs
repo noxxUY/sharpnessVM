@@ -39,9 +39,10 @@ enum Command {
         /// Attach disks read-only.
         #[arg(long)]
         read_only: bool,
-        /// Disable hypervisor doorbells for virtio notifications (debugging).
+        /// Use hypervisor doorbells for virtio notifications. Off by default: with one
+        /// request in flight, waking a host thread costs more than a vCPU exit.
         #[arg(long)]
-        no_doorbells: bool,
+        doorbells: bool,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
@@ -77,7 +78,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, no_doorbells } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -120,7 +121,7 @@ fn real_main() -> Result<i32> {
                             .iter()
                             .map(|d| vmm::DiskConfig { backend: d.backend.clone(), read_only: d.read_only })
                             .collect(),
-                        doorbells: !no_doorbells,
+                        doorbells,
                     },
                 )?;
                 target.attach(machine.serial_input(), machine.control());
