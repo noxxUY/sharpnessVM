@@ -17,7 +17,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, Corners, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, Styled, Window, canvas, div, point, px, rgb, size,
+    RenderImage, ScrollDelta, ScrollEvent, Styled, Window, canvas, div, point, px, rgb, size,
 };
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -292,7 +292,7 @@ impl ScreenView {
         p.buttons(self.mouse_buttons);
     }
 
-    fn on_scroll(&mut self, ev: &ScrollWheelEvent) {
+    fn on_wheel(&mut self, ev: &ScrollEvent) {
         let (Some(p), Some(_)) = (&self.pointer, self.tablet_pos(ev.position)) else { return };
         // One notch = one line (Windows sends 120 units per notch as 3 lines; pixel deltas use 40 px).
         let lines = match ev.delta {
@@ -450,7 +450,7 @@ impl Render for ScreenView {
                 cx.listener(|this, ev: &MouseDownEvent, _w, _cx| this.on_mouse_button(MouseButton::Middle, ev.position, true)),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, _cx| this.on_mouse_move(ev)))
-            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _w, _cx| this.on_scroll(ev)))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, _cx| this.on_wheel(ev)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Left, ev.position, false)))
             .on_mouse_up(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Right, ev.position, false)))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Middle, ev.position, false)))

@@ -82,6 +82,7 @@ u16 pm_base          = 0x600
 | `00:01.0 …` | virtio devices, **modern only** (virtio 1.x): vendor `0x1AF4`, device `0x1040 + virtio_id` (blk = `0x1042`, net = `0x1041`). Virtio PCI capabilities (common/notify/isr/device cfg) in a **64-bit memory BAR (BAR4)**. MSI-X table in the same BAR |
 
 | `00:xx.0` (after the virtio devices) | **Display**, Bochs/QEMU "std VGA" (dispi interface): vendor `0x1234`, device `0x1111`, revision 2, class `03/00/00`. Absent with `--no-display`. See "Display" below |
+| `00:xx.0` (after the display) | **virtio-input tablet** (`1af4:1052`), absent with `--no-display`. See "Input" below |
 
 The firmware enumerates bus 0, sizes and assigns BARs, enables memory decoding and bus mastering.
 Linux re-uses the firmware's assignments. Interrupts for virtio: MSI-X (preferred); INTx not wired.
@@ -124,6 +125,23 @@ controller translation to set 1 enabled by default (command byte `0x47`, bit 6),
 Mouse: standard 3-byte packets after `F4`. Controller commands: `20 60 A7 A8 A9 AA AB AD AE C0 D0 D1 D2 D3 D4 E0`,
 `FE` (pulse reset line) resets the VM. The host injects keys as set 1 codes (`Ps2Input::key`) and mouse motion
 (`Ps2Input::mouse`).
+
+### virtio-input tablet (PCI `1af4:1052`, virtio id 18)
+
+An **absolute pointer** next to the PS/2 mouse, present whenever the display is (absent with `--no-display`). It is
+what makes the host cursor and the guest pointer agree without capturing the mouse (like VirtualBox mouse integration).
+Implementation: `crates/devices/src/virtio/input.rs`; class `09/80/00`; two queues (0 eventq, 1 statusq), `VIRTIO_F_VERSION_1` only.
+- Config space (`select`/`subsel` at offsets 0/1, `size` at 2, union at 8): `ID_NAME` = "SharpnessVM Tablet", `ID_SERIAL` empty,
+  `ID_DEVIDS` = bus `BUS_VIRTUAL`, vendor `0x1AF4`, `PROP_BITS` empty, `EV_BITS`: `EV_KEY` {`BTN_LEFT`,`BTN_RIGHT`,`BTN_MIDDLE`},
+  `EV_REL` {`REL_WHEEL`}, `EV_ABS` {`ABS_X`,`ABS_Y`}; `ABS_INFO` for both axes: min 0, max 32767.
+- eventq delivers 8-byte `virtio_input_event`s (type, code, value; groups end with `EV_SYN`). The statusq is drained and ignored.
+- Host side: `PointerInput` (`abs(x, y)`, `buttons(mask)`, `wheel(delta)`, cloneable, any thread), obtained from
+  `Machine::pointer_input()`. Events wait in a queue (max 1024) until the guest has eventq buffers; a pending motion is replaced
+  by a newer one, button/wheel events are never dropped. Each call wakes the queue itself, the guest does not need to notify.
+  A guest reset builds a new machine and therefore a new `PointerInput`; a driver reset clears the queue.
+- Guest: Alpine's `virtio_input` module is loaded by mdev from the PCI modalias (no image change needed); the device shows up in
+  `/proc/bus/input/devices` as `Name="SharpnessVM Tablet"` with `ABS=3 KEY=70000 REL=100`.
+- Test hook: `sharpnessvm run --pointer-demo <secs>` (hidden) injects moves, a click and wheel notches every 500 ms after `<secs>`.
 
 ## ACPI
 

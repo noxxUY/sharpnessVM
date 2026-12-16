@@ -17,12 +17,20 @@ A running VM has two tabs: **Pantalla** (the Bochs/std-VGA framebuffer, see `doc
 - Click the screen to capture the keyboard; keys go to the guest's i8042 as set 1 scancodes (`scancodes.rs`). Printable keys
   are matched by the character they produce, so a Spanish/Latin American host layout types the right characters into the
   guest's US keymap. Shift/Ctrl/Alt are tracked from modifier changes; everything is released when the view loses focus.
-- Not wired: mouse (the device exists, the GUI does not capture the pointer yet) and host keys Windows reserves
-  (Alt+Tab, Win...).
+- **Mouse without capture**: the host cursor over the picture drives the guest's virtio-input absolute tablet (see
+  `docs/platform.md`). `screen.rs` remembers the rectangle where `paint` drew the (letterboxed) picture, converts the position
+  inside it to `0..32767` and sends `abs`; positions over the black bars are ignored. Left/right/middle buttons and the wheel
+  (one notch per line, pixel deltas at 40 px) are forwarded; left click still focuses the screen for the keyboard. A button
+  release is always forwarded, even after dragging out of the picture, so nothing sticks. The PS/2 mouse is untouched. A guest
+  reset re-attaches the new tablet through `ScreenView::attach`, like the display and the PS/2 input.
+- Not wired: host keys Windows reserves (Alt+Tab, Win...).
 - `--selftest-screen <vm>`: boots the VM, waits for the login prompt on COM1 and for pixels on the screen, types `root`
   and an `echo PS2_OK_$((6*7)) > /dev/ttyS0` through the PS/2 keyboard, expects `PS2_OK_42` on the serial console, saves
   `docs/screenshots/gui-pantalla.png` (this window, via `PrintWindow`) and `guest-screen.png` (framebuffer), then makes the
-  guest scroll its console for 8 s and prints fps and per-frame costs.
+  guest scroll its console for 8 s and prints fps and per-frame costs. Before that it checks the mouse path: the guest
+  reads 5 events from `/dev/input/event1` and reports them on COM1; the test moves the pointer to the centre of the painted
+  picture and clicks through the same functions the mouse handlers call, and expects `ABS_X`/`ABS_Y` = 16383/16384 and `BTN_LEFT` down
+  (`POINTER_OK`). It does not touch the real cursor.
 
 
 ## Framebuffer prototype (1024x768 BGRA, 60 fps producer, `paint_image` + `drop_image`)
