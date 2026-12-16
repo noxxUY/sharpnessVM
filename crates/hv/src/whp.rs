@@ -1,0 +1,378 @@
+#![allow(non_upper_case_globals)]
+//! Windows Hypervisor Platform backend.
+
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::sync::Arc;
+
+use iced_x86::Register;
+use windows::Win32::System::Hypervisor::*;
+
+use crate::mmio::{self, MmioOp, Source};
+use crate::{Error, Exit, Hypervisor, Interrupt, MemFlags, Regs, Result, Vcpu, VcpuKicker, Vm, VmConfig};
+
+fn api<T>(op: &'static str, r: windows::core::Result<T>) -> Result<T> {
+    r.map_err(|source| Error::Api { op, source })
+}
+
+/// Entry point of the WHP backend.
+pub struct Whp;
+
+impl Whp {
+    /// Checks that the Windows Hypervisor Platform feature is enabled.
+    pub fn new() -> Result<Self> {
+        let mut cap = WHV_CAPABILITY::default();
+        let mut written = 0u32;
+        let r = unsafe {
+            WHvGetCapability(
+                WHvCapabilityCodeHypervisorPresent,
+                &mut cap as *mut _ as *mut c_void,
+                size_of::<WHV_CAPABILITY>() as u32,
+                Some(&mut written),
+            )
+        };
+        match r {
+            Ok(()) if unsafe { cap.HypervisorPresent.as_bool() } => Ok(Whp),
+            Ok(()) => Err(Error::Unavailable(
+                "Windows Hypervisor Platform is not enabled. Run in an elevated PowerShell: \
+                 Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform"
+                    .into(),
+            )),
+            Err(e) => Err(Error::Unavailable(format!("WHvGetCapability failed: {e}"))),
+        }
+    }
+}
+
+impl Hypervisor for Whp {
+    type Vm = WhpVm;
+
+    fn create_vm(&self, config: &VmConfig) -> Result<WhpVm> {
+        let handle = api("WHvCreatePartition", unsafe { WHvCreatePartition() })?;
+        let partition = Arc::new(Partition(handle));
+        let set = |code, data: *const c_void, size: usize, op| {
+            api(op, unsafe { WHvSetPartitionProperty(handle, code, data, size as u32) })
+        };
+        set(
+            WHvPartitionPropertyCodeProcessorCount,
+            &config.cpu_count as *const u32 as *const c_void,
+            size_of::<u32>(),
+            "set ProcessorCount",
+        )?;
+        let apic_mode = WHvX64LocalApicEmulationModeXApic;
+        set(
+            WHvPartitionPropertyCodeLocalApicEmulationMode,
+            &apic_mode as *const _ as *const c_void,
+            size_of::<WHV_X64_LOCAL_APIC_EMULATION_MODE>(),
+            "set LocalApicEmulationMode",
+        )?;
+        api("WHvSetupPartition", unsafe { WHvSetupPartition(handle) })?;
+        Ok(WhpVm { partition })
+    }
+}
+
+struct Partition(WHV_PARTITION_HANDLE);
+
+// WHP partition handles may be used from any thread; per-VP calls are serialized by
+// giving each `WhpVcpu` to exactly one thread.
+unsafe impl Send for Partition {}
+unsafe impl Sync for Partition {}
+
+impl Drop for Partition {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = WHvDeletePartition(self.0);
+        }
+    }
+}
+
+pub struct WhpVm {
+    partition: Arc<Partition>,
+}
+
+impl Vm for WhpVm {
+    type Vcpu = WhpVcpu;
+
+    unsafe fn map_memory(&self, gpa: u64, host: *mut u8, size: u64, flags: MemFlags) -> Result<()> {
+        let mut f = WHvMapGpaRangeFlagNone.0;
+        if flags.read {
+            f |= WHvMapGpaRangeFlagRead.0;
+        }
+        if flags.write {
+            f |= WHvMapGpaRangeFlagWrite.0;
+        }
+        if flags.exec {
+            f |= WHvMapGpaRangeFlagExecute.0;
+        }
+        api("WHvMapGpaRange", unsafe {
+            WHvMapGpaRange(self.partition.0, host as *const c_void, gpa, size, WHV_MAP_GPA_RANGE_FLAGS(f))
+        })
+    }
+
+    fn create_vcpu(&self, index: u32) -> Result<WhpVcpu> {
+        api("WHvCreateVirtualProcessor", unsafe { WHvCreateVirtualProcessor(self.partition.0, index, 0) })?;
+        let vcpu = WhpVcpu { partition: self.partition.clone(), index, pending: None };
+        if index == 0 {
+            // WHP's initial state uses the legacy alias CS.base = 0xF0000. Use the real
+            // architectural reset state so the first fetch is at 0xFFFF_FFF0 (top of the ROM).
+            let mut cs = vcpu.get(&[WHvX64RegisterCs])?[0];
+            cs.Segment.Base = 0xFFFF_0000;
+            cs.Segment.Selector = 0xF000;
+            api("WHvSetVirtualProcessorRegisters", unsafe {
+                WHvSetVirtualProcessorRegisters(self.partition.0, index, &WHvX64RegisterCs, 1, &cs)
+            })?;
+        }
+        Ok(vcpu)
+    }
+
+    fn inject_interrupt(&self, irq: Interrupt) -> Result<()> {
+        if irq.level_triggered && !irq.asserted {
+            // WHP has no deassert; the line state lives in our IOAPIC model.
+            return Ok(());
+        }
+        // Bitfield: Type:8 (0 = fixed), DestinationMode:4, TriggerMode:4.
+        let bitfield = (irq.logical_destination as u64) << 8 | (irq.level_triggered as u64) << 12;
+        let ctl = WHV_INTERRUPT_CONTROL { _bitfield: bitfield, Destination: irq.destination, Vector: irq.vector as u32 };
+        api("WHvRequestInterrupt", unsafe {
+            WHvRequestInterrupt(self.partition.0, &ctl, size_of::<WHV_INTERRUPT_CONTROL>() as u32)
+        })
+    }
+}
+
+/// What the VMM still has to supply after a read exit.
+#[derive(Debug, Clone, Copy)]
+enum PendingRead {
+    Io { size: u8, rax: u64, next_rip: u64 },
+    Mmio { dst: Register, size: u8, sign_extend: bool, next_rip: u64 },
+}
+
+pub struct WhpVcpu {
+    partition: Arc<Partition>,
+    index: u32,
+    pending: Option<PendingRead>,
+}
+
+const GPR_NAMES: [WHV_REGISTER_NAME; 16] = [
+    WHvX64RegisterRax,
+    WHvX64RegisterRcx,
+    WHvX64RegisterRdx,
+    WHvX64RegisterRbx,
+    WHvX64RegisterRsp,
+    WHvX64RegisterRbp,
+    WHvX64RegisterRsi,
+    WHvX64RegisterRdi,
+    WHvX64RegisterR8,
+    WHvX64RegisterR9,
+    WHvX64RegisterR10,
+    WHvX64RegisterR11,
+    WHvX64RegisterR12,
+    WHvX64RegisterR13,
+    WHvX64RegisterR14,
+    WHvX64RegisterR15,
+];
+
+fn gpr_name(reg: Register) -> Result<WHV_REGISTER_NAME> {
+    let full = reg.full_register();
+    let idx = (full as u32).wrapping_sub(Register::RAX as u32) as usize;
+    GPR_NAMES.get(idx).copied().ok_or_else(|| Error::Unsupported(format!("MMIO with register {reg:?}")))
+}
+
+impl WhpVcpu {
+    fn get(&self, names: &[WHV_REGISTER_NAME]) -> Result<Vec<WHV_REGISTER_VALUE>> {
+        let mut values = vec![WHV_REGISTER_VALUE::default(); names.len()];
+        api("WHvGetVirtualProcessorRegisters", unsafe {
+            WHvGetVirtualProcessorRegisters(
+                self.partition.0,
+                self.index,
+                names.as_ptr(),
+                names.len() as u32,
+                values.as_mut_ptr(),
+            )
+        })?;
+        Ok(values)
+    }
+
+    fn set(&self, regs: &[(WHV_REGISTER_NAME, u64)]) -> Result<()> {
+        let names: Vec<_> = regs.iter().map(|r| r.0).collect();
+        let values: Vec<_> = regs.iter().map(|r| WHV_REGISTER_VALUE { Reg64: r.1 }).collect();
+        api("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(
+                self.partition.0,
+                self.index,
+                names.as_ptr(),
+                names.len() as u32,
+                values.as_ptr(),
+            )
+        })
+    }
+
+    fn get64(&self, name: WHV_REGISTER_NAME) -> Result<u64> {
+        Ok(unsafe { self.get(&[name])?[0].Reg64 })
+    }
+
+    fn handle_io(&mut self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
+        let io = unsafe { &ctx.Anonymous.IoPortAccess };
+        let info = unsafe { io.AccessInfo.AsUINT32 };
+        let is_write = info & 1 != 0;
+        let size = ((info >> 1) & 0x7) as u8;
+        let string_op = info & (1 << 4) != 0;
+        let next_rip = ctx.VpContext.Rip + (ctx.VpContext._bitfield & 0xF) as u64;
+        if string_op {
+            return Err(Error::Unsupported(format!(
+                "string I/O (ins/outs) on port {:#x} at rip {:#x}",
+                io.PortNumber, ctx.VpContext.Rip
+            )));
+        }
+        if is_write {
+            self.set(&[(WHvX64RegisterRip, next_rip)])?;
+            let mask = if size >= 4 { 0xFFFF_FFFF } else { (1u64 << (size * 8)) - 1 };
+            Ok(Exit::IoOut { port: io.PortNumber, size, data: (io.Rax & mask) as u32 })
+        } else {
+            self.pending = Some(PendingRead::Io { size, rax: io.Rax, next_rip });
+            Ok(Exit::IoIn { port: io.PortNumber, size })
+        }
+    }
+
+    fn handle_mmio(&mut self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
+        let mem = unsafe { &ctx.Anonymous.MemoryAccess };
+        let access_type = unsafe { mem.AccessInfo.AsUINT32 } & 0x3;
+        let rip = ctx.VpContext.Rip;
+        if access_type == 2 {
+            return Ok(Exit::Shutdown(format!("guest executed unmapped memory at gpa {:#x} (rip {rip:#x})", mem.Gpa)));
+        }
+        let bytes = &mem.InstructionBytes[..mem.InstructionByteCount as usize];
+        if bytes.is_empty() {
+            return Err(Error::Unsupported(format!("MMIO at {:#x} without instruction bytes", mem.Gpa)));
+        }
+        let attrs = unsafe { ctx.VpContext.Cs.Anonymous.Attributes };
+        let bitness = if attrs & (1 << 13) != 0 {
+            64
+        } else if attrs & (1 << 14) != 0 {
+            32
+        } else {
+            16
+        };
+        let decoded = mmio::decode(bytes, bitness, rip).map_err(|e| Error::Unsupported(format!("{e} at rip {rip:#x}")))?;
+        let next_rip = rip + decoded.len as u64;
+        match decoded.op {
+            MmioOp::Store { src, size } => {
+                let value = match src {
+                    Source::Imm(v) => v,
+                    Source::Reg(r) => mmio::read_register(r, self.get64(gpr_name(r)?)?),
+                };
+                self.set(&[(WHvX64RegisterRip, next_rip)])?;
+                let data = mmio::extend(value, size, false);
+                Ok(Exit::MmioWrite { gpa: mem.Gpa, size, data })
+            }
+            MmioOp::Load { dst, size, sign_extend } => {
+                self.pending = Some(PendingRead::Mmio { dst, size, sign_extend, next_rip });
+                Ok(Exit::MmioRead { gpa: mem.Gpa, size })
+            }
+        }
+    }
+}
+
+impl Vcpu for WhpVcpu {
+    fn run(&mut self) -> Result<Exit> {
+        if let Some(p) = self.pending {
+            return Err(Error::Unsupported(format!("run() called with an uncompleted read: {p:?}")));
+        }
+        let mut ctx = WHV_RUN_VP_EXIT_CONTEXT::default();
+        api("WHvRunVirtualProcessor", unsafe {
+            WHvRunVirtualProcessor(
+                self.partition.0,
+                self.index,
+                &mut ctx as *mut _ as *mut c_void,
+                size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
+            )
+        })?;
+        match ctx.ExitReason {
+            WHvRunVpExitReasonX64IoPortAccess => self.handle_io(&ctx),
+            WHvRunVpExitReasonMemoryAccess => self.handle_mmio(&ctx),
+            WHvRunVpExitReasonX64Halt => Ok(Exit::Halt),
+            WHvRunVpExitReasonCanceled => Ok(Exit::Canceled),
+            WHvRunVpExitReasonUnrecoverableException => {
+                Ok(Exit::Shutdown(format!("triple fault / unrecoverable exception at rip {:#x}", ctx.VpContext.Rip)))
+            }
+            WHvRunVpExitReasonInvalidVpRegisterValue => Ok(Exit::Shutdown("invalid VP register state".into())),
+            other => Ok(Exit::Shutdown(format!("unhandled WHP exit reason {} at rip {:#x}", other.0, ctx.VpContext.Rip))),
+        }
+    }
+
+    fn complete_read(&mut self, value: u64) -> Result<()> {
+        match self.pending.take() {
+            Some(PendingRead::Io { size, rax, next_rip }) => {
+                let new = match size {
+                    1 => (rax & !0xFF) | (value & 0xFF),
+                    2 => (rax & !0xFFFF) | (value & 0xFFFF),
+                    _ => value & 0xFFFF_FFFF,
+                };
+                self.set(&[(WHvX64RegisterRax, new), (WHvX64RegisterRip, next_rip)])
+            }
+            Some(PendingRead::Mmio { dst, size, sign_extend, next_rip }) => {
+                let name = gpr_name(dst)?;
+                let old = self.get64(name)?;
+                let v = mmio::extend(value, size, sign_extend);
+                self.set(&[(name, mmio::merge_register(dst, old, v)), (WHvX64RegisterRip, next_rip)])
+            }
+            None => Err(Error::Unsupported("complete_read without a pending read".into())),
+        }
+    }
+
+    fn regs(&self) -> Result<Regs> {
+        let mut names = GPR_NAMES.to_vec();
+        names.extend([
+            WHvX64RegisterRip,
+            WHvX64RegisterRflags,
+            WHvX64RegisterCr0,
+            WHvX64RegisterCr3,
+            WHvX64RegisterCr4,
+            WHvX64RegisterEfer,
+            WHvX64RegisterCs,
+        ]);
+        let v = self.get(&names)?;
+        let r = |i: usize| unsafe { v[i].Reg64 };
+        let cs = unsafe { v[22].Segment };
+        Ok(Regs {
+            rax: r(0),
+            rcx: r(1),
+            rdx: r(2),
+            rbx: r(3),
+            rsp: r(4),
+            rbp: r(5),
+            rsi: r(6),
+            rdi: r(7),
+            r8: r(8),
+            r9: r(9),
+            r10: r(10),
+            r11: r(11),
+            r12: r(12),
+            r13: r(13),
+            r14: r(14),
+            r15: r(15),
+            rip: r(16),
+            rflags: r(17),
+            cr0: r(18),
+            cr3: r(19),
+            cr4: r(20),
+            efer: r(21),
+            cs_selector: cs.Selector,
+            cs_base: cs.Base,
+        })
+    }
+
+    fn kicker(&self) -> VcpuKicker {
+        let partition = self.partition.clone();
+        let index = self.index;
+        VcpuKicker::new(move || unsafe {
+            let _ = WHvCancelRunVirtualProcessor(partition.0, index, 0);
+        })
+    }
+}
+
+impl Drop for WhpVcpu {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = WHvDeleteVirtualProcessor(self.partition.0, self.index);
+        }
+    }
+}
