@@ -12,21 +12,21 @@ Initializing worker threads...
 Threads started!
 
 CPU speed:
-    events per second:  1714.40
+    events per second:  1748.78
 
 General statistics:
     total time:                          30.0007s
-    total number of events:              51435
+    total number of events:              52466
 
 Latency (ms):
          min:                                    0.46
-         avg:                                    0.58
-         max:                                    8.13
+         avg:                                    0.57
+         max:                                    6.60
          95th percentile:                        0.84
-         sum:                                29962.47
+         sum:                                29972.43
 
 Threads fairness:
-    events (avg/stddev):           51435.0000/0.00
-    execution time (avg/stddev):   29.9625/0.00
+    events (avg/stddev):           52466.0000/0.00
+    execution time (avg/stddev):   29.9724/0.00
 
 # 

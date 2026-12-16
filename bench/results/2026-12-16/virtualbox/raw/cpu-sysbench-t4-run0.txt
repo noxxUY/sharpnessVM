@@ -1,0 +1,33 @@
+sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Prime numbers limit: 20000
+
+Initializing worker threads...
+
+Threads started!
+
+CPU speed:
+    events per second:  7266.35[  181.546990] watchdog: BUG: soft lockup - CPU#1 stuck for 28s! [sysbench:2211]
+
+
+General statistics:
+    total time:                          30.0006s
+    total number of events:              217998
+
+Latency (ms):
+         min:                                    0.45
+         avg:                                    0.55
+         max:                                   31.43
+         95th percentile:                        0.86
+         sum:                               119927.18
+
+Threads fairness:
+    events (avg/stddev):           54499.5000/452.79
+    execution time (avg/stddev):   29.9818/0.00
+
+# 

@@ -4,78 +4,78 @@
    {
     "threads": 1.0,
     "max_prime": 20000.0,
-    "events": 23905.0,
-    "wall_s": 10.001,
-    "events_per_s": 2390.25,
-    "max_event_ms": 3.84
+    "events": 23424.0,
+    "wall_s": 10.0,
+    "events_per_s": 2342.37,
+    "max_event_ms": 4.14
    },
    {
     "threads": 1.0,
     "max_prime": 20000.0,
-    "events": 23892.0,
-    "wall_s": 10.001,
-    "events_per_s": 2388.92,
-    "max_event_ms": 0.98
+    "events": 24143.0,
+    "wall_s": 10.0,
+    "events_per_s": 2414.27,
+    "max_event_ms": 17.0
    },
    {
     "threads": 1.0,
     "max_prime": 20000.0,
-    "events": 24037.0,
-    "wall_s": 10.001,
-    "events_per_s": 2403.53,
-    "max_event_ms": 3.85
+    "events": 23073.0,
+    "wall_s": 10.0,
+    "events_per_s": 2307.27,
+    "max_event_ms": 3.02
    }
   ],
   "primebench_t4": [
    {
     "threads": 4.0,
     "max_prime": 20000.0,
-    "events": 66573.0,
-    "wall_s": 10.001,
-    "events_per_s": 6656.85,
-    "max_event_ms": 18.0
+    "events": 70517.0,
+    "wall_s": 10.0,
+    "events_per_s": 7051.4,
+    "max_event_ms": 13.01
    },
    {
     "threads": 4.0,
     "max_prime": 20000.0,
-    "events": 89797.0,
-    "wall_s": 10.001,
-    "events_per_s": 8978.91,
-    "max_event_ms": 1.43
+    "events": 75543.0,
+    "wall_s": 10.0,
+    "events_per_s": 7553.93,
+    "max_event_ms": 17.42
    },
    {
     "threads": 4.0,
     "max_prime": 20000.0,
-    "events": 74957.0,
-    "wall_s": 10.001,
-    "events_per_s": 7495.0,
-    "max_event_ms": 12.8
+    "events": 64417.0,
+    "wall_s": 10.003,
+    "events_per_s": 6439.56,
+    "max_event_ms": 8.67
    }
   ],
   "primebench_t12": [
    {
     "threads": 12.0,
     "max_prime": 20000.0,
-    "events": 150324.0,
-    "wall_s": 10.004,
-    "events_per_s": 15026.56,
-    "max_event_ms": 17.9
+    "events": 151104.0,
+    "wall_s": 10.001,
+    "events_per_s": 15109.48,
+    "max_event_ms": 7.67
    },
    {
     "threads": 12.0,
     "max_prime": 20000.0,
-    "events": 146571.0,
-    "wall_s": 10.005,
-    "events_per_s": 14650.45,
-    "max_event_ms": 31.74
+    "events": 154072.0,
+    "wall_s": 10.001,
+    "events_per_s": 15406.32,
+    "max_event_ms": 4.58
    },
    {
     "threads": 12.0,
     "max_prime": 20000.0,
-    "events": 137380.0,
-    "wall_s": 10.003,
-    "events_per_s": 13733.85,
-    "max_event_ms": 73.29
+    "events": 154442.0,
+    "wall_s": 10.001,
+    "events_per_s": 15443.14,
+    "max_event_ms": 4.55
    }
   ]
  },

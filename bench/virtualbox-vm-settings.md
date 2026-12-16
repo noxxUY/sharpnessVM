@@ -45,7 +45,13 @@ With VirtualBox on WHP the guest **froze completely** every few minutes of load 
 interrupt, no serial/network traffic; `VBoxManage controlvm pause` + `resume` brings it back immediately). It happened with
 `paravirt-provider` kvm, hyperv and none, with `nohz=off`, and with and without a VMSVGA adapter. Our harness prints a heartbeat byte
 from the guest every second and, when it stops for 5 s, pauses and resumes the VM; a measurement during which that happened is
-thrown away and repeated. SharpnessVM never froze in any run. The number of interventions is saved in each `results.json`
+thrown away and repeated. SharpnessVM never froze in any run. In the final VirtualBox run (one guest session per section) no freeze happened.
+
+A second, related symptom: a guest thread blocked in `sleep`/`nanosleep` was sometimes **never woken** while all 4 vCPUs
+were busy. The first primebench (main thread sleeps, then tells the workers to stop) hung every time with 4 threads;
+primebench now lets each worker watch the clock itself, like sysbench, and host, SharpnessVM and VirtualBox were all
+measured again with it. The harness also interrupts (Ctrl+C) and repeats a command that does not finish in time while the
+guest is alive (`stalls_by_session` in `results.json`; once in the final run, on a plain `uname`). The number of interventions is saved in each `results.json`
 (`watchdog_kicks`) and reported in `RESULTS.md`.
 
-The VM is deleted at the end of the work (`VBoxManage unregistervm sharpbench --delete`); this file keeps the settings.
+The VM is left registered for re-runs; delete it with `VBoxManage unregistervm sharpbench --delete` (this file keeps the settings).

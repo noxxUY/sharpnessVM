@@ -1,4 +1,4 @@
-real	0m 7.66s
-user	0m 0.08s
-sys	0m 1.22s
+real	0m 5.98s
+user	0m 0.04s
+sys	0m 0.68s
 # 

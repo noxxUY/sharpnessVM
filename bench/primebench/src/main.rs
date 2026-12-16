@@ -7,8 +7,6 @@
 //!        primebench mem [--threads N] [--time S] [--buf-mib M]
 
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn arg(args: &[String], name: &str, default: u64) -> u64 {
@@ -42,15 +40,16 @@ fn primes_up_to(max: u64) -> u64 {
 }
 
 fn cpu(threads: u64, secs: u64, max_prime: u64) {
-    let stop = Arc::new(AtomicBool::new(false));
+    // Every worker watches the clock itself (like sysbench) instead of waiting for a "stop" from a sleeping main
+    // thread: in VirtualBox on WHP a sleeping thread may never be woken while all vCPUs are busy, which hung the run.
     let start = Instant::now();
+    let deadline = Duration::from_secs(secs);
     let handles: Vec<_> = (0..threads)
         .map(|_| {
-            let stop = stop.clone();
             std::thread::spawn(move || {
                 let mut events = 0u64;
                 let mut worst = Duration::ZERO;
-                while !stop.load(Ordering::Relaxed) {
+                while start.elapsed() < deadline {
                     let t = Instant::now();
                     black_box(primes_up_to(black_box(max_prime)));
                     worst = worst.max(t.elapsed());
@@ -60,8 +59,6 @@ fn cpu(threads: u64, secs: u64, max_prime: u64) {
             })
         })
         .collect();
-    std::thread::sleep(Duration::from_secs(secs));
-    stop.store(true, Ordering::Relaxed);
     let mut total = 0u64;
     let mut worst = Duration::ZERO;
     for h in handles {

@@ -15,24 +15,24 @@ Initializing worker threads...
 
 Threads started!
 
-Total operations: 275565 (34443.03 per second)
+Total operations: 291135 (36388.96 per second)
 
-275565.00 MiB transferred (34443.03 MiB/sec)
+291135.00 MiB transferred (36388.96 MiB/sec)
 
 
 General statistics:
     total time:                          8.0001s
-    total number of events:              275565
+    total number of events:              291135
 
 Latency (ms):
          min:                                    0.03
          avg:                                    0.03
-         max:                                    0.69
+         max:                                    3.85
          95th percentile:                        0.04
-         sum:                                 7957.81
+         sum:                                 7956.76
 
 Threads fairness:
-    events (avg/stddev):           275565.0000/0.00
-    execution time (avg/stddev):   7.9578/0.00
+    events (avg/stddev):           291135.0000/0.00
+    execution time (avg/stddev):   7.9568/0.00
 
 # 

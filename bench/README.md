@@ -44,7 +44,9 @@ target\release\sharpnessvm-disk.exe put <work>\master.img bench\primebench\targe
 # 2. the VirtualBox VM (see virtualbox-vm-settings.md), then:
 python bench\scripts\run_bench.py host  --out bench\results\<date>
 python bench\scripts\run_bench.py sharp --out bench\results\<date>
-python bench\scripts\run_bench.py vbox  --out bench\results\<date>
+python bench\scripts\run_bench.py vbox  --out bench\results\<date> --only boot
+# VirtualBox: one guest session per section, so a session that dies only loses that section (just run it again)
+foreach ($s in 'cpu','mem','disk','net','build') { python bench\scripts\run_bench.py vbox --out bench\results\<date> --only $s }
 python bench\scripts\summarize.py bench\results\<date>
 ```
 

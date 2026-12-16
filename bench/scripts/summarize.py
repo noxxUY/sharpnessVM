@@ -69,7 +69,7 @@ for mode in ("direct", "cached"):
                 except (KeyError, TypeError):
                     cells.append("-")
         print(f"| {j} | " + " | ".join(cells) + " |")
-print("\n### Latencia de disco (media / p99, microsegundos)\n\n| Prueba | Host direct | SharpnessVM | VirtualBox |\n|---|---|---|---|")
+print("\n### Latencia media de disco, de punta a punta (microsegundos, más bajo = mejor)\n\n| Prueba | Host direct | SharpnessVM | VirtualBox |\n|---|---|---|---|")
 for j in ("rand-read-4k-qd1", "rand-write-4k-qd1"):
     d = "read" if "read" in j else "write"
     cells = []
@@ -77,9 +77,9 @@ for j in ("rand-read-4k-qd1", "rand-write-4k-qd1"):
         try:
             k = f"direct:{j}" if p == "host" else j
             runs = R[p]["disk"][k]
-            m = statistics.median([x[d]["lat_mean_us"] for x in runs])
-            q = statistics.median([x[d]["lat_p99_us"] for x in runs])
-            cells.append(f"{m:.0f} / {q:.0f}")
+            # only the mean: the saved p99 is of completion latency (clat), which misses the time SharpnessVM spends
+            # inside the submit call (its virtio-blk completes requests synchronously during the notify exit)
+            cells.append(cell([x[d]["lat_mean_us"] for x in runs], "{:.0f}"))
         except (KeyError, TypeError):
             cells.append("-")
     print(f"| {j} | " + " | ".join(cells) + " |")

@@ -4,7 +4,7 @@ fio-3.43
 sysbench 1.0.20
 3.25.1
 4
-MemTotal:         990808 kB
+MemTotal:         990804 kB
 model name	: AMD Ryzen 5 7600 6-Core Processor
 12
 hyperv_clocksource_tsc_page
@@ -13,5 +13,5 @@ hyperv_clocksource_tsc_page
 256
 4194304
 [    0.000000] Hypervisor detected: Microsoft Hyper-V
-[    0.034128] Hyper-V: Hypervisor Build 10.0.26100.10248-10-0
+[    0.041761] Hyper-V: Hypervisor Build 10.0.26100.10248-10-0
 # 

@@ -13,7 +13,404 @@
   "discarded_frozen_boots": 0
  },
  "setup": {
-  "apk_add_s": 0.9472335999998904,
-  "guest_info": "Linux localhost 7.3.9-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-15 07:12:22 x86_64 Linux\ninitrd=\\alpine\\initramfs-virt console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_scsi quiet alpine_dev=sda1:vfat modloop=/alpine/modloop-virt\nfio-3.43\nsysbench 1.0.20\n3.25.1\n4\nMemTotal:         973660 kB\nmodel name\t: AMD Ryzen 5 7600 6-Core Processor\n0\ntsc\n[none] mq-deadline kyber bfq \n1\n1024\n4194304\n[    0.000000] Hypervisor detected: KVM\n# "
+  "apk_add_s": 1.7735216999999466,
+  "guest_info": "Linux localhost 7.3.9-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-15 07:12:22 x86_64 Linux\ninitrd=\\alpine\\initramfs-virt console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_scsi quiet alpine_dev=sda1:vfat modloop=/alpine/modloop-virt\nfio-3.43\nsysbench 1.0.20\n3.25.1\n4\nMemTotal:         973664 kB\nmodel name\t: AMD Ryzen 5 7600 6-Core Processor\n0\ntsc\n[none] mq-deadline kyber bfq \n1\n1024\n4194304\n[    0.000000] Hypervisor detected: KVM\n# "
+ },
+ "cpu": {
+  "sysbench_t1": [
+   {
+    "events_per_s": 1748.78,
+    "lat_avg_ms": 0.57,
+    "lat_p95_ms": 0.84,
+    "total_events": 52466
+   },
+   {
+    "events_per_s": 1800.71,
+    "lat_avg_ms": 0.55,
+    "lat_p95_ms": 0.81,
+    "total_events": 54024
+   },
+   {
+    "events_per_s": 1697.39,
+    "lat_avg_ms": 0.59,
+    "lat_p95_ms": 0.89,
+    "total_events": 50927
+   }
+  ],
+  "primebench_t1": [
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 19260.0,
+    "wall_s": 10.0,
+    "events_per_s": 1925.92,
+    "max_event_ms": 5.79
+   },
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 22957.0,
+    "wall_s": 10.002,
+    "events_per_s": 2295.31,
+    "max_event_ms": 8.61
+   },
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 21684.0,
+    "wall_s": 10.0,
+    "events_per_s": 2168.3,
+    "max_event_ms": 3.05
+   }
+  ],
+  "sysbench_t4": [
+   {
+    "events_per_s": 7266.35,
+    "lat_avg_ms": 0.55,
+    "lat_p95_ms": 0.86,
+    "total_events": 217998
+   },
+   {
+    "events_per_s": 7510.67,
+    "lat_avg_ms": 0.53,
+    "lat_p95_ms": 0.86,
+    "total_events": 225335
+   },
+   {
+    "events_per_s": 7589.28,
+    "lat_avg_ms": 0.53,
+    "lat_p95_ms": 0.84,
+    "total_events": 227694
+   }
+  ],
+  "primebench_t4": [
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 89500.0,
+    "wall_s": 10.002,
+    "events_per_s": 8948.47,
+    "max_event_ms": 1.13
+   },
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 91027.0,
+    "wall_s": 10.001,
+    "events_per_s": 9101.39,
+    "max_event_ms": 1.11
+   },
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 91347.0,
+    "wall_s": 10.001,
+    "events_per_s": 9133.42,
+    "max_event_ms": 2.01
+   }
+  ]
+ },
+ "watchdog_kicks_by_session": {
+  "cpu": 0,
+  "mem": 0,
+  "disk": 0,
+  "net": 0,
+  "build": 0
+ },
+ "watchdog_kicks": 0,
+ "stalls_by_session": {
+  "cpu": 0,
+  "mem": 0,
+  "disk": 1,
+  "net": 0,
+  "build": 0
+ },
+ "mem": {
+  "sysbench_write_t1": [
+   {
+    "mib_s": 21248.44
+   },
+   {
+    "mib_s": 25481.47
+   },
+   {
+    "mib_s": 22154.75
+   }
+  ],
+  "sysbench_read_t1": [
+   {
+    "mib_s": 32532.02
+   },
+   {
+    "mib_s": 32779.37
+   },
+   {
+    "mib_s": 36623.51
+   }
+  ],
+  "primebench_t1": [
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 18377.0,
+    "read_mib_s": 58171.0
+   },
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 18453.0,
+    "read_mib_s": 60407.0
+   },
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 15896.0,
+    "read_mib_s": 51211.0
+   }
+  ],
+  "sysbench_write_t4": [
+   {
+    "mib_s": 60376.15
+   },
+   {
+    "mib_s": 59910.96
+   },
+   {
+    "mib_s": 68494.9
+   }
+  ],
+  "sysbench_read_t4": [
+   {
+    "mib_s": 138646.85
+   },
+   {
+    "mib_s": 108878.7
+   },
+   {
+    "mib_s": 136060.44
+   }
+  ],
+  "primebench_t4": [
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 26388.0,
+    "read_mib_s": 57268.0
+   },
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 26343.0,
+    "read_mib_s": 57407.0
+   },
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 26463.0,
+    "read_mib_s": 56370.0
+   }
+  ]
+ },
+ "disk": {
+  "seq-write-1M-qd8": [
+   {
+    "write": {
+     "iops": 1609.417175,
+     "bw_mib_s": 1609.4171743392944,
+     "lat_mean_us": 4967.1532613829995,
+     "lat_p99_us": 12124.16
+    }
+   },
+   {
+    "write": {
+     "iops": 1315.842079,
+     "bw_mib_s": 1315.8420782089233,
+     "lat_mean_us": 6075.063650665,
+     "lat_p99_us": 15532.032
+    }
+   },
+   {
+    "write": {
+     "iops": 1304.71246,
+     "bw_mib_s": 1304.712459564209,
+     "lat_mean_us": 6122.924102540999,
+     "lat_p99_us": 20578.304
+    }
+   }
+  ],
+  "seq-read-1M-qd8": [
+   {
+    "read": {
+     "iops": 1760.595762,
+     "bw_mib_s": 1760.5957612991333,
+     "lat_mean_us": 4539.328873105,
+     "lat_p99_us": 13172.736
+    }
+   },
+   {
+    "read": {
+     "iops": 1912.217556,
+     "bw_mib_s": 1912.2175559997559,
+     "lat_mean_us": 4176.492769267,
+     "lat_p99_us": 10682.368
+    }
+   },
+   {
+    "read": {
+     "iops": 2135.172965,
+     "bw_mib_s": 2135.1729650497437,
+     "lat_mean_us": 3742.981108962,
+     "lat_p99_us": 11468.8
+    }
+   }
+  ],
+  "rand-read-4k-qd1": [
+   {
+    "read": {
+     "iops": 4088.19412,
+     "bw_mib_s": 15.969508171081543,
+     "lat_mean_us": 242.206162441,
+     "lat_p99_us": 464.896
+    }
+   },
+   {
+    "read": {
+     "iops": 4000.533298,
+     "bw_mib_s": 15.627082824707031,
+     "lat_mean_us": 247.580542108,
+     "lat_p99_us": 493.568
+    }
+   },
+   {
+    "read": {
+     "iops": 4062.795814,
+     "bw_mib_s": 15.870295524597168,
+     "lat_mean_us": 243.77641651599998,
+     "lat_p99_us": 464.896
+    }
+   }
+  ],
+  "rand-write-4k-qd1": [
+   {
+    "write": {
+     "iops": 3999.066729,
+     "bw_mib_s": 15.621354103088379,
+     "lat_mean_us": 247.640504151,
+     "lat_p99_us": 477.184
+    }
+   },
+   {
+    "write": {
+     "iops": 4238.850743,
+     "bw_mib_s": 16.55801010131836,
+     "lat_mean_us": 233.527902291,
+     "lat_p99_us": 436.224
+    }
+   },
+   {
+    "write": {
+     "iops": 4236.866667,
+     "bw_mib_s": 16.550259590148926,
+     "lat_mean_us": 233.66887711,
+     "lat_p99_us": 436.224
+    }
+   }
+  ],
+  "rand-read-4k-qd32": [
+   {
+    "read": {
+     "iops": 19875.408306,
+     "bw_mib_s": 77.63831329345703,
+     "lat_mean_us": 1607.857091034,
+     "lat_p99_us": 3784.704
+    }
+   },
+   {
+    "read": {
+     "iops": 20975.134991,
+     "bw_mib_s": 81.93412017822266,
+     "lat_mean_us": 1523.533528594,
+     "lat_p99_us": 3162.112
+    }
+   },
+   {
+    "read": {
+     "iops": 19212.185854,
+     "bw_mib_s": 75.04760074615479,
+     "lat_mean_us": 1663.472339536,
+     "lat_p99_us": 3915.776
+    }
+   }
+  ],
+  "rand-write-4k-qd32": [
+   {
+    "write": {
+     "iops": 20730.217985,
+     "bw_mib_s": 80.97741317749023,
+     "lat_mean_us": 1541.658793291,
+     "lat_p99_us": 3194.88
+    }
+   },
+   {
+    "write": {
+     "iops": 21316.778881,
+     "bw_mib_s": 83.26866722106934,
+     "lat_mean_us": 1499.4061497120001,
+     "lat_p99_us": 2113.536
+    }
+   },
+   {
+    "write": {
+     "iops": 20809.54603,
+     "bw_mib_s": 81.28728866577148,
+     "lat_mean_us": 1535.768696663,
+     "lat_p99_us": 2932.736
+    }
+   }
+  ],
+  "rand-read-4k-4jobs-qd32": [
+   {
+    "read": {
+     "iops": 4763.098254,
+     "bw_mib_s": 18.605852127075195,
+     "lat_mean_us": 26632.973146188,
+     "lat_p99_us": 44826.624
+    }
+   },
+   {
+    "read": {
+     "iops": 4258.116126,
+     "bw_mib_s": 16.633265495300293,
+     "lat_mean_us": 29041.371385184,
+     "lat_p99_us": 63700.992
+    }
+   },
+   {
+    "read": {
+     "iops": 4640.338599,
+     "bw_mib_s": 18.12632179260254,
+     "lat_mean_us": 27463.223439751,
+     "lat_p99_us": 54263.808
+    }
+   }
+  ]
+ },
+ "net": {
+  "download_s": [
+   5.82,
+   5.78,
+   5.9,
+   8.39,
+   5.86
+  ],
+  "size_bytes": null,
+  "ping_raw": "--- 1.1.1.1 ping statistics ---\n30 packets transmitted, 30 packets received, 0% packet loss\nround-trip min/avg/max = 12.368/12.794/13.241 ms\n--- 10.0.2.2 ping statistics ---\n30 packets transmitted, 30 packets received, 0% packet loss\nround-trip min/avg/max = 0.256/0.541/0.893 ms\n# "
+ },
+ "build": {
+  "lua_make_j4_x5_s": [
+   9.01,
+   11.87,
+   9.14
+  ]
  }
 }

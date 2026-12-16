@@ -4,7 +4,7 @@ fio-3.43
 sysbench 1.0.20
 3.25.1
 4
-MemTotal:         973660 kB
+MemTotal:         973664 kB
 model name	: AMD Ryzen 5 7600 6-Core Processor
 0
 tsc

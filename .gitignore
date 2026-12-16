@@ -5,3 +5,4 @@ target/
 /guest/
 *.vdi
 bench/primebench/target/
+__pycache__/

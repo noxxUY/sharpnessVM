@@ -254,10 +254,17 @@ def guest_session(make_console, out, dev, only, quick):
         if "disk" in only: run_disk(c, out, dev, quick)
         if "net" in only: run_net(c, out, quick)
         if "build" in only: run_build(c, out, quick)
-        out.rawfile("console-transcript.txt", c.text())
-        out.save("watchdog_kicks", len(getattr(c, "kicks", [])))
+        out.rawfile(f"console-transcript-{'-'.join(sorted(only))}.txt", c.text())
+        # sections may run in separate sessions (--only cpu, then --only mem, ...): keep a count per session
+        kicks = out.data.get("watchdog_kicks_by_session", {})
+        kicks[",".join(sorted(only))] = len(getattr(c, "kicks", []))
+        out.save("watchdog_kicks_by_session", kicks)
+        out.save("watchdog_kicks", sum(kicks.values()))
+        stalls = out.data.get("stalls_by_session", {})
+        stalls[",".join(sorted(only))] = len(getattr(c, "stalls", []))
+        out.save("stalls_by_session", stalls)
     except Exception:
-        out.rawfile("console-transcript-error.txt", c.text())
+        out.rawfile(f"console-transcript-error-{'-'.join(sorted(only))}-{int(time.time())}.txt", c.text())
         raise
     finally:
         c.close()

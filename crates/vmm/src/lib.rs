@@ -3,6 +3,7 @@
 
 pub mod memory;
 pub mod output;
+mod placement;
 
 pub use net::{HostFwd, UserNetConfig};
 
@@ -429,6 +430,7 @@ impl<H: Hypervisor> Machine<H> {
                 thread::Builder::new()
                     .name(format!("vcpu{i}"))
                     .spawn(move || {
+                        placement::place_vcpu_thread(i);
                         if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control) {
                             control.request_stop(StopReason::Error(format!("vcpu{i}: {e:#}")));
                         }

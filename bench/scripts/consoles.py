@@ -16,6 +16,7 @@ class Console:
         self.last_byte = time.time()
         self.last_hb = None      # time of the last guest heartbeat byte (None until the heartbeat runs)
         self.kicks = []          # times at which the watchdog had to pause/resume a frozen VirtualBox guest
+        self.stalls = []         # times at which a command hung with the guest alive and had to be interrupted
 
     # -- implemented by subclasses -------------------------------------------------
     def _send(self, data: bytes): raise NotImplementedError
@@ -73,7 +74,13 @@ class Console:
                 out = self._run(cmd, timeout + (60 if attempt else 0), check)
             except TimeoutError:
                 if len(self.kicks) == k0:
-                    raise
+                    # the guest is alive (heartbeat) but the command never finished: seen on VirtualBox, where a
+                    # command sometimes hangs forever. Interrupt it and repeat; the run is not used as a measurement.
+                    self.stalls.append(time.time())
+                    print(f"  [stall] {cmd[:50]!r} did not finish in time; Ctrl+C and repeat (attempt {attempt + 2})", flush=True)
+                    self.send("\x03\n")
+                    time.sleep(3)
+                    continue
             if out is not None and len(self.kicks) == k0:
                 return out
             print(f"  [watchdog] guest froze during {cmd[:50]!r}; repeating (attempt {attempt + 2})", flush=True)
