@@ -1,0 +1,15 @@
+[package]
+name = "primebench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone: built for x86_64-pc-windows-msvc (host) and x86_64-unknown-linux-musl (guests),
+# so the very same source runs in all three environments.
+[workspace]
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true
+panic = "abort"

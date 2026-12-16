@@ -1,0 +1,139 @@
+"""Serial-console drivers for the benchmark: SharpnessVM (stdio pipes) and VirtualBox (UART1 as a TCP server).
+
+Both expose the same `Console` API, so the very same benchmark script drives either product.
+"""
+import re, socket, subprocess, threading, time, uuid
+
+VBOXMANAGE = r"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
+
+
+class Console:
+    def __init__(self):
+        self.buf = bytearray()
+        self.lock = threading.Lock()
+        self.closed = False
+
+    # -- implemented by subclasses -------------------------------------------------
+    def _send(self, data: bytes): raise NotImplementedError
+
+    # -- shared --------------------------------------------------------------------
+    def _feed(self, data: bytes):
+        with self.lock:
+            self.buf.extend(data)
+
+    def text(self) -> str:
+        with self.lock:
+            return self.buf.decode("utf-8", errors="replace")
+
+    def send(self, s: str):
+        self._send(s.encode())
+
+    def expect(self, pattern: str, timeout: float, start: int = 0):
+        """Wait until regex `pattern` matches the console text after offset `start`; returns (match, end_offset)."""
+        rx = re.compile(pattern)
+        end = time.time() + timeout
+        while time.time() < end:
+            t = self.text()
+            m = rx.search(t, start)
+            if m:
+                return m, m.end()
+            time.sleep(0.02)
+        raise TimeoutError(f"timeout waiting for {pattern!r}; tail: {self.text()[-400:]!r}")
+
+    def login(self, timeout=120):
+        self.expect(r"login: $|login: ?\r?\n?$", timeout) if False else self.expect(r"login: ", timeout)
+        self.send("root\n")
+        self.expect(r"# ("+chr(27)+r"\[6n)?$", 30)
+        # quiet the tty: no echo clutter, no kernel messages, wide window
+        self.run("stty -echo; dmesg -n 1; export PS1='# '; stty cols 200", 10)
+
+    def run(self, cmd: str, timeout: float = 120, check=False) -> str:
+        """Run a shell command, return its output (echo off) — exit status in `self.last_rc`."""
+        tag = "S" + uuid.uuid4().hex[:8]
+        start = len(self.text())
+        # the closing tag is built from two quoted halves so the tty echo of the command line cannot match it
+        self.send(f"{cmd}\necho {tag[:5]}''{tag[5:]}:$?\n")
+        m, end = self.expect(re.escape(tag) + r":(\d+)\r?\n", timeout, start)
+        self.last_rc = int(m.group(1))
+        out = self.text()[start:m.start()]
+        out = out.replace("\r", "")
+        if check and self.last_rc != 0:
+            raise RuntimeError(f"{cmd!r} failed rc={self.last_rc}: {out[-500:]}")
+        return out
+
+
+class SharpnessConsole(Console):
+    def __init__(self, exe, disks, mem="1G", cpus=4, extra=()):
+        super().__init__()
+        args = [exe, "run", "--mem", mem, "--cpus", str(cpus)]
+        for d in disks:
+            args += ["--disk", d]
+        args += ["--boot-timeout", "0", "--no-display", *extra]
+        self.t0 = time.perf_counter()
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        while True:
+            b = self.p.stdout.read1(65536)
+            if not b:
+                break
+            self._feed(b)
+        self.closed = True
+
+    def _send(self, data):
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
+    def close(self):
+        if self.p.poll() is None:
+            self.p.kill()
+        self.p.wait()
+
+
+class VBoxConsole(Console):
+    def __init__(self, name, port):
+        super().__init__()
+        self.name, self.port = name, port
+        self.t0 = time.perf_counter()
+        self.start = subprocess.Popen([VBOXMANAGE, "startvm", name, "--type", "headless"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.sock = None
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            try:
+                self.sock = socket.create_connection(("127.0.0.1", port), timeout=1)
+                break
+            except OSError:
+                time.sleep(0.01)
+        if self.sock is None:
+            raise RuntimeError("could not connect to the VBox serial port: " + self.start.communicate()[0].decode(errors="replace"))
+        self.sock.settimeout(None)
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        while True:
+            try:
+                b = self.sock.recv(65536)
+            except OSError:
+                break
+            if not b:
+                break
+            self._feed(b)
+        self.closed = True
+
+    def _send(self, data):
+        self.sock.sendall(data)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        subprocess.run([VBOXMANAGE, "controlvm", self.name, "poweroff"], capture_output=True)
+        # wait until the VM is really gone before the next run
+        for _ in range(100):
+            r = subprocess.run([VBOXMANAGE, "showvminfo", self.name, "--machinereadable"], capture_output=True, text=True)
+            if 'VMState="poweroff"' in r.stdout:
+                break
+            time.sleep(0.2)
