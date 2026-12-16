@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 
 use devices::display::{Display, DisplayMode};
 use devices::i8042::Ps2Input;
+use devices::virtio::input::{ABS_MAX, PointerInput};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, Corners, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
-    ModifiersChangedEvent, ParentElement, Render, RenderImage, Styled, Window, canvas, div, point, px, rgb, size,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    RenderImage, ScrollDelta, ScrollWheelEvent, Styled, Window, canvas, div, point, px, rgb, size,
 };
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -32,6 +34,13 @@ enum Action {
 pub struct ScreenView {
     display: Option<Arc<dyn Display>>,
     ps2: Option<Ps2Input>,
+    /// Absolute pointer (virtio tablet); the host cursor over the picture drives it, no capture needed.
+    pointer: Option<PointerInput>,
+    /// Where the picture was last painted (window coordinates, letterbox excluded).
+    image_rect: Option<Bounds<Pixels>>,
+    /// Buttons the guest believes are down: bit 0 left, 1 right, 2 middle.
+    mouse_buttons: u8,
+    wheel_acc: f32,
     focus: FocusHandle,
     mode: Option<DisplayMode>,
     /// Last picture shown, tightly packed BGRX rows.
@@ -79,6 +88,10 @@ impl ScreenView {
         Self {
             display: None,
             ps2: None,
+            pointer: None,
+            image_rect: None,
+            mouse_buttons: 0,
+            wheel_acc: 0.0,
             focus: cx.focus_handle(),
             mode: None,
             raw: Vec::new(),
@@ -100,9 +113,10 @@ impl ScreenView {
     }
 
     /// Connects a (new) machine; a guest reset calls this again with the rebuilt devices.
-    pub fn attach(&mut self, display: Option<Arc<dyn Display>>, ps2: Ps2Input, cx: &mut Context<Self>) {
+    pub fn attach(&mut self, display: Option<Arc<dyn Display>>, ps2: Ps2Input, pointer: Option<PointerInput>, cx: &mut Context<Self>) {
         self.display = display;
         self.ps2 = Some(ps2);
+        self.pointer = pointer;
         self.reset_input();
         self.drop_picture();
         cx.notify();
@@ -112,6 +126,7 @@ impl ScreenView {
     pub fn detach(&mut self, cx: &mut Context<Self>) {
         self.display = None;
         self.ps2 = None;
+        self.pointer = None;
         self.reset_input();
         self.drop_picture();
         cx.notify();
@@ -156,6 +171,8 @@ impl ScreenView {
         self.sent_ctrl = false;
         self.sent_alt = false;
         self.queue.clear();
+        self.mouse_buttons = 0;
+        self.wheel_acc = 0.0;
     }
 
     fn send(&self, c: Code, down: bool) {
@@ -235,6 +252,71 @@ impl ScreenView {
         }
     }
 
+    /// Position of the host cursor inside the picture as guest tablet coordinates; `None` over the letterbox.
+    fn tablet_pos(&self, pos: Point<Pixels>) -> Option<(u32, u32)> {
+        let r = self.image_rect?;
+        map_to_tablet(
+            f32::from(pos.x - r.origin.x),
+            f32::from(pos.y - r.origin.y),
+            f32::from(r.size.width),
+            f32::from(r.size.height),
+        )
+    }
+
+    pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent) {
+        if let (Some(p), Some((x, y))) = (&self.pointer, self.tablet_pos(ev.position)) {
+            p.abs(x, y);
+        }
+    }
+
+    pub fn on_mouse_button(&mut self, button: MouseButton, position: Point<Pixels>, down: bool) {
+        let bit = match button {
+            MouseButton::Left => 1,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 4,
+            _ => return,
+        };
+        let Some(p) = &self.pointer else { return };
+        if down {
+            // Presses count only over the picture; the pointer first goes to the click spot.
+            let Some((x, y)) = self.tablet_pos(position) else { return };
+            p.abs(x, y);
+            self.mouse_buttons |= bit;
+        } else {
+            // A release is always forwarded (also after dragging out of the picture) so no button sticks.
+            if let Some((x, y)) = self.tablet_pos(position) {
+                p.abs(x, y);
+            }
+            self.mouse_buttons &= !bit;
+        }
+        p.buttons(self.mouse_buttons);
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent) {
+        let (Some(p), Some(_)) = (&self.pointer, self.tablet_pos(ev.position)) else { return };
+        // One notch = one line (Windows sends 120 units per notch as 3 lines; pixel deltas use 40 px).
+        let lines = match ev.delta {
+            ScrollDelta::Lines(l) => l.y,
+            ScrollDelta::Pixels(d) => f32::from(d.y) / 40.0,
+        };
+        self.wheel_acc += lines;
+        let notches = self.wheel_acc.trunc();
+        if notches != 0.0 {
+            self.wheel_acc -= notches;
+            p.wheel(notches as i32);
+        }
+    }
+
+    /// Self-test: moves the pointer to the centre of the picture and clicks the left button, going
+    /// through the same conversion as real mouse events. False if nothing has been painted yet.
+    pub fn selftest_click_center(&mut self) -> bool {
+        let Some(r) = self.image_rect else { return false };
+        let c = r.origin + point(r.size.width / 2.0, r.size.height / 2.0);
+        self.on_mouse_button(MouseButton::Left, c, true);
+        self.on_mouse_button(MouseButton::Left, c, false);
+        true
+    }
+
     /// Timer step: types queued text, then refreshes the picture. Returns true if the view changed.
     fn tick(&mut self) -> bool {
         if let Some(Action::Press(t)) = self.queue.pop_front() {
@@ -308,12 +390,16 @@ impl ScreenView {
         for old in self.retired.drain(..) {
             let _ = window.drop_image(old);
         }
-        let (Some(img), Some(m)) = (&self.image, self.mode) else { return };
+        let (Some(img), Some(m)) = (&self.image, self.mode) else {
+            self.image_rect = None;
+            return;
+        };
         let (w, h) = (px(m.width as f32), px(m.height as f32));
         let scale = (bounds.size.width / w).min(bounds.size.height / h);
         let sz = size(w * scale, h * scale);
         let origin = bounds.origin + point((bounds.size.width - sz.width) / 2.0, (bounds.size.height - sz.height) / 2.0);
         let b = Bounds { origin, size: sz };
+        self.image_rect = Some(b);
         let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
         self.paint_ns += started.elapsed().as_nanos() as u64;
         self.painted += 1;
@@ -348,7 +434,29 @@ impl Render for ScreenView {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _w, cx| this.on_key_down(ev, cx)))
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _w, cx| this.on_key_up(ev, cx)))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _w, _cx| this.on_modifiers(ev)))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _ev, window, cx| window.focus(&this.focus, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.on_mouse_button(MouseButton::Left, ev.position, true);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, _w, _cx| this.on_mouse_button(MouseButton::Right, ev.position, true)),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, _w, _cx| this.on_mouse_button(MouseButton::Middle, ev.position, true)),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, _cx| this.on_mouse_move(ev)))
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _w, _cx| this.on_scroll(ev)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Left, ev.position, false)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Right, ev.position, false)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Middle, ev.position, false)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Left, ev.position, false)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Right, ev.position, false)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _w, _cx| this.on_mouse_button(MouseButton::Middle, ev.position, false)))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -367,10 +475,42 @@ impl Render for ScreenView {
 impl ScreenView {
     /// One line for the tab header.
     pub fn status(&self, focused: bool) -> String {
-        let hint = if focused { "teclado capturado · clic fuera para soltarlo" } else { "clic en la pantalla para capturar el teclado" };
+        let hint = if focused { "teclado capturado · el mouse sigue al cursor" } else { "clic en la pantalla para usar el teclado · el mouse funciona sin capturar" };
         match self.mode {
             Some(m) => format!("{}×{} · {:.0} fps · {hint}", m.width, m.height, self.fps),
             None => hint.to_string(),
         }
+    }
+}
+
+/// Maps a position inside the picture (`x`, `y` from its top-left corner, in a `w`×`h` box) to the
+/// tablet's `0..=ABS_MAX` range; `None` when the position is outside the picture.
+fn map_to_tablet(x: f32, y: f32, w: f32, h: f32) -> Option<(u32, u32)> {
+    if w <= 0.0 || h <= 0.0 || x < 0.0 || y < 0.0 || x >= w || y >= h {
+        return None;
+    }
+    let conv = |v: f32, len: f32| ((v / len * ABS_MAX as f32).round() as u32).min(ABS_MAX);
+    Some((conv(x, w), conv(y, h)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_picture_to_tablet_range() {
+        assert_eq!(map_to_tablet(0.0, 0.0, 800.0, 600.0), Some((0, 0)));
+        assert_eq!(map_to_tablet(400.0, 300.0, 800.0, 600.0), Some((16384, 16384)));
+        let (x, y) = map_to_tablet(799.99, 599.99, 800.0, 600.0).unwrap();
+        assert!(x >= ABS_MAX - 1 && y >= ABS_MAX - 1 && x <= ABS_MAX && y <= ABS_MAX);
+    }
+
+    #[test]
+    fn ignores_positions_outside_the_picture() {
+        assert_eq!(map_to_tablet(-1.0, 10.0, 800.0, 600.0), None);
+        assert_eq!(map_to_tablet(10.0, -0.5, 800.0, 600.0), None);
+        assert_eq!(map_to_tablet(800.0, 10.0, 800.0, 600.0), None);
+        assert_eq!(map_to_tablet(10.0, 600.0, 800.0, 600.0), None);
+        assert_eq!(map_to_tablet(1.0, 1.0, 0.0, 0.0), None);
     }
 }

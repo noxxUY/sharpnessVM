@@ -176,9 +176,9 @@ impl Manager {
             rt.screen.update(cx, |s, _| s.set_visible(visible));
             loop {
                 match rt.session.events.try_recv() {
-                    Ok(Event::Ready { control, input, display, ps2 }) => {
+                    Ok(Event::Ready { control, input, display, ps2, pointer }) => {
                         *rt.input.lock().unwrap() = Some(input);
-                        rt.screen.update(cx, |s, cx| s.attach(display, ps2, cx));
+                        rt.screen.update(cx, |s, cx| s.attach(display, ps2, pointer, cx));
                         if rt.state == RunState::Stopping {
                             control.request_stop(StopReason::HostRequest);
                         } else {
@@ -316,8 +316,57 @@ impl Manager {
                     }
                     if rt.terminal.read(cx).screen_text().contains("PS2_OK_42") {
                         println!("selftest: PS2_OK_42 arrived on the serial console: the PS/2 keystrokes reached the guest shell");
+                        st.stage = 20;
+                        st.since = std::time::Instant::now();
+                    }
+                }
+            }
+            20 => {
+                // The guest reads 5 events from the virtio tablet (move x, move y, sync, click down, sync) and reports them on COM1.
+                if let Some(rt) = rt {
+                    rt.screen.update(cx, |s, _| {
+                        s.type_text("dd if=/dev/input/event1 bs=24 count=5 2>/dev/null | od -An -tu2 -w24 -v | awk '{print \"PTR\",$9,$10,$11}' > /dev/ttyS0
+")
+                    });
+                    println!("selftest: guest waits for 5 tablet events on /dev/input/event1");
+                    st.stage = 21;
+                    st.since = std::time::Instant::now();
+                }
+            }
+            21 => {
+                if elapsed > Duration::from_secs(4) {
+                    if let Some(rt) = rt {
+                        let ok = rt.screen.update(cx, |s, _| s.selftest_click_center());
+                        if ok {
+                            println!("selftest: moved the pointer to the picture centre and left-clicked through the screen's mouse path");
+                            st.stage = 22;
+                            st.since = std::time::Instant::now();
+                        } else if elapsed > Duration::from_secs(15) {
+                            fail("the picture has not been painted, so there is no pointer rectangle", cx);
+                        }
+                    }
+                }
+            }
+            22 => {
+                if let Some(rt) = rt {
+                    let text = rt.terminal.read(cx).screen_text();
+                    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("PTR ")).collect();
+                    if lines.len() >= 5 {
+                        println!("selftest: guest saw tablet events (PTR type code value): {lines:?}");
+                        let centre = |l: &str| l.split_whitespace().nth(3).is_some_and(|v| v == "16383" || v == "16384");
+                        let good = lines[0].starts_with("PTR 3 0 ") && centre(lines[0])
+                            && lines[1].starts_with("PTR 3 1 ") && centre(lines[1])
+                            && lines[3] == "PTR 1 272 1";
+                        if !good {
+                            fail("unexpected tablet events in the guest", cx);
+                        }
+                        println!("selftest: POINTER_OK (ABS_X/ABS_Y at the centre, BTN_LEFT down)");
                         st.stage = 13;
                         st.since = std::time::Instant::now();
+                    } else if elapsed > Duration::from_secs(15) {
+                        println!("selftest: serial text:
+{text}");
+                        fail("tablet events never arrived in the guest", cx);
                     }
                 }
             }

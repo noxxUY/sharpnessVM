@@ -21,6 +21,8 @@ pub enum Event {
         display: Option<Arc<dyn devices::display::Display>>,
         /// Keyboard and mouse of the guest.
         ps2: devices::i8042::Ps2Input,
+        /// Absolute pointer of the guest (present with the display).
+        pointer: Option<devices::virtio::input::PointerInput>,
     },
     /// The machine stopped (or never started).
     Exited(Result<StopReason, String>),
@@ -98,6 +100,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
             input: machine.serial_input(),
             display: machine.display(),
             ps2: machine.ps2_input(),
+            pointer: machine.pointer_input(),
         });
         match machine.run() {
             StopReason::Reset => continue,
