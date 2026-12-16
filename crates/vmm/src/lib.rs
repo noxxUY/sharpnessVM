@@ -2,6 +2,7 @@
 //! `docs/platform.md` on top of a [`hv::Hypervisor`] and runs its vCPUs.
 
 pub mod memory;
+pub mod output;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -199,7 +200,7 @@ impl<H: Hypervisor> Machine<H> {
         // Devices.
         let mut pio = Bus::new();
         let mut mmio = Bus::new();
-        let (mut serial, serial_input) = Serial::new(cfg.serial_out);
+        let (mut serial, serial_input) = Serial::new(Box::new(output::AsyncWriter::new(cfg.serial_out)));
         let irq4 = irq.clone();
         serial.set_irq(Box::new(move |level| irq4.set_gsi(4, level)));
         let serial = Arc::new(Mutex::new(serial));
