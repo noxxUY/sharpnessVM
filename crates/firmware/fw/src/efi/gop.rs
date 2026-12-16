@@ -27,9 +27,39 @@ const INDEX_Y_OFFSET: u64 = 9;
 const ENABLED: u16 = 0x01;
 const LFB_ENABLED: u16 = 0x40;
 
-/// Supported modes, 32 bpp. Mode 0 is the default.
-pub const MODES: [(u32, u32); 8] =
+/// Built-in modes, 32 bpp. The VM's configured resolution is appended when it is not one of them.
+const BASE_MODES: [(u32, u32); 8] =
     [(1024, 768), (800, 600), (640, 480), (1280, 720), (1280, 800), (1280, 1024), (1600, 900), (1920, 1080)];
+const MAX_MODES: usize = BASE_MODES.len() + 1;
+
+struct ModeList {
+    modes: [(u32, u32); MAX_MODES],
+    len: usize,
+}
+
+static MODE_LIST: Global<ModeList> = Global::new(ModeList { modes: [(0, 0); MAX_MODES], len: 0 });
+
+fn mode_list() -> &'static [(u32, u32)] {
+    let l = MODE_LIST.get();
+    &l.modes[..l.len]
+}
+
+/// Mode list for a requested resolution: the built-in ones, plus the request if it is new.
+/// Returns the list and the index of the requested mode (0 = 1024x768 when nothing is requested).
+fn build_modes(requested: Option<(u32, u32)>) -> (ModeList, usize) {
+    let mut l = ModeList { modes: [(0, 0); MAX_MODES], len: BASE_MODES.len() };
+    l.modes[..BASE_MODES.len()].copy_from_slice(&BASE_MODES);
+    let Some(r) = requested else { return (l, 0) };
+    match BASE_MODES.iter().position(|m| *m == r) {
+        Some(i) => (l, i),
+        None => {
+            l.modes[l.len] = r;
+            l.len += 1;
+            let i = l.len - 1;
+            (l, i)
+        }
+    }
+}
 
 struct Gop {
     regs: u64,
@@ -39,7 +69,7 @@ struct Gop {
 
 static GOP: Global<Option<Gop>> = Global::new(None);
 static MODE: Global<g::Mode> = Global::new(g::Mode {
-    max_mode: MODES.len() as u32,
+    max_mode: BASE_MODES.len() as u32,
     mode: 0,
     info: core::ptr::null_mut(),
     size_of_info: core::mem::size_of::<g::ModeInformation>(),
@@ -80,7 +110,7 @@ fn program(gop: &Gop, w: u32, h: u32) {
 }
 
 fn apply(gop: &Gop, mode: u32) {
-    let (w, h) = MODES[mode as usize];
+    let (w, h) = mode_list()[mode as usize];
     program(gop, w, h);
     *INFO.get() = info_for(w, h);
     let m = MODE.get();
@@ -88,18 +118,19 @@ fn apply(gop: &Gop, mode: u32) {
     m.info = INFO.get();
     m.frame_buffer_base = gop.fb;
     m.frame_buffer_size = (w as u64 * h as u64 * 4).min(gop.fb_size) as usize;
+    m.max_mode = mode_list().len() as u32;
 }
 
 unsafe extern "efiapi" fn query_mode(_: *mut g::Protocol, mode: u32, size: *mut usize, info: *mut *mut g::ModeInformation) -> Status {
     super::trace("GOP.QueryMode");
-    if size.is_null() || info.is_null() || mode as usize >= MODES.len() {
+    if size.is_null() || info.is_null() || mode as usize >= mode_list().len() {
         return Status::INVALID_PARAMETER;
     }
     let p = unsafe { super::boot_services::pool_alloc(r_efi::efi::BOOT_SERVICES_DATA, core::mem::size_of::<g::ModeInformation>()) };
     if p.is_null() {
         return Status::OUT_OF_RESOURCES;
     }
-    let (w, h) = MODES[mode as usize];
+    let (w, h) = mode_list()[mode as usize];
     unsafe {
         (p as *mut g::ModeInformation).write(info_for(w, h));
         *size = core::mem::size_of::<g::ModeInformation>();
@@ -110,7 +141,7 @@ unsafe extern "efiapi" fn query_mode(_: *mut g::Protocol, mode: u32, size: *mut 
 
 unsafe extern "efiapi" fn set_mode(_: *mut g::Protocol, mode: u32) -> Status {
     super::trace("GOP.SetMode");
-    if mode as usize >= MODES.len() {
+    if mode as usize >= mode_list().len() {
         return Status::UNSUPPORTED;
     }
     let Some(gop) = GOP.get().as_ref() else { return Status::DEVICE_ERROR };
@@ -200,9 +231,18 @@ unsafe extern "efiapi" fn blt(
     Status::SUCCESS
 }
 
-/// Finds the display among the enumerated PCI devices, sets the default mode and installs
-/// the protocol on the console handle. Does nothing (and returns false) without a display.
-pub fn install(devs: &[Device]) -> bool {
+/// The linear framebuffer of the current mode: `(base address, width, height, bytes per row)`.
+/// Used by the boot menu to draw before (and after) the protocol exists. BGRX, 32 bpp.
+pub fn framebuffer() -> Option<(u64, u32, u32, u32)> {
+    let gop = GOP.get().as_ref()?;
+    let info = INFO.get();
+    Some((gop.fb, info.horizontal_resolution, info.vertical_resolution, info.pixels_per_scan_line * 4))
+}
+
+/// Finds the display among the enumerated PCI devices and sets the requested mode (default
+/// 1024x768). Does nothing (and returns false) without a display. The protocol is published later by
+/// [`install_protocol`], once the EFI tables exist; the boot menu can already draw into [`framebuffer`].
+pub fn init(devs: &[Device], requested: Option<(u32, u32)>) -> bool {
     let Some(d) = devs.iter().find(|d| d.vendor == VENDOR && d.device == DEVICE) else {
         crate::println!("gop: no display device, serial only");
         return false;
@@ -216,10 +256,26 @@ pub fn install(devs: &[Device]) -> bool {
         crate::println!("gop: unexpected dispi id {:#x}", reg_read(&gop, 0));
         return false;
     }
-    apply(&gop, 0);
-    crate::println!("gop: {}x{} BGRX framebuffer at {:#x} ({} MiB), {} modes", MODES[0].0, MODES[0].1, gop.fb, gop.fb_size >> 20, MODES.len());
+    let (list, mut index) = build_modes(requested);
+    // The mode must fit in the video memory.
+    let fits = |(w, h): (u32, u32)| w as u64 * h as u64 * 4 <= fb.size;
+    if !fits(list.modes[index]) {
+        crate::println!("gop: {}x{} does not fit in {} MiB of video memory, using 1024x768", list.modes[index].0, list.modes[index].1, fb.size >> 20);
+        index = 0;
+    }
+    *MODE_LIST.get() = list;
+    apply(&gop, index as u32);
+    let (w, h) = mode_list()[index];
+    crate::println!("gop: {}x{} BGRX framebuffer at {:#x} ({} MiB), {} modes", w, h, gop.fb, gop.fb_size >> 20, mode_list().len());
     *GOP.get() = Some(gop);
+    true
+}
+
+/// Publishes EFI_GRAPHICS_OUTPUT_PROTOCOL on the console handle (no-op without a display).
+pub fn install_protocol() {
+    if GOP.get().is_none() {
+        return;
+    }
     let proto = PROTOCOL.get().insert(g::Protocol { query_mode, set_mode, blt, mode: MODE.get() as *mut g::Mode });
     protocols::install(super::st().con_out_handle, &g::PROTOCOL_GUID, proto as *mut g::Protocol as *mut c_void);
-    true
 }

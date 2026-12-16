@@ -5,6 +5,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod memmap;
+pub mod menukeys;
 pub mod block;
 pub mod platform;
 pub mod bootcfg;

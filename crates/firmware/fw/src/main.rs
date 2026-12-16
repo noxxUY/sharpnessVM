@@ -17,6 +17,7 @@ mod mmio;
 mod paging;
 mod pci;
 mod port;
+mod ps2;
 mod time;
 mod virtio;
 
@@ -106,6 +107,12 @@ pub extern "C" fn fw_main() -> ! {
             cfg.timeout_ms = Some(u32::from_le_bytes(d[..4].try_into().unwrap()));
         }
     }
+    // The display comes up before the menu so the menu can be drawn (and driven by the PS/2 keyboard).
+    let resolution = fwcfg::find("opt/sharpnessvm/resolution").and_then(|f| {
+        let d = fwcfg::read_file(&f);
+        (d.len() >= 8).then(|| (u32::from_le_bytes(d[0..4].try_into().unwrap()), u32::from_le_bytes(d[4..8].try_into().unwrap())))
+    });
+    efi::gop::init(&devs, resolution);
     let items: alloc::vec::Vec<_> = cfg.entries.iter().map(|e| menu::Item { title: e.title.clone() }).collect();
     let choice = menu::choose(&items, cfg.default_index(), cfg.timeout_ms.unwrap_or(3000));
     let entry = cfg.entries[choice].clone();
@@ -127,7 +134,7 @@ pub extern "C" fn fw_main() -> ! {
     let trace = entry.cmdline.contains("sharpnessvm.efi_trace");
     efi::init(esp.fs, trace, rsdp);
     efi::files::install_esp(dp);
-    efi::gop::install(&devs);
+    efi::gop::install_protocol();
     if let Some(initrd) = &entry.initrd {
         match efi::st().esp.as_mut().unwrap().lookup(initrd) {
             Ok(f) => {
