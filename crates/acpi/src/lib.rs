@@ -98,8 +98,9 @@ pub fn build_fadt(cfg: &Config, facs: u64, dsdt: u64) -> Vec<u8> {
     put(&mut t, 96, &101u16.to_le_bytes()); // P_LVL2_LAT: C2 unsupported
     put(&mut t, 98, &1001u16.to_le_bytes()); // P_LVL3_LAT: C3 unsupported
     t[108] = 0x32; // CMOS century register
-    // IAPC_BOOT_ARCH: no VGA (bit 2), no ASPM control (bit 4). CMOS RTC present, no 8042.
-    put(&mut t, 109, &0x0014u16.to_le_bytes());
+    // IAPC_BOOT_ARCH: 8042 present (bit 1), no legacy VGA (bit 2: the display is a PCI device
+    // with no VGA ports/memory), no ASPM control (bit 4). CMOS RTC present.
+    put(&mut t, 109, &0x0016u16.to_le_bytes());
     // Flags: WBINVD(0), no power button(4), no sleep button(5), RESET_REG_SUP(10)
     let flags: u32 = 1 | 1 << 4 | 1 << 5 | 1 << 10;
     put(&mut t, 112, &flags.to_le_bytes());
@@ -176,6 +177,24 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     com1.extend(aml::name_int("_UID", 1));
     com1.extend(aml::name_obj("_CRS", &aml::buffer(&com)));
 
+    // \_SB.KBD: i8042 keyboard (PS/2 ports 0x60/0x64, IRQ 1), \_SB.MOU: its mouse (IRQ 12).
+    let mut kb = Vec::new();
+    kb.extend(res::io(0x60, 1));
+    kb.extend(res::io(0x64, 1));
+    kb.extend(res::irq(1));
+    kb.extend(res::end_tag());
+    let mut kbd = Vec::new();
+    kbd.extend(aml::name_eisa("_HID", "PNP0303"));
+    kbd.extend(aml::name_int("_UID", 1));
+    kbd.extend(aml::name_obj("_CRS", &aml::buffer(&kb)));
+    let mut mo = Vec::new();
+    mo.extend(res::irq(12));
+    mo.extend(res::end_tag());
+    let mut mou = Vec::new();
+    mou.extend(aml::name_eisa("_HID", "PNP0F13"));
+    mou.extend(aml::name_int("_UID", 1));
+    mou.extend(aml::name_obj("_CRS", &aml::buffer(&mo)));
+
     // \_SB.MBRD: motherboard resources, reserves the ECAM window so Linux trusts MCFG.
     let mut mb = Vec::new();
     mb.extend(res::memory32_fixed(cfg.ecam_base as u32, cfg.ecam_buses as u32 * 0x10_0000, true));
@@ -188,6 +207,8 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     let mut sb = Vec::new();
     sb.extend(aml::device("PCI0", &pci));
     sb.extend(aml::device("COM1", &com1));
+    sb.extend(aml::device("KBD", &kbd));
+    sb.extend(aml::device("MOU", &mou));
     sb.extend(aml::device("MBRD", &mbrd));
 
     let mut t = sdt(b"DSDT", 2);

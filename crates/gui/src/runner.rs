@@ -83,6 +83,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 doorbells: false,
                 enlightenments: true,
                 net: Some(vmm::UserNetConfig::default()),
+                display: true,
             },
         )?;
         let _ = ev.send(Event::Ready { control: machine.control(), input: machine.serial_input() });

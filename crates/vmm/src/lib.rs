@@ -50,6 +50,21 @@ pub struct MachineConfig {
     pub enlightenments: bool,
     /// Virtio-net NIC with user-mode NAT networking; `None` leaves the VM without a NIC.
     pub net: Option<net::UserNetConfig>,
+    /// Bochs/QEMU std-VGA display (PCI `1234:1111`); `false` leaves the VM without a screen.
+    pub display: bool,
+}
+
+/// Backs a device's host memory with a guest-physical mapping (video memory behind a PCI BAR).
+struct VmMapper<V: Vm>(Arc<V>);
+
+impl<V: Vm> devices::display::MemoryMapper for VmMapper<V> {
+    fn map(&self, gpa: u64, host: *mut u8, size: u64) -> Result<(), String> {
+        let flags = MemFlags { read: true, write: true, exec: false };
+        unsafe { self.0.map_memory(gpa, host, size, flags) }.map_err(|e| e.to_string())
+    }
+    fn unmap(&self, gpa: u64, size: u64) -> Result<(), String> {
+        self.0.unmap_memory(gpa, size).map_err(|e| e.to_string())
+    }
 }
 
 /// Doorbells backed by the hypervisor: one waiting host thread per armed address.
@@ -172,6 +187,8 @@ pub struct Machine<H: Hypervisor> {
     fast_mmio: Arc<FastMmio>,
     control: Arc<VmControl>,
     serial_input: SerialInput,
+    ps2: devices::i8042::Ps2Input,
+    display: Option<Arc<dyn devices::display::Display>>,
     pit: Arc<Mutex<devices::pit::Pit>>,
     irq: Arc<dyn InterruptSink>,
     _memory: Arc<GuestMemory>,
@@ -266,6 +283,15 @@ impl<H: Hypervisor> Machine<H> {
         let pit = Arc::new(Mutex::new(devices::pit::Pit::new()));
         pio.insert(0x40, 4, pit.clone());
         pio.insert(0x61, 1, shared(devices::pit::PortB(pit.clone())));
+        let (ps2, kbd_data, kbd_status) = {
+            let (irq, control) = (irq.clone(), control.clone());
+            devices::i8042::controller(
+                Box::new(move |gsi, level| irq.set_gsi(gsi, level)),
+                Box::new(move || control.request_stop(StopReason::Reset)),
+            )
+        };
+        pio.insert(devices::i8042::DATA_PORT, 1, kbd_data);
+        pio.insert(devices::i8042::STATUS_PORT, 1, kbd_status);
 
         let pci = Arc::new(Mutex::new(PciRoot::new()));
         let fast_mmio = Arc::new(FastMmio::default());
@@ -288,6 +314,13 @@ impl<H: Hypervisor> Machine<H> {
                 Some(handle)
             }
             None => None,
+        };
+        let display = if cfg.display {
+            let (function, display) = devices::bochs::BochsDisplay::new(Arc::new(VmMapper(vm.clone())));
+            pci.lock().unwrap().add(Box::new(function));
+            Some(display)
+        } else {
+            None
         };
         // 0xCF8 is a dword register but 0xCF9 is the reset port: claim 0xCF8 alone and 0xCFC..0xCFF.
         pio.insert(0xCF8, 1, shared(PciConfigIo(pci.clone())));
@@ -316,6 +349,8 @@ impl<H: Hypervisor> Machine<H> {
             fast_mmio,
             control,
             serial_input,
+            ps2,
+            display,
             pit,
             irq,
             _memory: memory,
@@ -325,6 +360,16 @@ impl<H: Hypervisor> Machine<H> {
 
     pub fn serial_input(&self) -> SerialInput {
         self.serial_input.clone()
+    }
+
+    /// Host side of the PS/2 keyboard and mouse.
+    pub fn ps2_input(&self) -> devices::i8042::Ps2Input {
+        self.ps2.clone()
+    }
+
+    /// The screen, unless the machine was built without a display.
+    pub fn display(&self) -> Option<Arc<dyn devices::display::Display>> {
+        self.display.clone()
     }
 
     pub fn control(&self) -> Arc<VmControl> {

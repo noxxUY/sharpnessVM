@@ -236,7 +236,7 @@ fn dsdt_aml_is_well_formed() {
     let mut names = Vec::new();
     walk_terms(&d[36..], &mut names);
     let has = |n: &[u8]| names.iter().any(|x| x.as_slice() == n);
-    assert!(has(b"PCI0") && has(b"COM1") && has(b"_HID") && has(b"_CRS"));
+    assert!(has(b"PCI0") && has(b"COM1") && has(b"KBD_") && has(b"MOU_") && has(b"_HID") && has(b"_CRS"));
     assert!(has(b"\\_S5_"));
     // _HID of the host bridge is PNP0A08 encoded as a DWord.
     let needle = [0x0C, 0x41, 0xD0, 0x0A, 0x08];

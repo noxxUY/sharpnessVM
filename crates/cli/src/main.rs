@@ -53,6 +53,9 @@ enum Command {
         /// Start the VM without a network card.
         #[arg(long)]
         no_net: bool,
+        /// Start the VM without the std-VGA display (the guest is serial-only).
+        #[arg(long)]
+        no_display: bool,
         /// Forward a host port to the guest: `tcp:127.0.0.1:2222-:22` (repeatable).
         #[arg(long = "hostfwd", value_parser = parse_hostfwd)]
         hostfwd: Vec<vmm::HostFwd>,
@@ -108,7 +111,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, hostfwd } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, hostfwd } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -154,6 +157,7 @@ fn real_main() -> Result<i32> {
                             .collect(),
                         doorbells,
                         enlightenments: !no_enlightenments,
+                        display: !no_display,
                         net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
                     },
                 )?;
