@@ -3,3 +3,5 @@ target/
 *.raw
 /vms/
 /guest/
+*.vdi
+bench/primebench/target/

@@ -12,6 +12,7 @@ class Console:
         self.buf = bytearray()
         self.lock = threading.Lock()
         self.closed = False
+        self.login_time = None   # perf_counter() at the moment "login: " first arrived
 
     # -- implemented by subclasses -------------------------------------------------
     def _send(self, data: bytes): raise NotImplementedError
@@ -20,6 +21,8 @@ class Console:
     def _feed(self, data: bytes):
         with self.lock:
             self.buf.extend(data)
+            if self.login_time is None and b"login: " in self.buf:
+                self.login_time = time.perf_counter()
 
     def text(self) -> str:
         with self.lock:
