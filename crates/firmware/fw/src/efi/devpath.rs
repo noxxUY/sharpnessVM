@@ -72,7 +72,7 @@ pub unsafe fn size(p: *const u8) -> usize {
 pub unsafe fn prefix_len(prefix: *const u8, full: *const u8) -> Option<usize> {
     let total = unsafe { size(prefix) } - 4;
     let a = unsafe { core::slice::from_raw_parts(prefix, total) };
-    let b = unsafe { core::slice::from_raw_parts(full, total.min(unsafe { size(full) })) };
+    let b = unsafe { core::slice::from_raw_parts(full, total.min(size(full))) };
     (a == b).then_some(total)
 }
 

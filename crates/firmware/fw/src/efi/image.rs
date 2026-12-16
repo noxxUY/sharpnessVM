@@ -117,7 +117,7 @@ fn pe_error(e: pe::PeError) -> Status {
 }
 
 /// Loads a PE image from a file on the ESP.
-pub fn load_from_esp(path: &str, parent: Handle, options: &[u16]) -> Result<Handle, Status> {
+pub fn load_from_esp(path: &str, _parent: Handle, options: &[u16]) -> Result<Handle, Status> {
     let s = st();
     let esp = s.esp.as_mut().ok_or(Status::NOT_FOUND)?;
     let file = esp.lookup(path).map_err(|_| Status::NOT_FOUND)?;

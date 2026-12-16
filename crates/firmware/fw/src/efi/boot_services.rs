@@ -403,7 +403,7 @@ pub fn init_table() {
         locate_handle_buffer: protocols::locate_handle_buffer,
         locate_protocol: protocols::locate_protocol,
         // Variadic in the spec: our version reads up to four (GUID, interface) pairs.
-        install_multiple_protocol_interfaces: unsafe { transmute(protocols::install_multiple as usize) },
+        install_multiple_protocol_interfaces: unsafe { transmute(protocols::install_multiple as *const ()) },
         uninstall_multiple_protocol_interfaces: uninstall_multiple,
         calculate_crc32,
         copy_mem,
