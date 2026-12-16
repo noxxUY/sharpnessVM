@@ -13,11 +13,19 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_component::input::{Input, InputState};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use library::{Library, NewVm, Vm};
 
 use crate::runner::{self, Event, Session};
+use crate::screen::ScreenView;
 use crate::terminal::{SharedInput, TerminalView};
+
+/// The two views of a running VM.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Screen,
+    Console,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RunState {
@@ -47,6 +55,8 @@ struct Runtime {
     session: Session,
     input: SharedInput,
     terminal: Entity<TerminalView>,
+    screen: Entity<ScreenView>,
+    tab: Tab,
     note: Option<String>,
 }
 
@@ -62,10 +72,15 @@ pub struct Manager {
 }
 
 /// `--selftest <vm>`: start the VM, type into the console, check the echo, stop, exit.
+/// `--selftest-screen <vm>`: also drive the guest through the screen and the PS/2 keyboard.
 struct SelfTest {
     vm: String,
     stage: u8,
     since: std::time::Instant,
+    /// Screen/keyboard variant (stages 10+).
+    screen: bool,
+    cpu_mark: (std::time::Instant, Duration),
+    frames_mark: u64,
 }
 
 
@@ -112,7 +127,7 @@ impl Render for NewVmForm {
 }
 
 impl Manager {
-    pub fn new(selftest_vm: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(selftest_vm: Option<String>, selftest_screen_vm: Option<String>, cx: &mut Context<Self>) -> Self {
         let lib = Arc::new(Library::default_location());
         let _ = std::fs::create_dir_all(lib.root());
         let vms = lib.list();
@@ -127,7 +142,14 @@ impl Manager {
         })
         .detach();
         Self { lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
-            selftest: selftest_vm.map(|vm| SelfTest { vm, stage: 0, since: std::time::Instant::now() }) }
+            selftest: selftest_screen_vm.map(|vm| (vm, true)).or(selftest_vm.map(|vm| (vm, false))).map(|(vm, screen)| SelfTest {
+                vm,
+                stage: 0,
+                since: std::time::Instant::now(),
+                screen,
+                cpu_mark: (std::time::Instant::now(), Duration::ZERO),
+                frames_mark: 0,
+            }) }
     }
 
     fn refresh(&mut self) {
@@ -152,8 +174,9 @@ impl Manager {
         for rt in self.runtimes.values_mut() {
             loop {
                 match rt.session.events.try_recv() {
-                    Ok(Event::Ready { control, input }) => {
+                    Ok(Event::Ready { control, input, display, ps2 }) => {
                         *rt.input.lock().unwrap() = Some(input);
+                        rt.screen.update(cx, |s, cx| s.attach(display, ps2, cx));
                         if rt.state == RunState::Stopping {
                             control.request_stop(StopReason::HostRequest);
                         } else {
@@ -167,6 +190,7 @@ impl Manager {
                         rt.state = RunState::Stopped;
                         rt.control = None;
                         *rt.input.lock().unwrap() = None;
+                        rt.screen.update(cx, |s, cx| s.detach(cx));
                         changed = true;
                     }
                     Err(TryRecvError::Empty) => break,
@@ -207,6 +231,13 @@ impl Manager {
             1 => {
                 if let Some(rt) = rt {
                     let text = if rt.state == RunState::Running { rt.terminal.read(cx).screen_text() } else { String::new() };
+                    if st.screen && text.contains("login:") {
+                        println!("selftest: serial login prompt seen, waiting for the screen");
+                        st.stage = 10;
+                        st.since = std::time::Instant::now();
+                        self.selftest = Some(st);
+                        return;
+                    }
                     // Test ROM banner, or a real guest (Alpine) at its login prompt.
                     let reply: Option<&[u8]> = if text.contains("Escribi algo") {
                         Some(b"hola\r")
@@ -236,6 +267,93 @@ impl Manager {
                     }
                 }
             }
+            10 => {
+                    // The Linux console must be on the screen: bochs mode set and pixels drawn.
+                    if let Some(rt) = rt {
+                        let s = rt.screen.read(cx);
+                        match s.lit_pixels() {
+                            Some((w, h, lit)) if lit > 300 => {
+                                println!("selftest: screen {w}x{h}, {lit} lit pixels (sampled), {} frames so far", s.frames);
+                                if (w, h) != (1024, 768) {
+                                    fail(&format!("unexpected screen mode {w}x{h}"), cx);
+                                }
+                                rt.screen.update(cx, |s, _| s.type_text("root\n"));
+                                println!("selftest: typed root + Enter through the PS/2 keyboard");
+                                st.stage = 11;
+                                st.since = std::time::Instant::now();
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            11 => {
+                if elapsed > Duration::from_secs(5) {
+                    if let Some(rt) = rt {
+                        rt.screen.update(cx, |s, _| s.type_text("echo PS2_OK_$((6*7)) > /dev/ttyS0\n"));
+                        println!("selftest: typed an echo command; waiting for its output on COM1");
+                        st.stage = 12;
+                        st.since = std::time::Instant::now();
+                    }
+                }
+            }
+            12 => {
+                if let Some(rt) = rt {
+                    if rt.terminal.read(cx).screen_text().contains("PS2_OK_42") {
+                        println!("selftest: PS2_OK_42 arrived on the serial console: the PS/2 keystrokes reached the guest shell");
+                        st.stage = 13;
+                        st.since = std::time::Instant::now();
+                    }
+                }
+            }
+            13 => {
+                if elapsed > Duration::from_millis(1500) {
+                    if let Some(rt) = rt {
+                        let (lit, mode) = {
+                            let s = rt.screen.read(cx);
+                            (s.lit_pixels(), s.mode())
+                        };
+                        println!("selftest: after login screen has {lit:?} (w, h, lit pixels)");
+                        let dir = std::path::Path::new("docs/screenshots");
+                        match crate::capture::save_own_window_png(&dir.join("gui-pantalla.png")) {
+                            Ok(()) => println!("selftest: saved docs/screenshots/gui-pantalla.png (own window)"),
+                            Err(e) => println!("selftest: window screenshot failed: {e:#}"),
+                        }
+                        if let (Some(m), Some(display)) = (mode, rt.screen.read(cx).display_handle()) {
+                            let mut raw = Vec::new();
+                            if display.scanout().is_some_and(|sc| sc.copy_packed(&mut raw)) {
+                                match crate::capture::save_bgrx_png(&dir.join("guest-screen.png"), m.width, m.height, &raw) {
+                                    Ok(()) => println!("selftest: saved docs/screenshots/guest-screen.png (guest framebuffer)"),
+                                    Err(e) => println!("selftest: guest screenshot failed: {e:#}"),
+                                }
+                            }
+                        }
+                        // Stress: a loop that makes the guest scroll its console as fast as it can.
+                        rt.screen.update(cx, |s, _| s.type_text("while :; do echo $RANDOM$RANDOM$RANDOM$RANDOM$RANDOM$RANDOM; done\n"));
+                        st.cpu_mark = (std::time::Instant::now(), crate::fbdemo::process_cpu());
+                        st.frames_mark = rt.screen.read(cx).frames;
+                        st.stage = 14;
+                        st.since = std::time::Instant::now();
+                    }
+                }
+            }
+            14 => {
+                if elapsed > Duration::from_secs(8) {
+                    if let Some(rt) = rt {
+                        let wall = st.cpu_mark.0.elapsed().as_secs_f64();
+                        let cpu = crate::fbdemo::process_cpu().saturating_sub(st.cpu_mark.1).as_secs_f64();
+                        let s = rt.screen.read(cx);
+                        let frames = s.frames - st.frames_mark;
+                        println!(
+                            "selftest: scrolling guest for {wall:.1}s: {frames} unique frames shown = {:.1} fps; process CPU {:.0}% of one core (includes the vCPU threads); GUI cost per new frame: {}",
+                            frames as f64 / wall,
+                            cpu / wall * 100.0,
+                            s.cost_summary(),
+                        );
+                        self.stop(cx);
+                        st.stage = 3;
+                    }
+                }
+            }
             3 => {
                 if rt.is_some_and(|r| r.state == RunState::Stopped) {
                     println!("selftest: stopped ({})", rt.and_then(|r| r.note.clone()).unwrap_or_default());
@@ -251,7 +369,11 @@ impl Manager {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.start_inner(cx) {
             if let Some(rt) = self.selected.as_ref().and_then(|n| self.runtimes.get(n)) {
-                window.focus(&rt.terminal.read(cx).focus_handle_pub(), cx);
+                let handle = match rt.tab {
+                    Tab::Screen => rt.screen.read(cx).focus_handle_pub(),
+                    Tab::Console => rt.terminal.read(cx).focus_handle_pub(),
+                };
+                window.focus(&handle, cx);
             }
         }
     }
@@ -266,9 +388,10 @@ impl Manager {
         let rx = session.serial_rx.take().expect("serial rx");
         let input: SharedInput = Arc::new(Mutex::new(None));
         let terminal = cx.new(|cx| TerminalView::new(input.clone(), rx, cx));
+        let screen = cx.new(ScreenView::new);
         self.runtimes.insert(
             name,
-            Runtime { state: RunState::Starting, control: None, session, input, terminal, note: None },
+            Runtime { state: RunState::Starting, control: None, session, input, terminal, screen, tab: Tab::Screen, note: None },
         );
         cx.notify();
         true
@@ -477,10 +600,24 @@ impl Render for Manager {
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
-                let mut col = v_flex()
-                    .gap_2()
-                    .p_4()
-                    .child(div().text_xl().child(vm.config.name.clone()))
+                let active = rt.is_some_and(|r| r.state.active());
+                let mut col = v_flex().gap_2().p_4().child(div().text_xl().child(vm.config.name.clone()));
+                if active {
+                    // While running the screen gets the room; the full details come back on stop.
+                    col = col.child(
+                        div().text_sm().text_color(theme.muted_foreground).child(format!(
+                            "{} · {} MiB · {} CPU",
+                            sel_state.label(),
+                            vm.config.memory_mib,
+                            vm.config.cpus
+                        )),
+                    );
+                    if let Some(note) = rt.and_then(|r| r.note.clone()) {
+                        col = col.child(div().text_color(theme.warning).child(note));
+                    }
+                    col.into_any_element()
+                } else {
+                col = col
                     .child(row("Estado", sel_state.label().to_string()))
                     .child(row("Memoria", format!("{} MiB", vm.config.memory_mib)))
                     .child(row("CPUs", vm.config.cpus.to_string()))
@@ -490,19 +627,57 @@ impl Render for Manager {
                 if let Some(note) = rt.and_then(|r| r.note.clone()) {
                     col = col.child(div().text_color(theme.warning).child(note));
                 }
-                col.into_any_element()
+                    col.into_any_element()
+                }
             }
         };
 
         let console: gpui::AnyElement = match self.selected.as_ref().and_then(|n| self.runtimes.get(n)) {
-            Some(rt) => v_flex()
-                .flex_1()
-                .min_h(px(120.0))
-                .border_t_1()
-                .border_color(theme.border)
-                .child(div().px_3().py_1().text_xs().text_color(theme.muted_foreground).child("Consola serie (COM1) · clic para escribir · Shift+RePág para el historial"))
-                .child(div().flex_1().child(rt.terminal.clone()))
-                .into_any_element(),
+            Some(rt) => {
+                let name = self.selected.clone().unwrap_or_default();
+                let tab_button = |id: &'static str, label: &'static str, tab: Tab| {
+                    let name = name.clone();
+                    Button::new(id)
+                        .label(label)
+                        .ghost()
+                        .small()
+                        .selected(rt.tab == tab)
+                        .on_click(cx.listener(move |this, _, _w, cx| {
+                            if let Some(rt) = this.runtimes.get_mut(&name) {
+                                rt.tab = tab;
+                            }
+                            cx.notify();
+                        }))
+                };
+                let hint = match rt.tab {
+                    Tab::Screen => {
+                        let focused = rt.screen.read(cx).focus_handle_pub().is_focused(window);
+                        rt.screen.read(cx).status(focused)
+                    }
+                    Tab::Console => "Consola serie (COM1) · clic para escribir · Shift+RePág para el historial".to_string(),
+                };
+                let body: gpui::AnyElement = match rt.tab {
+                    Tab::Screen => rt.screen.clone().into_any_element(),
+                    Tab::Console => rt.terminal.clone().into_any_element(),
+                };
+                v_flex()
+                    .flex_1()
+                    .min_h(px(120.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .items_center()
+                            .child(tab_button("tab-screen", "Pantalla", Tab::Screen))
+                            .child(tab_button("tab-console", "Consola", Tab::Console))
+                            .child(div().px_2().text_xs().text_color(theme.muted_foreground).child(hint)),
+                    )
+                    .child(div().flex_1().min_h_0().child(body))
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         };
 
@@ -534,7 +709,6 @@ impl Render for Manager {
             );
 
         let banner = creating.or_else(|| self.flash.clone());
-        let _ = window;
         v_flex()
             .size_full()
             .bg(theme.background)

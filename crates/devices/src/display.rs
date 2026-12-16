@@ -120,6 +120,21 @@ impl Scanout {
         true
     }
 
+    /// True if the visible picture equals `packed` (as produced by [`Scanout::copy_packed`]).
+    /// Cheaper than copying first: no allocation, and it stops at the first difference.
+    pub fn eq_packed(&self, packed: &[u8]) -> bool {
+        let m = &self.mode;
+        let row = m.width as usize * m.format.bytes_per_pixel() as usize;
+        if row == 0 || packed.len() != row * m.height as usize || self.offset + m.visible_bytes() > self.memory.size() {
+            return false;
+        }
+        let base = unsafe { self.memory.as_ptr().add(self.offset) };
+        (0..m.height as usize).all(|y| {
+            let live = unsafe { std::slice::from_raw_parts(base.add(y * m.stride as usize), row) };
+            live == &packed[y * row..(y + 1) * row]
+        })
+    }
+
     /// The visible bytes, `stride` apart (read-only view; the guest may be writing concurrently).
     ///
     /// # Safety

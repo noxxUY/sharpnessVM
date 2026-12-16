@@ -14,7 +14,14 @@ use vmm::{DiskConfig, Machine, MachineConfig};
 
 pub enum Event {
     /// The machine is built and about to run.
-    Ready { control: Arc<VmControl>, input: SerialInput },
+    Ready {
+        control: Arc<VmControl>,
+        input: SerialInput,
+        /// The guest screen (None if the machine was built without a display).
+        display: Option<Arc<dyn devices::display::Display>>,
+        /// Keyboard and mouse of the guest.
+        ps2: devices::i8042::Ps2Input,
+    },
     /// The machine stopped (or never started).
     Exited(Result<StopReason, String>),
 }
@@ -86,7 +93,12 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 display: true,
             },
         )?;
-        let _ = ev.send(Event::Ready { control: machine.control(), input: machine.serial_input() });
+        let _ = ev.send(Event::Ready {
+            control: machine.control(),
+            input: machine.serial_input(),
+            display: machine.display(),
+            ps2: machine.ps2_input(),
+        });
         match machine.run() {
             StopReason::Reset => continue,
             other => return Ok(other),

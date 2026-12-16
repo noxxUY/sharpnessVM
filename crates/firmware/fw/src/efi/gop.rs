@@ -1,0 +1,225 @@
+//! EFI_GRAPHICS_OUTPUT_PROTOCOL on top of the Bochs/QEMU std-VGA display (PCI 1234:1111).
+//!
+//! Enough for the Linux EFI stub to fill `screen_info` (efifb/simpledrm) and for bootloaders
+//! that draw with `Blt`. Pixel format is BGRX, 32 bpp, linear framebuffer in BAR0; modes are
+//! switched through the dispi registers in BAR2 (see `docs/platform.md`).
+use super::protocols;
+use crate::mmio;
+use crate::pci::Device;
+use crate::port::Global;
+use core::ffi::c_void;
+use r_efi::efi::Status;
+use r_efi::protocols::graphics_output as g;
+
+const VENDOR: u16 = 0x1234;
+const DEVICE: u16 = 0x1111;
+const BAR_FB: u8 = 0;
+const BAR_MMIO: u8 = 2;
+const DISPI: u64 = 0x500;
+
+const INDEX_XRES: u64 = 1;
+const INDEX_YRES: u64 = 2;
+const INDEX_BPP: u64 = 3;
+const INDEX_ENABLE: u64 = 4;
+const INDEX_VIRT_WIDTH: u64 = 6;
+const INDEX_X_OFFSET: u64 = 8;
+const INDEX_Y_OFFSET: u64 = 9;
+const ENABLED: u16 = 0x01;
+const LFB_ENABLED: u16 = 0x40;
+
+/// Supported modes, 32 bpp. Mode 0 is the default.
+pub const MODES: [(u32, u32); 8] =
+    [(1024, 768), (800, 600), (640, 480), (1280, 720), (1280, 800), (1280, 1024), (1600, 900), (1920, 1080)];
+
+struct Gop {
+    regs: u64,
+    fb: u64,
+    fb_size: u64,
+}
+
+static GOP: Global<Option<Gop>> = Global::new(None);
+static MODE: Global<g::Mode> = Global::new(g::Mode {
+    max_mode: MODES.len() as u32,
+    mode: 0,
+    info: core::ptr::null_mut(),
+    size_of_info: core::mem::size_of::<g::ModeInformation>(),
+    frame_buffer_base: 0,
+    frame_buffer_size: 0,
+});
+static INFO: Global<g::ModeInformation> = Global::new(info_for(1024, 768));
+static PROTOCOL: Global<Option<g::Protocol>> = Global::new(None);
+
+const fn info_for(w: u32, h: u32) -> g::ModeInformation {
+    g::ModeInformation {
+        version: 0,
+        horizontal_resolution: w,
+        vertical_resolution: h,
+        pixel_format: g::PIXEL_BLUE_GREEN_RED_RESERVED_8_BIT_PER_COLOR,
+        pixel_information: g::PixelBitmask { red_mask: 0, green_mask: 0, blue_mask: 0, reserved_mask: 0 },
+        pixels_per_scan_line: w,
+    }
+}
+
+fn reg_write(gop: &Gop, index: u64, v: u16) {
+    unsafe { mmio::write16(gop.regs + DISPI + index * 2, v) };
+}
+
+fn reg_read(gop: &Gop, index: u64) -> u16 {
+    unsafe { mmio::read16(gop.regs + DISPI + index * 2) }
+}
+
+fn program(gop: &Gop, w: u32, h: u32) {
+    reg_write(gop, INDEX_ENABLE, 0);
+    reg_write(gop, INDEX_BPP, 32);
+    reg_write(gop, INDEX_XRES, w as u16);
+    reg_write(gop, INDEX_YRES, h as u16);
+    reg_write(gop, INDEX_VIRT_WIDTH, w as u16);
+    reg_write(gop, INDEX_X_OFFSET, 0);
+    reg_write(gop, INDEX_Y_OFFSET, 0);
+    reg_write(gop, INDEX_ENABLE, ENABLED | LFB_ENABLED); // also clears the screen
+}
+
+fn apply(gop: &Gop, mode: u32) {
+    let (w, h) = MODES[mode as usize];
+    program(gop, w, h);
+    *INFO.get() = info_for(w, h);
+    let m = MODE.get();
+    m.mode = mode;
+    m.info = INFO.get();
+    m.frame_buffer_base = gop.fb;
+    m.frame_buffer_size = (w as u64 * h as u64 * 4).min(gop.fb_size) as usize;
+}
+
+unsafe extern "efiapi" fn query_mode(_: *mut g::Protocol, mode: u32, size: *mut usize, info: *mut *mut g::ModeInformation) -> Status {
+    super::trace("GOP.QueryMode");
+    if size.is_null() || info.is_null() || mode as usize >= MODES.len() {
+        return Status::INVALID_PARAMETER;
+    }
+    let p = unsafe { super::boot_services::pool_alloc(r_efi::efi::BOOT_SERVICES_DATA, core::mem::size_of::<g::ModeInformation>()) };
+    if p.is_null() {
+        return Status::OUT_OF_RESOURCES;
+    }
+    let (w, h) = MODES[mode as usize];
+    unsafe {
+        (p as *mut g::ModeInformation).write(info_for(w, h));
+        *size = core::mem::size_of::<g::ModeInformation>();
+        *info = p as *mut g::ModeInformation;
+    }
+    Status::SUCCESS
+}
+
+unsafe extern "efiapi" fn set_mode(_: *mut g::Protocol, mode: u32) -> Status {
+    super::trace("GOP.SetMode");
+    if mode as usize >= MODES.len() {
+        return Status::UNSUPPORTED;
+    }
+    let Some(gop) = GOP.get().as_ref() else { return Status::DEVICE_ERROR };
+    apply(gop, mode);
+    Status::SUCCESS
+}
+
+unsafe extern "efiapi" fn blt(
+    _: *mut g::Protocol,
+    buffer: *mut g::BltPixel,
+    op: g::BltOperation,
+    sx: usize,
+    sy: usize,
+    dx: usize,
+    dy: usize,
+    width: usize,
+    height: usize,
+    delta: usize,
+) -> Status {
+    let Some(gop) = GOP.get().as_ref() else { return Status::DEVICE_ERROR };
+    let info = INFO.get();
+    let (sw, sh) = (info.horizontal_resolution as usize, info.vertical_resolution as usize);
+    let stride = info.pixels_per_scan_line as usize * 4;
+    let fb = gop.fb as *mut u8;
+    if op >= g::BLT_OPERATION_MAX {
+        return Status::INVALID_PARAMETER;
+    }
+    if width == 0 || height == 0 {
+        return Status::SUCCESS;
+    }
+    // Rectangle checks: the screen side is the destination for fill/buffer-to-video/video-to-video
+    // and the source for video-to-buffer.
+    let in_screen = |x: usize, y: usize| x.checked_add(width).is_some_and(|e| e <= sw) && y.checked_add(height).is_some_and(|e| e <= sh);
+    let buf_stride = if delta == 0 { width * 4 } else { delta };
+    match op {
+        g::BLT_VIDEO_FILL => {
+            if buffer.is_null() || !in_screen(dx, dy) {
+                return Status::INVALID_PARAMETER;
+            }
+            let px = unsafe { (buffer as *const u32).read_unaligned() };
+            for y in 0..height {
+                let row = unsafe { fb.add((dy + y) * stride + dx * 4) as *mut u32 };
+                for x in 0..width {
+                    unsafe { row.add(x).write(px) };
+                }
+            }
+        }
+        g::BLT_VIDEO_TO_BLT_BUFFER => {
+            if buffer.is_null() || !in_screen(sx, sy) {
+                return Status::INVALID_PARAMETER;
+            }
+            for y in 0..height {
+                unsafe {
+                    let src = fb.add((sy + y) * stride + sx * 4);
+                    let dst = (buffer as *mut u8).add((dy + y) * buf_stride + dx * 4);
+                    core::ptr::copy_nonoverlapping(src, dst, width * 4);
+                }
+            }
+        }
+        g::BLT_BUFFER_TO_VIDEO => {
+            if buffer.is_null() || !in_screen(dx, dy) {
+                return Status::INVALID_PARAMETER;
+            }
+            for y in 0..height {
+                unsafe {
+                    let src = (buffer as *const u8).add((sy + y) * buf_stride + sx * 4);
+                    let dst = fb.add((dy + y) * stride + dx * 4);
+                    core::ptr::copy_nonoverlapping(src, dst, width * 4);
+                }
+            }
+        }
+        _ => {
+            if !in_screen(sx, sy) || !in_screen(dx, dy) {
+                return Status::INVALID_PARAMETER;
+            }
+            // Rows may overlap: copy bottom-up when moving down.
+            for i in 0..height {
+                let y = if dy > sy { height - 1 - i } else { i };
+                unsafe {
+                    let src = fb.add((sy + y) * stride + sx * 4);
+                    let dst = fb.add((dy + y) * stride + dx * 4);
+                    core::ptr::copy(src, dst, width * 4);
+                }
+            }
+        }
+    }
+    Status::SUCCESS
+}
+
+/// Finds the display among the enumerated PCI devices, sets the default mode and installs
+/// the protocol on the console handle. Does nothing (and returns false) without a display.
+pub fn install(devs: &[Device]) -> bool {
+    let Some(d) = devs.iter().find(|d| d.vendor == VENDOR && d.device == DEVICE) else {
+        crate::println!("gop: no display device, serial only");
+        return false;
+    };
+    let (Some(fb), Some(regs)) = (d.bar(BAR_FB), d.bar(BAR_MMIO)) else {
+        crate::println!("gop: display without BAR0/BAR2, ignoring it");
+        return false;
+    };
+    let gop = Gop { regs: regs.addr, fb: fb.addr, fb_size: fb.size };
+    if reg_read(&gop, 0) & 0xFFF0 != 0xB0C0 {
+        crate::println!("gop: unexpected dispi id {:#x}", reg_read(&gop, 0));
+        return false;
+    }
+    apply(&gop, 0);
+    crate::println!("gop: {}x{} BGRX framebuffer at {:#x} ({} MiB), {} modes", MODES[0].0, MODES[0].1, gop.fb, gop.fb_size >> 20, MODES.len());
+    *GOP.get() = Some(gop);
+    let proto = PROTOCOL.get().insert(g::Protocol { query_mode, set_mode, blt, mode: MODE.get() as *mut g::Mode });
+    protocols::install(super::st().con_out_handle, &g::PROTOCOL_GUID, proto as *mut g::Protocol as *mut c_void);
+    true
+}

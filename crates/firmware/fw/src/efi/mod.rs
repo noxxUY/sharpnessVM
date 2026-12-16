@@ -13,6 +13,7 @@ pub mod boot_services;
 pub mod console;
 pub mod devpath;
 pub mod files;
+pub mod gop;
 pub mod guids;
 pub mod image;
 pub mod protocols;

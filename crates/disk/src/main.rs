@@ -73,9 +73,10 @@ fn parse_size(input: &str) -> std::result::Result<u64, String> {
         .ok_or_else(|| format!("invalid size: {input}"))
 }
 
-/// ISO boot modules plus the ESP boot media and serial console used by SharpnessVM.
-const ALPINE_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
-const NETBOOT_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,vfat,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
+/// ISO boot modules plus the ESP boot media used by SharpnessVM. The console goes to the screen
+/// (`tty0`) and to COM1; the serial port is listed last so it stays `/dev/console`.
+const ALPINE_CMDLINE: &str = "console=tty0 console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
+const NETBOOT_CMDLINE: &str = "console=tty0 console=ttyS0,115200 modules=loop,squashfs,sd-mod,vfat,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
 
 fn main() -> Result<()> {
     match Args::parse().command {

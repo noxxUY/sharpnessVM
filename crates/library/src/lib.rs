@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub const VM_FILE: &str = "vm.toml";
 pub const FIRMWARE_FILE: &str = "sharpnessvm-fw.bin";
 pub const ALPINE_CMDLINE: &str =
-    "console=ttyS0,115200 rdinit=/bin/sh modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk";
+    "console=tty0 console=ttyS0,115200 rdinit=/bin/sh modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskEntry {

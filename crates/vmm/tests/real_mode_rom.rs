@@ -63,6 +63,7 @@ fn real_mode_rom_prints_and_exits() {
             doorbells: false,
             enlightenments: false,
             net: None,
+            display: false,
         },
     )
     .unwrap();

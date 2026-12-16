@@ -242,7 +242,7 @@ impl Render for FbDemo {
 }
 
 #[cfg(windows)]
-fn process_memory() -> (usize, usize) {
+pub(crate) fn process_memory() -> (usize, usize) {
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows::Win32::System::Threading::GetCurrentProcess;
     let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
@@ -254,7 +254,7 @@ fn process_memory() -> (usize, usize) {
 }
 
 #[cfg(windows)]
-fn process_cpu() -> Duration {
+pub(crate) fn process_cpu() -> Duration {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
     let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());

@@ -127,6 +127,7 @@ pub extern "C" fn fw_main() -> ! {
     let trace = entry.cmdline.contains("sharpnessvm.efi_trace");
     efi::init(esp.fs, trace, rsdp);
     efi::files::install_esp(dp);
+    efi::gop::install(&devs);
     if let Some(initrd) = &entry.initrd {
         match efi::st().esp.as_mut().unwrap().lookup(initrd) {
             Ok(f) => {
