@@ -193,7 +193,7 @@ impl Manager {
             std::process::exit(1)
         };
         let elapsed = st.since.elapsed();
-        if elapsed > Duration::from_secs(40) {
+        if elapsed > Duration::from_secs(90) {
             fail(&format!("timeout in stage {}", st.stage), cx);
         }
         let rt = self.runtimes.get(&st.vm);
@@ -206,10 +206,19 @@ impl Manager {
             }
             1 => {
                 if let Some(rt) = rt {
-                    if rt.state == RunState::Running && rt.terminal.read(cx).screen_text().contains("Escribi algo") {
-                        println!("selftest: running, banner visible on the terminal");
+                    let text = if rt.state == RunState::Running { rt.terminal.read(cx).screen_text() } else { String::new() };
+                    // Test ROM banner, or a real guest (Alpine) at its login prompt.
+                    let reply: Option<&[u8]> = if text.contains("Escribi algo") {
+                        Some(b"hola\r")
+                    } else if text.contains("login:") {
+                        Some(b"root\r")
+                    } else {
+                        None
+                    };
+                    if let Some(reply) = reply {
+                        println!("selftest: running, prompt visible on the terminal");
                         let input = rt.input.lock().unwrap().clone().expect("input");
-                        input.push(&[b'h', b'o', b'l', b'a', 13]);
+                        input.push(reply);
                         st.stage = 2;
                         st.since = std::time::Instant::now();
                     } else if rt.state == RunState::Stopped {
@@ -220,7 +229,7 @@ impl Manager {
             2 => {
                 if let Some(rt) = rt {
                     let text = rt.terminal.read(cx).screen_text();
-                    if text.contains("hola") {
+                    if text.contains("hola") || text.contains("Welcome to Alpine!") {
                         println!("selftest: echo received:\n{text}");
                         self.stop(cx);
                         st.stage = 3;
