@@ -32,3 +32,12 @@ Release build, 65 s, 144 Hz display: see `docs/fb-demo-measurements.log`.
 - Per new frame: copy 3 MiB + build `RenderImage` ~0.4 ms, `paint_image` (atlas upload) ~0.25 ms, worst ~3 ms.
 - Process CPU ~20 % of one core including the fake-content producer thread (~1.4 ms/frame).
 - Working set flat at ~93 MB for the whole minute (no growth), so `drop_image` frees the atlas textures.
+
+### Measurements (release, `--selftest-screen`, 1024x768, 2 vCPU, guest scrolling its console in a loop)
+
+- 8 s run: 242 unique frames shown ≈ 30 fps (the guest's own scroll rate with a software framebuffer console; the
+  GUI polls at 60 Hz and showed every change it saw). Static prompt: 0 frames built, the timer only does a compare.
+- GUI cost per new frame: compare + copy + build ≈ 0.6 ms, `paint_image` ≈ 0.18 ms.
+- Whole process CPU ≈ 80 % of one core during the loop, which is dominated by the busy vCPU threads (the VM runs in-process).
+- Disk check (guest `dd iflag=direct`, 4 vCPU): 4 parallel 4K readers ≈ 12.3k IOPS and 1 GiB sequential 1 MiB reads ≈ 0.6 s,
+  identical with and without the display (`--no-display`).
