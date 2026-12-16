@@ -280,8 +280,14 @@ impl<H: Hypervisor> Machine<H> {
         let irq4 = irq.clone();
         serial.set_irq(Box::new(move |level| irq4.set_gsi(4, level)));
         let serial = Arc::new(Mutex::new(serial));
-        let serial_for_input = serial.clone();
-        serial.lock().unwrap().set_input_notify(move || serial_for_input.lock().unwrap().update_irq());
+        // Weak: the notify closure lives inside the serial's own shared state, a strong reference would be a cycle
+        // that keeps the whole VM (and its WHP partition) alive after the machine is dropped.
+        let serial_for_input = Arc::downgrade(&serial);
+        serial.lock().unwrap().set_input_notify(move || {
+            if let Some(serial) = serial_for_input.upgrade() {
+                serial.lock().unwrap().update_irq();
+            }
+        });
         pio.insert(0x3F8, 8, serial);
         pio.insert(0x70, 2, shared(devices::cmos::Cmos::new()));
         pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(cfg.debugcon_out)));

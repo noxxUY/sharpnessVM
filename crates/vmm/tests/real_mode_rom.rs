@@ -8,6 +8,9 @@ use devices::StopReason;
 use hv::whp::Whp;
 use vmm::{Machine, MachineConfig};
 
+/// WHP partitions are created and torn down one at a time here: concurrent tests trip over each other.
+static WHP_LOCK: Mutex<()> = Mutex::new(());
+
 #[derive(Clone, Default)]
 struct Sink(Arc<Mutex<Vec<u8>>>);
 impl Write for Sink {
@@ -45,6 +48,7 @@ fn hello_rom() -> Vec<u8> {
 
 #[test]
 fn real_mode_rom_prints_and_exits() {
+    let _lock = WHP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(whp) = Whp::new() else {
         eprintln!("WHP not available, skipping");
         return;
@@ -70,4 +74,38 @@ fn real_mode_rom_prints_and_exits() {
     .unwrap();
     assert_eq!(machine.run(), StopReason::DebugExit(1));
     assert_eq!(String::from_utf8_lossy(&out.0.lock().unwrap()), "hola desde SharpnessVM\n");
+}
+
+fn config(display: bool, resolution: Option<(u32, u32)>) -> MachineConfig {
+    MachineConfig {
+        mem_bytes: 128 << 20,
+        cpus: 1,
+        firmware: hello_rom(),
+        serial_out: Box::new(Sink::default()),
+        debugcon_out: Box::new(std::io::sink()),
+        boot_timeout_ms: None,
+        disks: vec![],
+        doorbells: false,
+        enlightenments: false,
+        net: None,
+        display,
+        resolution,
+    }
+}
+
+#[test]
+fn bad_resolutions_are_refused_before_the_vm_is_built() {
+    let _lock = WHP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(whp) = Whp::new() else {
+        eprintln!("WHP not available, skipping");
+        return;
+    };
+    for bad in [(100, 100), (1283, 720), (3840, 2160), (0, 0)] {
+        assert!(Machine::new(&whp, config(true, Some(bad))).is_err(), "{bad:?} must be refused");
+    }
+    // Without a display the size does not matter; with one, the sizes in the supported list build.
+    assert!(Machine::new(&whp, config(false, Some((100, 100)))).is_ok());
+    for ok in [(800, 600), (1280, 720), (1280, 1024), (1920, 1080)] {
+        assert!(Machine::new(&whp, config(true, Some(ok))).is_ok(), "{ok:?} must be accepted");
+    }
 }
