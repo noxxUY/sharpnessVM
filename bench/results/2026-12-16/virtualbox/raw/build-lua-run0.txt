@@ -1,0 +1,4 @@
+real	0m 10.03s
+user	0m 22.64s
+sys	0m 9.04s
+# 

@@ -1,0 +1,7 @@
+--- 1.1.1.1 ping statistics ---
+30 packets transmitted, 30 packets received, 0% packet loss
+round-trip min/avg/max = 12.368/12.794/13.241 ms
+--- 10.0.2.2 ping statistics ---
+30 packets transmitted, 30 packets received, 0% packet loss
+round-trip min/avg/max = 0.256/0.541/0.893 ms
+# 

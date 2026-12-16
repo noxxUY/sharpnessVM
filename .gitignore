@@ -3,3 +3,6 @@ target/
 *.raw
 /vms/
 /guest/
+*.vdi
+bench/primebench/target/
+__pycache__/

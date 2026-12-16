@@ -1,0 +1,1 @@
+bench=mem threads=4 buf_mib_per_thread=128 write_mib_s=23261 read_mib_s=52199

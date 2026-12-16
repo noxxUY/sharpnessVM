@@ -1,35 +1,53 @@
-# SharpnessVM benchmark protocol
+# SharpnessVM benchmark: host vs SharpnessVM vs VirtualBox
 
-This protocol compares the Windows host, SharpnessVM, and VirtualBox 7 using the same Alpine guest installation and benchmark tools. Keep the generated raw image and result files out of git.
+Results of the run of 2026-12-16 and their explanation (in Spanish) are in [`RESULTS.md`](RESULTS.md); the raw outputs are in
+[`results/2026-12-16/`](results/2026-12-16/). This file says how to repeat it.
 
-## Prepare once
+## What is compared
 
-1. Use one Windows 11 host, plugged into power, with no other heavy workloads. Record the CPU model, logical processor count, RAM, Windows build, storage model, and free space.
-2. Create an Alpine `virt` guest disk and install Alpine to its Linux partition. The initial `sharpnessvm-disk alpine-image` image opens an initramfs shell without networking; provision a normal Alpine installation and add `fio` and `sysbench` before measuring.
-3. Shut the guest down cleanly and make one immutable master image. Use byte-identical copies for SharpnessVM and VirtualBox. Keep firmware mode, RAM, vCPU count, disk controller, and virtual disk size identical where each product allows it. For the host baseline, run the same tools and data size on the host filesystem that stores the guest images.
-4. Record the exact Alpine release, kernel, `fio` and `sysbench` versions, image hash, VM settings, and filesystem/mount options with the results.
+| | Windows host | SharpnessVM | VirtualBox 7.2.24 |
+|---|---|---|---|
+| Hypervisor | – | WHP (own VMM) | WHP too ("NEM" mode, because Hyper-V is active on the host) |
+| Firmware | – | own UEFI | VirtualBox EFI (EDK II) |
+| Guest | – | Alpine 3.25.1 `virt`, kernel 7.3.9, diskless | the very same disk image |
+| RAM / vCPU | 15 GB / 12 threads | 1 GiB / 4 | 1 GiB / 4 |
+| Boot disk | – | raw image, virtio-blk | same image as fixed VDI, virtio-scsi |
+| Data disk (2 GiB) | file on the same SSD | raw file, virtio-blk | fixed VDI, virtio-scsi |
+| Host I/O cache | – | on (plain buffered file I/O) | on |
+| Network | – | virtio-net, own NAT | virtio-net, VirtualBox NAT |
+| Console | – | serial on stdio | serial (UART1) as a TCP server |
 
-## Measure
+Exact VirtualBox settings: [`virtualbox-vm-settings.md`](virtualbox-vm-settings.md).
 
-- **Boot to shell:** cold boot five times per VM product. Start the wall clock immediately before the VM start command and stop on the first interactive serial shell prompt. Record each elapsed time and report median and range. Exclude the first boot after package installation and avoid measuring resume-from-saved-state.
-- **CPU:** run `bench/guest/bench.sh` in the guest and run the same `sysbench cpu` command on the host. Use the same prime limit, duration, and thread count (first 1, then all logical guest CPUs). Record events per second and wall time.
-- **Sequential disk:** run the guest script against a mounted guest data filesystem backed by the image. It performs 1 MiB direct sequential write then read. Run host `fio` with the same block size, direct-I/O setting, file size, and filesystem on the image-storage volume.
-- **Random disk:** the guest script performs 4 KiB direct random write then read at queue depth 16. Run the same `fio` job on the host image-storage volume. Record IOPS, bandwidth, and average/99th percentile latency.
-- Run disk workloads three times after one warm-up, with the same test file size and cache policy. Remove test files between products and keep host free space above the test file size.
+## Tools
 
-For the Windows host CPU baseline, use `sysbench cpu --cpu-max-prime=20000 --threads=1 --time=60 run`, then repeat with `--threads` set to the guest vCPU count. For Windows `fio`, use the guest script's same workload options with `--ioengine=windowsaio` and a file on the VM image-storage volume; keep `--size`, `--rw`, `--bs`, `--direct`, and `--iodepth` identical.
+- `scripts/consoles.py`: drives a guest over its serial console (SharpnessVM: stdio pipes; VirtualBox: TCP).
+- `scripts/run_bench.py host|sharp|vbox --out bench/results/<date>`: runs everything and writes `results.json` + `raw/`.
+- `scripts/summarize.py bench/results/<date>`: medians and ranges as markdown tables.
+- `primebench/`: a tiny Rust program (`cpu` = count primes by trial division like `sysbench cpu`; `mem` = stream through a
+  big buffer). The *same source* is built for Windows (`cargo build --release`) and for Linux
+  (`cargo build --release --target x86_64-unknown-linux-musl`, links with the bundled `rust-lld`, no C compiler needed), so
+  the host and both guests run an identical workload. `sysbench` 1.0.20 (Alpine package) is also run in the guests, but
+  there is no Windows build of it, so the host can only be compared through `primebench`.
+- `fio` 3.43: Alpine package in the guests; on Windows the official `fio-3.43-x64.msi` from github.com/axboe/fio (SHA-256
+  checked against the digest GitHub publishes), unpacked with `msiexec /a` into an empty folder (no admin needed).
+- `guest/bench.sh`, `guest/host-info.sh`: the older manual scripts (kept for running by hand in an installed guest).
 
-Save raw command output alongside a CSV containing product, run number, settings, boot seconds, CPU events/sec, sequential read/write MiB/s, random read/write IOPS, and random latency. Do not compare results collected with different power plans, image contents, guest tools, or storage locations.
+## Repeat it
 
-## Guest scripts
-
-Run the scripts from an installed Alpine system with `fio` and `sysbench` available. Mount a dedicated, disposable data filesystem at `/mnt/bench`; the scripts refuse to use `/` or an unmounted directory. Set `FIO_SIZE` to the same test-file size for every product (default `1G`).
-
-```sh
-apk add fio sysbench
-mkdir -p /mnt/bench
-./bench/guest/host-info.sh
-BENCH_DIR=/mnt/bench ./bench/guest/bench.sh | tee guest-results.txt
+```powershell
+cargo build --release
+cd bench\primebench; cargo build --release; cargo build --release --target x86_64-unknown-linux-musl; cd ..\..
+# 1. master image + tools inside the ESP, a 2 GiB data disk
+copy vms\alpine-offline.img <work>\master.img
+target\release\sharpnessvm-disk.exe put <work>\master.img bench\primebench\target\x86_64-unknown-linux-musl\release\primebench \tools\primebench
+# 2. the VirtualBox VM (see virtualbox-vm-settings.md), then:
+python bench\scripts\run_bench.py host  --out bench\results\<date>
+python bench\scripts\run_bench.py sharp --out bench\results\<date>
+python bench\scripts\run_bench.py vbox  --out bench\results\<date> --only boot
+# VirtualBox: one guest session per section, so a session that dies only loses that section (just run it again)
+foreach ($s in 'cpu','mem','disk','net','build') { python bench\scripts\run_bench.py vbox --out bench\results\<date> --only $s }
+python bench\scripts\summarize.py bench\results\<date>
 ```
 
-The current VMM and firmware do not yet provide an end-to-end boot run, so this protocol is ready for use once the guest can boot and the data partition is provisioned.
+Never commit disk images (`*.img`, `*.vdi` are ignored).

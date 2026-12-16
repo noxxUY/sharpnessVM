@@ -61,6 +61,14 @@ enum Command {
         image: PathBuf,
         path: Option<String>,
     },
+    /// Copy a host file into the image's ESP (replaces an existing file).
+    Put {
+        image: PathBuf,
+        /// Host file to copy.
+        src: PathBuf,
+        /// Destination path on the ESP, e.g. `\startup.nsh`.
+        dest: String,
+    },
 }
 
 fn parse_entry(s: &str) -> std::result::Result<disk::ExtraEntry, String> {
@@ -148,6 +156,11 @@ fn main() -> Result<()> {
             }
             spec.extra_entries = entries;
             create_boot_disk(&spec)?;
+        }
+        Command::Put { image, src, dest } => {
+            let data = std::fs::read(&src).with_context(|| format!("reading {}", src.display()))?;
+            disk::put_esp_file(&image, &dest, &data)?;
+            println!("{} bytes -> {}", data.len(), dest);
         }
         Command::Ls { image, path } => {
             for (name, size, dir) in list_esp(image, path.as_deref().unwrap_or(""))? {
