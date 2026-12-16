@@ -27,6 +27,7 @@ The vCPU starts in the architectural reset state: real mode, `CS.base = 0xFFFF_0
 | Port | Device |
 |---|---|
 | `0x3F8–0x3FF` | COM1, 16550A UART, ISA IRQ 4. Firmware + Linux console |
+| `0x60` / `0x64` | **i8042 PS/2 controller**: data at `0x60`, status/command at `0x64`. Keyboard on IRQ 1, mouse (aux port) on IRQ 12. See "Input" below |
 | `0x70–0x71` | CMOS/RTC (MC146818). Index 0x00–0x09 time/date in BCD, 0x0B status B |
 | `0x402` | Debug console (QEMU "debugcon" compatible): every byte written goes to the host log |
 | `0x501` | Debug exit (QEMU `isa-debug-exit` compatible): writing value v stops the VM with exit code `(v << 1) | 1` |
@@ -80,15 +81,58 @@ u16 pm_base          = 0x600
 | `00:00.0` | Host bridge (vendor `0x1B36` Red Hat, device `0x0008`), class 06/00 |
 | `00:01.0 …` | virtio devices, **modern only** (virtio 1.x): vendor `0x1AF4`, device `0x1040 + virtio_id` (blk = `0x1042`, net = `0x1041`). Virtio PCI capabilities (common/notify/isr/device cfg) in a **64-bit memory BAR (BAR4)**. MSI-X table in the same BAR |
 
+| `00:xx.0` (after the virtio devices) | **Display**, Bochs/QEMU "std VGA" (dispi interface): vendor `0x1234`, device `0x1111`, revision 2, class `03/00/00`. Absent with `--no-display`. See "Display" below |
+
 The firmware enumerates bus 0, sizes and assigns BARs, enables memory decoding and bus mastering.
 Linux re-uses the firmware's assignments. Interrupts for virtio: MSI-X (preferred); INTx not wired.
+
+## Display (PCI `1234:1111`)
+
+Compatible with QEMU's `-vga std` / `bochs-display`, so the stock Linux `bochs` DRM driver binds to it.
+There is no legacy VGA: no VGA ports (`0x3C0…`), no `0xA0000` window, no BIOS/option ROM.
+
+| BAR | Type | Size | Use |
+|---|---|---|---|
+| BAR0 | 32-bit memory, prefetchable | 16 MiB | Linear framebuffer ("VRAM"). Backed by host memory mapped into the guest (`Vm::map_memory`), so pixel writes never exit. The VMM maps it when the BAR becomes decodable and unmaps it when the OS moves or disables the BAR (PCI `bar_moved`) |
+| BAR2 | 32-bit memory | 4 KiB | MMIO registers, laid out like QEMU's `bochs-display` |
+
+BAR2 layout: `0x000–0x3FF` EDID (reads as zero: no EDID), `0x400–0x41F` VGA port window (writes ignored),
+`0x500 + 2·n` dispi register `n` (16 bit), `0x600` QEMU extended register "size" (reads 8),
+`0x604` byte order (reads `0x1E1E1E1E` = little endian).
+
+Dispi registers: `0` ID (reads `0xB0C5`), `1` XRES, `2` YRES, `3` BPP, `4` ENABLE (bit 0 enable, bit 1 get-caps,
+bit 6 LFB, bit 7 no-clear-memory), `5` BANK (ignored), `6` VIRT_WIDTH (stride = VIRT_WIDTH × bytes per pixel),
+`7` VIRT_HEIGHT, `8` X_OFFSET, `9` Y_OFFSET (panning), `10` VIDEO_MEMORY_64K (reads 256).
+Enabling a mode clears video memory unless "no-clear-memory" is set; modes that do not fit in 16 MiB are refused.
+The host only shows **32 bpp** modes (bytes in memory: B, G, R, unused = `DRM_FORMAT_XRGB8888`).
+
+Host side (`devices::display`): the `Display` trait gives the GUI the current `Scanout` (mode: width, height, stride,
+format; pointer into the framebuffer) and a *generation* counter that changes on every mode switch / enable / disable.
+It is device-agnostic: a virtio-gpu scanout can implement it later.
+
+Firmware (`efi/gop.rs`): finds `1234:1111`, programs **1024×768×32** at boot and installs
+`EFI_GRAPHICS_OUTPUT_PROTOCOL` (`PixelBlueGreenRedReserved8BitPerColor`, framebuffer = BAR0, 8 modes: 1024×768,
+800×600, 640×480, 1280×720, 1280×800, 1280×1024, 1600×900, 1920×1080; `QueryMode`, `SetMode`, `Blt`).
+The Linux EFI stub copies it into `screen_info` (used by efifb/simpledrm where the kernel has them; Alpine's `virt`
+kernel does not, it takes the screen over with the `bochs` module). The boot menu stays on the serial console.
+
+## Input (i8042 at `0x60` / `0x64`)
+
+Keyboard (IRQ 1 = GSI 1) and mouse (IRQ 12 = GSI 12), both edge-triggered through the IOAPIC: the line is pulsed
+for every byte that reaches the output buffer. Keyboard: scancode set 2 natively (sets 1 and 2 selectable with `F0`),
+controller translation to set 1 enabled by default (command byte `0x47`, bit 6), commands `FF F6 F5 F4 F3 F2 F0 ED EE`.
+Mouse: standard 3-byte packets after `F4`. Controller commands: `20 60 A7 A8 A9 AA AB AD AE C0 D0 D1 D2 D3 D4 E0`,
+`FE` (pulse reset line) resets the VM. The host injects keys as set 1 codes (`Ps2Input::key`) and mouse motion
+(`Ps2Input::mouse`).
 
 ## ACPI
 
 The **firmware** builds the ACPI tables (shared `no_std` crate `crates/acpi`) from fw_cfg data and
 installs them as an EFI configuration table: RSDP (rev 2) → XSDT → FADT (+ DSDT), MADT
 (one LAPIC entry per CPU, IOAPIC with GSI base 0, ISA IRQ0→GSI2 override), MCFG (ECAM). DSDT contains
-`\_SB.PCI0` (`PNP0A08`/`PNP0A03`, `_CRS` with the windows above) and `\_SB.COM1` (`PNP0501`).
+`\_SB.PCI0` (`PNP0A08`/`PNP0A03`, `_CRS` with the windows above), `\_SB.COM1` (`PNP0501`),
+`\_SB.KBD` (`PNP0303`, I/O `0x60` and `0x64`, IRQ 1) and `\_SB.MOU` (`PNP0F13`, IRQ 12); ISA IRQs map 1:1 to
+GSIs (only IRQ 0 → GSI 2 is overridden). FADT `IAPC_BOOT_ARCH` = `0x0016`: 8042 present, no legacy VGA, no ASPM control.
 FADT: hardware-reduced = no; PM1a_EVT/CNT and PM_TMR at the ports above; reset register = 0xCF9.
 
 ## Boot flow
@@ -115,7 +159,7 @@ name = "alpine"
 title = "Alpine Linux (virt)"
 kernel = "\\alpine\\vmlinuz-virt"
 initrd = "\\alpine\\initramfs-virt"
-cmdline = "console=ttyS0 modules=virtio_pci,virtio_blk"
+cmdline = "console=tty0 console=ttyS0 modules=virtio_pci,virtio_blk"
 ```
 
 If missing, the firmware falls back to `\EFI\BOOT\BOOTX64.EFI`.

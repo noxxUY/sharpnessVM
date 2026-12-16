@@ -80,7 +80,7 @@ up the stack and calls `fw_main`. The firmware needs at least ~64 MiB of RAM.
 1. `boot.rs`: 16-bit reset stub -> protected mode -> long mode -> `fw_main`.
 2. Serial (COM1) + debugcon (0x402) console, GDT/IDT (exceptions are printed), fw_cfg RAM discovery.
 3. PCI bus 0 enumeration, BAR assignment (32-bit window `0xC0000000+`, 64-bit window `0x80_0000_0000+`),
-   modern virtio-pci, virtio-blk (polling).
+   modern virtio-pci, virtio-blk (polling). The display (`1234:1111`) gets a 1024x768x32 mode and a GOP once the EFI tables exist.
 4. GPT -> ESP (FAT32, long names) -> `\sharpnessvm\boot.toml` -> text menu on serial
    (arrows, or number + Enter; any key stops the countdown). Without a `boot.toml`: `\EFI\BOOT\BOOTX64.EFI`.
    `opt/sharpnessvm/boot-timeout` (fw_cfg, u32 ms) overrides `timeout_ms`.
@@ -105,4 +105,4 @@ variables return `EFI_NOT_FOUND`.
 - One vCPU runs the firmware; APs are started by the OS through the ACPI MADT.
 - Interrupts are never enabled in the firmware (everything polls). virtio uses polling, no MSI-X.
 - virtio-blk only (no virtio-net/gpu/console), reads only; the ESP file system is read-only.
-- No variables, no Secure Boot, no GOP (serial console only), no TPM/RNG protocols.
+- No variables, no Secure Boot, no TPM/RNG protocols. Graphics: GOP on the Bochs/std-VGA display only (`efi/gop.rs`: 1024x768 by default, 8 modes, `Blt`); the text console and the boot menu stay on the serial port.
