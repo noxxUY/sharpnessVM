@@ -171,7 +171,9 @@ impl Manager {
     /// Drains VM events; runs every 100 ms.
     fn poll(&mut self, cx: &mut Context<Self>) {
         let mut changed = self.creating.lock().unwrap().is_some();
-        for rt in self.runtimes.values_mut() {
+        for (name, rt) in self.runtimes.iter_mut() {
+            let visible = rt.tab == Tab::Screen && self.selected.as_ref() == Some(name);
+            rt.screen.update(cx, |s, _| s.set_visible(visible));
             loop {
                 match rt.session.events.try_recv() {
                     Ok(Event::Ready { control, input, display, ps2 }) => {
@@ -271,6 +273,9 @@ impl Manager {
                     // The Linux console must be on the screen: bochs mode set and pixels drawn.
                     if let Some(rt) = rt {
                         let s = rt.screen.read(cx);
+                        if elapsed.as_secs() % 5 == 0 && elapsed.subsec_millis() < 110 {
+                            println!("selftest: waiting for pixels: display={} mode={:?} frames={} tab_screen={}", s.has_display(), s.mode(), s.frames, rt.tab == Tab::Screen);
+                        }
                         match s.lit_pixels() {
                             Some((w, h, lit)) if lit > 300 => {
                                 println!("selftest: screen {w}x{h}, {lit} lit pixels (sampled), {} frames so far", s.frames);
@@ -298,6 +303,17 @@ impl Manager {
             }
             12 => {
                 if let Some(rt) = rt {
+                    if elapsed > Duration::from_secs(15) {
+                        if let (Some(m), Some(d)) = (rt.screen.read(cx).mode(), rt.screen.read(cx).display_handle()) {
+                            let mut raw = Vec::new();
+                            if d.scanout().is_some_and(|sc| sc.copy_packed(&mut raw)) {
+                                let _ = crate::capture::save_bgrx_png(std::path::Path::new("vms/debug-screen.png"), m.width, m.height, &raw);
+                            }
+                        }
+                        println!("selftest: serial text:
+{}", rt.terminal.read(cx).screen_text());
+                        fail("PS2_OK_42 never arrived", cx);
+                    }
                     if rt.terminal.read(cx).screen_text().contains("PS2_OK_42") {
                         println!("selftest: PS2_OK_42 arrived on the serial console: the PS/2 keystrokes reached the guest shell");
                         st.stage = 13;

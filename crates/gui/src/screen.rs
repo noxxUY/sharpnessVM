@@ -23,8 +23,6 @@ use smallvec::SmallVec;
 use crate::scancodes::{self, Code, LALT, LCTRL, LSHIFT};
 
 const POLL: Duration = Duration::from_millis(16);
-/// The timer pauses when the view has not been rendered for this long (another tab is showing).
-const HIDDEN_AFTER: Duration = Duration::from_millis(400);
 
 /// Typing performed by the self-test: one key per timer tick.
 enum Action {
@@ -41,7 +39,8 @@ pub struct ScreenView {
     image: Option<Arc<RenderImage>>,
     /// Images already replaced; released with `drop_image` on the next paint.
     retired: Vec<Arc<RenderImage>>,
-    last_render: Instant,
+    /// Set by the manager: the Pantalla tab of the selected VM is showing.
+    visible: bool,
     /// Keys currently down (by GPUI key name) and the code sent for them.
     pressed: HashMap<String, Code>,
     sent_shift: bool,
@@ -85,7 +84,7 @@ impl ScreenView {
             raw: Vec::new(),
             image: None,
             retired: Vec::new(),
-            last_render: Instant::now(),
+            visible: false,
             pressed: HashMap::new(),
             sent_shift: false,
             sent_ctrl: false,
@@ -120,6 +119,10 @@ impl ScreenView {
 
     pub fn focus_handle_pub(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    pub fn set_visible(&mut self, v: bool) {
+        self.visible = v;
     }
 
     pub fn mode(&self) -> Option<DisplayMode> {
@@ -240,7 +243,7 @@ impl ScreenView {
             self.send(t.code, false);
             self.set_shift(false);
         }
-        if self.last_render.elapsed() > HIDDEN_AFTER {
+        if !self.visible {
             return false;
         }
         let Some(display) = self.display.clone() else { return self.image.is_some() && self.clear_if_needed() };
@@ -325,7 +328,6 @@ impl Focusable for ScreenView {
 
 impl Render for ScreenView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.last_render = Instant::now();
         let focused = self.focus.is_focused(window);
         if !focused && (!self.pressed.is_empty() || self.sent_shift || self.sent_ctrl || self.sent_alt) {
             self.release_all();

@@ -5,8 +5,25 @@ from the Windows SDK; set `GPUI_FXC_PATH` if it is not found).
 
 VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `SHARPNESSVM_HOME`).
 
-Debug flags: `--fb-demo [--fb-seconds N]` framebuffer benchmark, `--selftest <vm>` start/type/stop check,
-`--autostart <vm>`, `--open-dialog`.
+Debug flags: `--fb-demo [--fb-seconds N]` framebuffer benchmark, `--selftest <vm>` start/type/stop check on the serial console,
+`--selftest-screen <vm>` the same through the screen and the PS/2 keyboard (see below), `--autostart <vm>`, `--open-dialog`.
+
+## Pantalla (guest screen + keyboard)
+
+A running VM has two tabs: **Pantalla** (the Bochs/std-VGA framebuffer, see `docs/platform.md`) and **Consola** (COM1).
+- `screen.rs` polls the `devices::display::Display` every 16 ms **only while the tab is visible**. The live framebuffer is
+  compared in place first; a new `RenderImage` is built and uploaded (`paint_image` + `drop_image`, as in `fbdemo.rs`)
+  only when pixels changed, and the picture follows mode switches (letterboxed, any size).
+- Click the screen to capture the keyboard; keys go to the guest's i8042 as set 1 scancodes (`scancodes.rs`). Printable keys
+  are matched by the character they produce, so a Spanish/Latin American host layout types the right characters into the
+  guest's US keymap. Shift/Ctrl/Alt are tracked from modifier changes; everything is released when the view loses focus.
+- Not wired: mouse (the device exists, the GUI does not capture the pointer yet) and host keys Windows reserves
+  (Alt+Tab, Win...).
+- `--selftest-screen <vm>`: boots the VM, waits for the login prompt on COM1 and for pixels on the screen, types `root`
+  and an `echo PS2_OK_$((6*7)) > /dev/ttyS0` through the PS/2 keyboard, expects `PS2_OK_42` on the serial console, saves
+  `docs/screenshots/gui-pantalla.png` (this window, via `PrintWindow`) and `guest-screen.png` (framebuffer), then makes the
+  guest scroll its console for 8 s and prints fps and per-frame costs.
+
 
 ## Framebuffer prototype (1024x768 BGRA, 60 fps producer, `paint_image` + `drop_image`)
 
