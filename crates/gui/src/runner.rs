@@ -71,26 +71,34 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
         })
         .collect::<Result<Vec<_>>>()?;
     let whp = Whp::new().context("Windows Hypervisor Platform no está disponible")?;
-    let machine = Machine::new(
-        &whp,
-        MachineConfig {
-            mem_bytes: cfg.memory_mib << 20,
-            cpus: cfg.cpus,
-            firmware,
-            serial_out: Box::new(ChannelWriter(serial)),
-            debugcon_out: Box::new(std::io::sink()),
-            boot_timeout_ms: cfg.boot_timeout_ms,
-            disks,
-        },
-    )?;
-    let _ = ev.send(Event::Ready { control: machine.control(), input: machine.serial_input() });
-    Ok(machine.run())
+    // A guest reset rebuilds the machine with the same disks (like pressing the reset button).
+    loop {
+        let machine = Machine::new(
+            &whp,
+            MachineConfig {
+                mem_bytes: cfg.memory_mib << 20,
+                cpus: cfg.cpus,
+                firmware: firmware.clone(),
+                serial_out: Box::new(ChannelWriter(serial.clone())),
+                debugcon_out: Box::new(std::io::sink()),
+                boot_timeout_ms: cfg.boot_timeout_ms,
+                disks: disks.iter().map(|d| DiskConfig { backend: d.backend.clone(), read_only: d.read_only }).collect(),
+                doorbells: false,
+                enlightenments: true,
+            },
+        )?;
+        let _ = ev.send(Event::Ready { control: machine.control(), input: machine.serial_input() });
+        match machine.run() {
+            StopReason::Reset => continue,
+            other => return Ok(other),
+        }
+    }
 }
 
 pub fn describe(r: &Result<StopReason, String>) -> String {
     match r {
         Ok(StopReason::PowerOff) => "El invitado se apagó".into(),
-        Ok(StopReason::Reset) => "El invitado pidió reiniciar (todavía no implementado)".into(),
+        Ok(StopReason::Reset) => "El invitado se reinició".into(),
         Ok(StopReason::HostRequest) => "VM detenida".into(),
         Ok(StopReason::DebugExit(c)) => format!("El invitado terminó con código {c}"),
         Ok(StopReason::Error(e)) => format!("La VM se detuvo con un error: {e}"),
