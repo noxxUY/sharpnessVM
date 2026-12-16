@@ -181,6 +181,7 @@ impl ScreenView {
     }
 
     fn drop_picture(&mut self) {
+        self.image_rect = None;
         self.retired.extend(self.image.take());
         self.mode = None;
         self.raw.clear();
@@ -418,6 +419,11 @@ impl ScreenView {
         if Some(scan.mode) == self.mode && scan.eq_packed(&self.raw) {
             return false;
         }
+        if Some(scan.mode) != self.mode {
+            // The guest switched modes: the old picture rectangle has the wrong aspect, so the pointer is
+            // ignored until the next paint measures the new one.
+            self.image_rect = None;
+        }
         let started = Instant::now();
         if !scan.copy_packed(&mut self.raw) {
             return self.clear_if_needed();
@@ -479,11 +485,8 @@ impl ScreenView {
             self.image_rect = None;
             return;
         };
-        let (w, h) = (px(m.width as f32), px(m.height as f32));
-        let scale = (bounds.size.width / w).min(bounds.size.height / h);
-        let sz = size(w * scale, h * scale);
-        let origin = bounds.origin + point((bounds.size.width - sz.width) / 2.0, (bounds.size.height - sz.height) / 2.0);
-        let b = Bounds { origin, size: sz };
+        let (x, y, pw, ph) = fit_rect(f32::from(bounds.size.width), f32::from(bounds.size.height), m.width as f32, m.height as f32);
+        let b = Bounds { origin: bounds.origin + point(px(x), px(y)), size: size(px(pw), px(ph)) };
         self.image_rect = Some(b);
         let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
         self.paint_ns += started.elapsed().as_nanos() as u64;
@@ -571,13 +574,21 @@ impl ScreenView {
         } else if focused {
             "teclado capturado · el mouse sigue al cursor"
         } else {
-            "clic en la pantalla para capturar el teclado (con Alt+Tab y la tecla Windows) · el mouse funciona sin capturar"
+            "clic para capturar el teclado (Alt+Tab y Windows incluidos) · el mouse funciona sin captura"
         };
         match self.mode {
             Some(m) => format!("{}×{} · {:.0} fps · {hint}", m.width, m.height, self.fps),
             None => hint.to_string(),
         }
     }
+}
+
+/// Largest `pw`x`ph` rectangle with the aspect ratio of a `w`x`h` picture that fits in a `bw`x`bh` box, centred:
+/// returns `(x, y, pw, ph)` relative to the box.
+fn fit_rect(bw: f32, bh: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let scale = (bw / w).min(bh / h);
+    let (pw, ph) = (w * scale, h * scale);
+    ((bw - pw) / 2.0, (bh - ph) / 2.0, pw, ph)
 }
 
 /// Maps a position inside the picture (`x`, `y` from its top-left corner, in a `w`×`h` box) to the
@@ -600,6 +611,39 @@ mod tests {
         assert_eq!(map_to_tablet(400.0, 300.0, 800.0, 600.0), Some((16384, 16384)));
         let (x, y) = map_to_tablet(799.99, 599.99, 800.0, 600.0).unwrap();
         assert!(x >= ABS_MAX - 1 && y >= ABS_MAX - 1 && x <= ABS_MAX && y <= ABS_MAX);
+    }
+
+    /// A window position (relative to the picture area) to tablet coordinates, as the mouse handlers do it.
+    fn window_to_tablet(area: (f32, f32), mode: (u32, u32), x: f32, y: f32) -> Option<(u32, u32)> {
+        let (rx, ry, rw, rh) = fit_rect(area.0, area.1, mode.0 as f32, mode.1 as f32);
+        map_to_tablet(x - rx, y - ry, rw, rh)
+    }
+
+    #[test]
+    fn pointer_mapping_is_right_for_every_resolution_and_letterbox() {
+        let area = (1100.0, 560.0); // the GUI's picture area is not the guest's aspect ratio
+        for mode in [(800, 600), (1024, 768), (1280, 720), (1280, 1024), (1920, 1080), (2560, 1440)] {
+            let (rx, ry, rw, rh) = fit_rect(area.0, area.1, mode.0 as f32, mode.1 as f32);
+            // Same aspect ratio as the guest, inside the area, centred.
+            assert!((rw / rh - mode.0 as f32 / mode.1 as f32).abs() < 1e-3, "{mode:?}");
+            assert!(rw <= area.0 + 0.01 && rh <= area.1 + 0.01 && rx >= -0.01 && ry >= -0.01);
+            assert!(((area.0 - rw) / 2.0 - rx).abs() < 0.01 && ((area.1 - rh) / 2.0 - ry).abs() < 0.01);
+            // Centre, top-left and bottom-right corners of the picture.
+            assert_eq!(window_to_tablet(area, mode, rx + rw / 2.0, ry + rh / 2.0), Some((16384, 16384)), "{mode:?}");
+            assert_eq!(window_to_tablet(area, mode, rx, ry), Some((0, 0)));
+            let (x, y) = window_to_tablet(area, mode, rx + rw - 0.01, ry + rh - 0.01).unwrap();
+            assert!(x >= ABS_MAX - 1 && y >= ABS_MAX - 1, "{mode:?}: {x},{y}");
+            // A quarter of the way across lands a quarter of the way up the tablet range, whatever the size.
+            let (x, y) = window_to_tablet(area, mode, rx + rw * 0.25, ry + rh * 0.75).unwrap();
+            assert!((x as i64 - 8192).abs() <= 1 && (y as i64 - 24575).abs() <= 1, "{mode:?}: {x},{y}");
+            // The black bars are outside the picture.
+            if rx > 1.0 {
+                assert_eq!(window_to_tablet(area, mode, rx - 0.5, ry + 1.0), None);
+            }
+            if ry > 1.0 {
+                assert_eq!(window_to_tablet(area, mode, rx + 1.0, ry - 0.5), None);
+            }
+        }
     }
 
     #[test]

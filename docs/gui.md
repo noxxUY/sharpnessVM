@@ -41,9 +41,11 @@ A running VM has two tabs: **Pantalla** (the Bochs/std-VGA framebuffer, see `doc
   release is always forwarded, even after dragging out of the picture, so nothing sticks. The PS/2 mouse is untouched. A guest
   reset re-attaches the new tablet through `ScreenView::attach`, like the display and the PS/2 input.
 - `--selftest-menu <vm>`: for a VM whose disk has several boot entries and a long `boot_timeout_ms` (build one with
-  `sharpnessvm-disk create ... --entry "second;Title;cmdline"`). Waits for the menu on COM1 and for pixels on the screen, saves
+  `sharpnessvm-disk alpine-image ... --entry "second;Title;cmdline"`; `create ... --entry` does the same for a kernel/initrd disk). Waits for the menu on COM1 and for pixels on the screen, saves
   `docs/screenshots/gui-boot-menu-1.png` / `guest-boot-menu-1.png`, presses Down through the screen's PS/2 path, waits for the selection to move
-  to entry 2, saves `...-2.png`, presses Enter and expects the kernel's command line to be the second entry's (`MENU_OK`).
+  to entry 2, saves `...-2.png`, presses Enter and expects the kernel's command line to be the second entry's (`MENU_OK`). The test disk's second entry adds
+  `video=Virtual-1:1024x768` while the VM is configured for 1280x720, so the menu (firmware) is 1280x720 and Linux then switches the screen
+  to 1024x768: the test checks that the view follows that run-time mode switch (`MODE_SWITCH_OK`) and saves `...-mode-switch.png`.
 - `--selftest-screen <vm>`: boots the VM, waits for the login prompt on COM1 and for pixels on the screen, types `root`
   and an `echo PS2_OK_$((6*7)) > /dev/ttyS0` through the PS/2 keyboard, expects `PS2_OK_42` on the serial console (the screen must be in the VM's configured resolution), saves
   `docs/screenshots/gui-pantalla.png` (this window, via `PrintWindow`) and `guest-screen.png` (framebuffer), then makes the

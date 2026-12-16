@@ -81,6 +81,8 @@ struct SelfTest {
     screen: bool,
     /// `--selftest-menu`: drive the firmware boot menu with the PS/2 keyboard (stages 30+).
     menu: bool,
+    /// Screen size when the menu was showing (menu self-test).
+    menu_mode: Option<(u32, u32)>,
     cpu_mark: (std::time::Instant, Duration),
     frames_mark: u64,
 }
@@ -162,6 +164,7 @@ impl Manager {
                 since: std::time::Instant::now(),
                 screen,
                 menu,
+                menu_mode: None,
                 cpu_mark: (std::time::Instant::now(), Duration::ZERO),
                 frames_mark: 0,
             }) }
@@ -475,13 +478,36 @@ impl Manager {
                         println!("selftest: {}", line.split("rdinit").next().unwrap_or(line).trim_end());
                         if line.contains("entry=two") {
                             println!("selftest: MENU_OK the second entry booted (the kernel command line has entry=two)");
-                            self.stop(cx);
-                            st.stage = 3;
+                            // That entry asks for video=Virtual-1:1024x768 while the firmware drew the menu in the VM's own
+                            // size: the guest switches modes at run time and the view has to follow.
+                            st.menu_mode = rt.screen.read(cx).mode().map(|m| (m.width, m.height));
+                            st.stage = 34;
+                            st.since = std::time::Instant::now();
                         } else {
                             fail("the kernel booted, but not the second entry", cx);
                         }
                     } else if elapsed > Duration::from_secs(40) {
                         fail("the second entry did not boot", cx);
+                    }
+                }
+            }
+            34 => {
+                if let Some(rt) = rt {
+                    let s = rt.screen.read(cx);
+                    match (st.menu_mode, s.lit_pixels()) {
+                        (Some(before), _) if before == (1024, 768) => {
+                            println!("selftest: the menu was already 1024x768, nothing to switch");
+                            self.stop(cx);
+                            st.stage = 3;
+                        }
+                        (Some(before), Some((w, h, lit))) if (w, h) == (1024, 768) && lit > 300 => {
+                            println!("selftest: MODE_SWITCH_OK the screen followed the guest from {}x{} to {w}x{h} ({lit} lit pixels, {} images built)", before.0, before.1, s.frames);
+                            self.save_screenshots(cx, &st.vm, "mode-switch");
+                            self.stop(cx);
+                            st.stage = 3;
+                        }
+                        _ if elapsed > Duration::from_secs(30) => fail(&format!("the screen did not follow the guest's mode switch (mode {:?}, lit {:?})", s.mode(), s.lit_pixels()), cx),
+                        _ => {}
                     }
                 }
             }
