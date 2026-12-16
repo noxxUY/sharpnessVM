@@ -4,7 +4,7 @@
 //! Press Ctrl+A then X to stop the VM (like QEMU).
 
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use devices::serial::SerialInput;
 use devices::{StopReason, VmControl};
@@ -61,8 +61,20 @@ impl Drop for RawConsole {
     }
 }
 
+/// Where keystrokes go; re-pointed at each new machine after a guest reset.
+#[derive(Clone, Default)]
+pub struct InputTarget(Arc<Mutex<Option<(SerialInput, Arc<VmControl>)>>>);
+
+impl InputTarget {
+    pub fn attach(&self, input: SerialInput, control: Arc<VmControl>) {
+        *self.0.lock().unwrap() = Some((input, control));
+    }
+}
+
 /// Forwards stdin to the guest until EOF. Handles the Ctrl+A escape when `raw`.
-pub fn spawn_input_thread(input: SerialInput, control: Arc<VmControl>, raw: bool) {
+pub fn spawn_input_thread(raw: bool) -> InputTarget {
+    let target = InputTarget::default();
+    let t = target.clone();
     std::thread::Builder::new()
         .name("stdin".into())
         .spawn(move || {
@@ -79,7 +91,9 @@ pub fn spawn_input_thread(input: SerialInput, control: Arc<VmControl>, raw: bool
                         escape = false;
                         match b {
                             b'x' | b'X' => {
-                                control.request_stop(StopReason::HostRequest);
+                                if let Some((_, control)) = t.0.lock().unwrap().as_ref() {
+                                    control.request_stop(StopReason::HostRequest);
+                                }
                                 return;
                             }
                             0x01 => out.push(0x01),
@@ -93,8 +107,11 @@ pub fn spawn_input_thread(input: SerialInput, control: Arc<VmControl>, raw: bool
                         out.push(b);
                     }
                 }
-                input.push(&out);
+                if let Some((input, _)) = t.0.lock().unwrap().as_ref() {
+                    input.push(&out);
+                }
             }
         })
         .expect("spawn stdin thread");
+    target
 }

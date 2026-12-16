@@ -87,43 +87,67 @@ fn real_main() -> Result<i32> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let rom = std::fs::read(&firmware).with_context(|| format!("reading {}", firmware.display()))?;
-            let debugcon_out: Box<dyn std::io::Write + Send> = match debugcon {
-                Some(p) => Box::new(std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?),
-                None => Box::new(std::io::sink()),
+            let debugcon_file = match debugcon {
+                Some(p) => Some(std::sync::Arc::new(std::sync::Mutex::new(
+                    std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?,
+                ))),
+                None => None,
             };
             let whp = Whp::new()?;
-            let machine = Machine::new(
-                &whp,
-                MachineConfig {
-                    mem_bytes: mem,
-                    cpus,
-                    firmware: rom,
-                    serial_out: Box::new(std::io::stdout()),
-                    debugcon_out,
-                    boot_timeout_ms: boot_timeout,
-                    disks,
-                },
-            )?;
             let console = console::RawConsole::enable();
             if console.is_raw() {
                 eprintln!("[sharpnessvm] console attached to COM1 - press Ctrl+A then X to stop the VM");
             }
-            console::spawn_input_thread(machine.serial_input(), machine.control(), console.is_raw());
-            let reason = machine.run();
+            let target = console::spawn_input_thread(console.is_raw());
+            let reason = loop {
+                let debugcon_out: Box<dyn std::io::Write + Send> = match &debugcon_file {
+                    Some(f) => Box::new(SharedWriter(f.clone())),
+                    None => Box::new(std::io::sink()),
+                };
+                let machine = Machine::new(
+                    &whp,
+                    MachineConfig {
+                        mem_bytes: mem,
+                        cpus,
+                        firmware: rom.clone(),
+                        serial_out: Box::new(std::io::stdout()),
+                        debugcon_out,
+                        boot_timeout_ms: boot_timeout,
+                        disks: disks
+                            .iter()
+                            .map(|d| vmm::DiskConfig { backend: d.backend.clone(), read_only: d.read_only })
+                            .collect(),
+                    },
+                )?;
+                target.attach(machine.serial_input(), machine.control());
+                match machine.run() {
+                    StopReason::Reset => eprintln!("\r\n[sharpnessvm] guest reset, rebooting\r"),
+                    other => break other,
+                }
+            };
             drop(console);
             match reason {
                 StopReason::PowerOff => {
                     eprintln!("\n[sharpnessvm] guest powered off");
                     Ok(0)
                 }
-                StopReason::Reset => {
-                    eprintln!("\n[sharpnessvm] guest requested reset (reboot not implemented yet)");
-                    Ok(0)
-                }
+                StopReason::Reset => unreachable!(),
                 StopReason::DebugExit(c) => Ok(c),
                 StopReason::HostRequest => Ok(0),
                 StopReason::Error(e) => bail!("VM stopped: {e}"),
             }
         }
+    }
+}
+
+/// Lets every machine incarnation (after guest resets) append to the same file.
+struct SharedWriter(std::sync::Arc<std::sync::Mutex<std::fs::File>>);
+
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.lock().unwrap().flush()
     }
 }

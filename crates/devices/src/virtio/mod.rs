@@ -140,7 +140,10 @@ impl<D: VirtioDevice> VirtioPci<D> {
         }
     }
 
-    fn notify(&mut self, index: usize) {
+    /// Processes queue `index` as if the guest had notified it, and interrupts the guest
+    /// if the used ring changed. Host threads use this (via [`VirtioHandle`]) to deliver
+    /// asynchronous completions such as received network frames.
+    pub fn notify(&mut self, index: usize) {
         if self.status & STATUS_DRIVER_OK == 0 || index >= self.queues.len() {
             return;
         }
@@ -150,6 +153,15 @@ impl<D: VirtioDevice> VirtioPci<D> {
             let v = q.msix_vector;
             self.signal(v);
         }
+    }
+
+    pub fn device(&mut self) -> &mut D {
+        &mut self.dev
+    }
+
+    /// True once the driver has set DRIVER_OK (and not reset the device since).
+    pub fn driver_ok(&self) -> bool {
+        self.status & STATUS_DRIVER_OK != 0
     }
 
     fn selected(&mut self) -> Option<&mut Queue> {
@@ -335,5 +347,53 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
             }
             _ => {}
         }
+    }
+}
+
+/// Shared handle to a virtio PCI function: one clone goes on the PCI bus, others can be
+/// kept by host threads to call [`VirtioPci::notify`] asynchronously.
+pub struct VirtioHandle<D: VirtioDevice>(pub Arc<std::sync::Mutex<VirtioPci<D>>>);
+
+impl<D: VirtioDevice> Clone for VirtioHandle<D> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<D: VirtioDevice> VirtioHandle<D> {
+    pub fn new(dev: VirtioPci<D>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(dev)))
+    }
+
+    pub fn notify(&self, queue: usize) {
+        self.0.lock().unwrap().notify(queue);
+    }
+
+    pub fn with_device<R>(&self, f: impl FnOnce(&mut D) -> R) -> R {
+        f(self.0.lock().unwrap().device())
+    }
+}
+
+impl<D: VirtioDevice> PciFunction for VirtioHandle<D> {
+    fn ids(&self) -> PciIds {
+        self.0.lock().unwrap().ids()
+    }
+    fn bars(&self) -> Vec<BarSpec> {
+        self.0.lock().unwrap().bars()
+    }
+    fn capabilities_pointer(&self) -> u8 {
+        self.0.lock().unwrap().capabilities_pointer()
+    }
+    fn config_read(&mut self, offset: u16, data: &mut [u8]) {
+        self.0.lock().unwrap().config_read(offset, data)
+    }
+    fn config_write(&mut self, offset: u16, data: &[u8]) {
+        self.0.lock().unwrap().config_write(offset, data)
+    }
+    fn bar_read(&mut self, bar: u8, offset: u64, data: &mut [u8]) {
+        self.0.lock().unwrap().bar_read(bar, offset, data)
+    }
+    fn bar_write(&mut self, bar: u8, offset: u64, data: &[u8]) {
+        self.0.lock().unwrap().bar_write(bar, offset, data)
     }
 }
