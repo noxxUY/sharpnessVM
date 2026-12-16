@@ -59,6 +59,9 @@ enum Command {
         /// Forward a host port to the guest: `tcp:127.0.0.1:2222-:22` (repeatable).
         #[arg(long = "hostfwd", value_parser = parse_hostfwd)]
         hostfwd: Vec<vmm::HostFwd>,
+        /// Test hook: after N seconds, keep injecting absolute pointer events (moves, a click, wheel) through virtio-input.
+        #[arg(long, hide = true, value_name = "SECONDS")]
+        pointer_demo: Option<u64>,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
@@ -111,7 +114,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, hostfwd } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, hostfwd, pointer_demo } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -162,6 +165,10 @@ fn real_main() -> Result<i32> {
                     },
                 )?;
                 target.attach(machine.serial_input(), machine.control());
+                if let (Some(delay), Some(pointer)) = (pointer_demo, machine.pointer_input()) {
+                    let control = machine.control();
+                    std::thread::spawn(move || pointer_demo_loop(delay, pointer, control));
+                }
                 match machine.run() {
                     StopReason::Reset => eprintln!("\r\n[sharpnessvm] guest reset, rebooting\r"),
                     other => break other,
@@ -179,6 +186,20 @@ fn real_main() -> Result<i32> {
                 StopReason::Error(e) => bail!("VM stopped: {e}"),
             }
         }
+    }
+}
+
+/// Hidden test hook (`--pointer-demo`): walks the pointer across the screen, clicks and scrolls, once a second.
+fn pointer_demo_loop(delay: u64, pointer: devices::virtio::input::PointerInput, control: std::sync::Arc<devices::VmControl>) {
+    std::thread::sleep(std::time::Duration::from_secs(delay));
+    let mut step = 0u32;
+    while !control.is_stopped() {
+        step += 1;
+        pointer.abs(step * 1000 % 32768, step * 3000 % 32768);
+        pointer.buttons(1);
+        pointer.buttons(0);
+        pointer.wheel(1);
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
 

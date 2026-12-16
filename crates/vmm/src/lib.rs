@@ -189,6 +189,7 @@ pub struct Machine<H: Hypervisor> {
     serial_input: SerialInput,
     ps2: devices::i8042::Ps2Input,
     display: Option<Arc<dyn devices::display::Display>>,
+    pointer: Option<devices::virtio::input::PointerInput>,
     pit: Arc<Mutex<devices::pit::Pit>>,
     irq: Arc<dyn InterruptSink>,
     _memory: Arc<GuestMemory>,
@@ -322,6 +323,14 @@ impl<H: Hypervisor> Machine<H> {
         } else {
             None
         };
+        // The absolute pointer only makes sense with a screen to point at.
+        let pointer = if cfg.display {
+            let (function, pointer) = devices::virtio::input::tablet(mem_access.clone(), irq.clone());
+            pci.lock().unwrap().add(Box::new(function));
+            Some(pointer)
+        } else {
+            None
+        };
         // 0xCF8 is a dword register but 0xCF9 is the reset port: claim 0xCF8 alone and 0xCFC..0xCFF.
         pio.insert(0xCF8, 1, shared(PciConfigIo(pci.clone())));
         pio.insert(0xCFC, 4, Arc::new(Mutex::new(PciConfigIoData(pci.clone()))));
@@ -351,6 +360,7 @@ impl<H: Hypervisor> Machine<H> {
             serial_input,
             ps2,
             display,
+            pointer,
             pit,
             irq,
             _memory: memory,
@@ -365,6 +375,11 @@ impl<H: Hypervisor> Machine<H> {
     /// Host side of the PS/2 keyboard and mouse.
     pub fn ps2_input(&self) -> devices::i8042::Ps2Input {
         self.ps2.clone()
+    }
+
+    /// Host side of the virtio absolute pointer (present with the display).
+    pub fn pointer_input(&self) -> Option<devices::virtio::input::PointerInput> {
+        self.pointer.clone()
     }
 
     /// The screen, unless the machine was built without a display.
