@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use devices::serial::SerialInput;
 use devices::{StopReason, VmControl};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Console::*;
 
 /// Restores the console mode on drop.
