@@ -23,7 +23,7 @@ use core::panic::PanicInfo;
 
 /// Mark the firmware image as EFI runtime memory so Linux calls SetVirtualAddressMap and
 /// uses our Runtime Services after boot. Off by default: untested against a real kernel.
-pub const ENABLE_RUNTIME_REGIONS: bool = false;
+pub const ENABLE_RUNTIME_REGIONS: bool = true;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
