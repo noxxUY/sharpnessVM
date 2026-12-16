@@ -40,6 +40,8 @@ pub struct Queue {
     pub msix_vector: u16,
     next_avail: u16,
     next_used: u16,
+    /// VIRTIO_RING_F_EVENT_IDX negotiated: use used_event/avail_event instead of flags.
+    pub event_idx: bool,
 }
 
 impl Queue {
@@ -54,6 +56,7 @@ impl Queue {
             msix_vector: 0xFFFF,
             next_avail: 0,
             next_used: 0,
+            event_idx: false,
         }
     }
 
@@ -124,6 +127,38 @@ impl Queue {
     pub fn interrupts_suppressed(&self, mem: &dyn GuestMemoryAccess) -> bool {
         barrier();
         mem.read_u16(self.avail_ring).map(|f| f & 1 != 0).unwrap_or(false)
+    }
+
+    /// Index of the next used entry the device will write (for interrupt decisions).
+    pub fn used_index(&self) -> u16 {
+        self.next_used
+    }
+
+    /// Whether the guest wants an interrupt after the used index moved from `old_used`
+    /// to the current value (virtio 1.x 2.7.10, with or without EVENT_IDX).
+    pub fn needs_interrupt(&self, mem: &dyn GuestMemoryAccess, old_used: u16) -> bool {
+        if self.next_used == old_used {
+            return false;
+        }
+        if !self.event_idx {
+            return !self.interrupts_suppressed(mem);
+        }
+        barrier();
+        let used_event = match mem.read_u16(self.avail_ring + 4 + 2 * self.size as u64) {
+            Ok(v) => v,
+            Err(_) => return true,
+        };
+        let new = self.next_used;
+        new.wrapping_sub(used_event).wrapping_sub(1) < new.wrapping_sub(old_used)
+    }
+
+    /// With EVENT_IDX, tells the driver to notify again only for buffers made available
+    /// after the ones already consumed (written after processing a batch).
+    pub fn publish_avail_event(&self, mem: &dyn GuestMemoryAccess) {
+        if self.event_idx && self.ready && self.size > 0 {
+            let _ = mem.write_u16(self.used_ring + 4 + 8 * self.size as u64, self.next_avail);
+            barrier();
+        }
     }
 }
 

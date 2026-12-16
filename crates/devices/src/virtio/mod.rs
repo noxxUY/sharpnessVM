@@ -16,6 +16,8 @@ use queue::Queue;
 
 pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 pub const VIRTIO_F_RING_INDIRECT_DESC: u64 = 1 << 28;
+/// Offered by the transport for every device.
+pub const VIRTIO_F_RING_EVENT_IDX: u64 = 1 << 29;
 
 const BAR: u8 = 4;
 const BAR_SIZE: u64 = 0x8000;
@@ -162,10 +164,23 @@ impl<D: VirtioDevice> VirtioPci<D> {
         }
         let mem = self.mem.clone();
         let q = &mut self.queues[index];
-        if self.dev.process_queue(index, q, mem.as_ref()) && !q.interrupts_suppressed(mem.as_ref()) {
+        let old_used = q.used_index();
+        self.dev.process_queue(index, q, mem.as_ref());
+        q.publish_avail_event(mem.as_ref());
+        // Buffers may have arrived between the last pop and publishing avail_event; the
+        // driver won't notify for those, so drain them now.
+        if q.event_idx {
+            self.dev.process_queue(index, q, mem.as_ref());
+            q.publish_avail_event(mem.as_ref());
+        }
+        if q.needs_interrupt(mem.as_ref(), old_used) {
             let v = q.msix_vector;
             self.signal(v);
         }
+    }
+
+    fn offered_features(&self) -> u64 {
+        self.dev.features() | VIRTIO_F_RING_EVENT_IDX
     }
 
     pub fn device(&mut self) -> &mut D {
@@ -186,8 +201,8 @@ impl<D: VirtioDevice> VirtioPci<D> {
         match offset {
             0x00 => self.device_feature_select as u64,
             0x04 => match self.device_feature_select {
-                0 => self.dev.features() & 0xFFFF_FFFF,
-                1 => self.dev.features() >> 32,
+                0 => self.offered_features() & 0xFFFF_FFFF,
+                1 => self.offered_features() >> 32,
                 _ => 0,
             },
             0x08 => self.driver_feature_select as u64,
@@ -222,7 +237,7 @@ impl<D: VirtioDevice> VirtioPci<D> {
             0x00 => self.device_feature_select = v as u32,
             0x08 => self.driver_feature_select = v as u32,
             0x0C => {
-                let offered = self.dev.features();
+                let offered = self.offered_features();
                 match self.driver_feature_select {
                     0 => self.driver_features = set_lo(self.driver_features) & offered,
                     1 => self.driver_features = set_hi(self.driver_features) & offered,
@@ -241,6 +256,10 @@ impl<D: VirtioDevice> VirtioPci<D> {
                     } else {
                         s
                     };
+                    if s & STATUS_DRIVER_OK != 0 && self.status & STATUS_DRIVER_OK == 0 {
+                        let event_idx = self.driver_features & VIRTIO_F_RING_EVENT_IDX != 0;
+                        self.queues.iter_mut().for_each(|q| q.event_idx = event_idx);
+                    }
                     self.status = s;
                 }
             }
