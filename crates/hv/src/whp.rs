@@ -124,6 +124,10 @@ impl Vm for WhpVm {
         })
     }
 
+    fn unmap_memory(&self, gpa: u64, size: u64) -> Result<()> {
+        api("WHvUnmapGpaRange", unsafe { WHvUnmapGpaRange(self.partition.0, gpa, size) })
+    }
+
     fn register_doorbell(&self, gpa: u64, len: u32) -> Result<Arc<dyn Doorbell>> {
         let event = api("CreateEventW", unsafe { CreateEventW(None, false, false, None) })?;
         // MatchOnValue = 0, MatchOnLength = 1: any value of exactly `len` bytes.

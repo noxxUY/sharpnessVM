@@ -1,10 +1,13 @@
 //! Emulated devices of the SharpnessVM machine (see `docs/platform.md`).
 
+pub mod bochs;
 pub mod bus;
 pub mod cmos;
 pub mod control;
 pub mod debug;
+pub mod display;
 pub mod fw_cfg;
+pub mod i8042;
 pub mod ioapic;
 pub mod irq;
 pub mod mem;

@@ -125,6 +125,10 @@ pub trait Vm: Send + Sync + 'static {
     /// `host..host+size` must stay valid and page-aligned for the life of the VM.
     unsafe fn map_memory(&self, gpa: u64, host: *mut u8, size: u64, flags: MemFlags) -> Result<()>;
 
+    /// Removes a mapping created by [`Vm::map_memory`] (the same `gpa`/`size`). Guest accesses
+    /// to the range become MMIO exits again. Used when the OS moves or disables a PCI BAR.
+    fn unmap_memory(&self, gpa: u64, size: u64) -> Result<()>;
+
     fn create_vcpu(&self, index: u32) -> Result<Self::Vcpu>;
 
     fn inject_interrupt(&self, irq: Interrupt) -> Result<()>;

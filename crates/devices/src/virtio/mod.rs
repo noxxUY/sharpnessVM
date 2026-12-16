@@ -376,7 +376,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
     }
 
     fn bars(&self) -> Vec<BarSpec> {
-        vec![BarSpec { index: BAR, size: BAR_SIZE, is_64bit: true }]
+        vec![BarSpec { index: BAR, size: BAR_SIZE, is_64bit: true, prefetchable: false }]
     }
 
     fn capabilities_pointer(&self) -> u8 {

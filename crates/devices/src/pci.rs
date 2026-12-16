@@ -15,6 +15,8 @@ pub struct BarSpec {
     pub index: u8,
     pub size: u64,
     pub is_64bit: bool,
+    /// Memory BAR flag "prefetchable" (bit 3 of the BAR register); e.g. a linear framebuffer.
+    pub prefetchable: bool,
 }
 
 /// Function-specific behavior. The root handles the common header (0x00–0x3F) itself,
@@ -116,7 +118,7 @@ impl Slot {
                 let new = merged(self.bar_regs[reg]);
                 self.bar_regs[reg] = match self.bar_spec(reg) {
                     Some((b, false)) => {
-                        let type_bits = if b.is_64bit { 0b100 } else { 0 };
+                        let type_bits = (if b.is_64bit { 0b100 } else { 0 }) | (if b.prefetchable { 0b1000 } else { 0 });
                         (new & !(b.size as u32).wrapping_sub(1) & !0xF) | type_bits
                     }
                     Some((b, true)) => new & !((b.size.wrapping_sub(1) >> 32) as u32),
@@ -177,7 +179,7 @@ impl PciRoot {
         }
         let mut bar_regs = [0u32; 6];
         for b in &bars {
-            bar_regs[b.index as usize] = if b.is_64bit { 0b100 } else { 0 };
+            bar_regs[b.index as usize] = (if b.is_64bit { 0b100 } else { 0 }) | (if b.prefetchable { 0b1000 } else { 0 });
         }
         let cap_ptr = func.capabilities_pointer();
         self.slots[dev as usize] =
@@ -319,7 +321,7 @@ mod tests {
             PciIds { vendor: 0x1AF4, device: 0x1042, class: 0x01_80_00, revision: 1, subsystem_vendor: 0x1AF4, subsystem: 2 }
         }
         fn bars(&self) -> Vec<BarSpec> {
-            vec![BarSpec { index: 4, size: 0x4000, is_64bit: true }]
+            vec![BarSpec { index: 4, size: 0x4000, is_64bit: true, prefetchable: false }]
         }
         fn config_read(&mut self, _o: u16, d: &mut [u8]) {
             d.fill(0);
