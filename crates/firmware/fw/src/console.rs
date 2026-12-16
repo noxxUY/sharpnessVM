@@ -1,0 +1,64 @@
+//! COM1 (16550) console, mirrored byte-for-byte on the debug console port 0x402.
+use crate::port::*;
+use core::fmt;
+
+const COM1: u16 = 0x3F8;
+const DEBUGCON: u16 = 0x402;
+
+pub fn init() {
+    outb(COM1 + 1, 0x00); // no interrupts
+    outb(COM1 + 3, 0x80); // DLAB
+    outb(COM1, 0x01); // 115200 baud
+    outb(COM1 + 1, 0x00);
+    outb(COM1 + 3, 0x03); // 8N1
+    outb(COM1 + 2, 0xC7); // FIFO on
+    outb(COM1 + 4, 0x03); // DTR|RTS
+}
+
+pub fn putc(b: u8) {
+    outb(DEBUGCON, b);
+    // Bounded wait for THRE so a VMM that does not model LSR cannot hang us.
+    for _ in 0..20_000 {
+        if inb(COM1 + 5) & 0x20 != 0 {
+            break;
+        }
+    }
+    outb(COM1, b);
+}
+
+/// Prints one byte, expanding LF to CRLF for serial terminals.
+pub fn put_text(b: u8) {
+    if b == b'\n' {
+        putc(b'\r');
+    }
+    putc(b);
+}
+
+/// Non-blocking read of one byte from the serial port.
+pub fn try_getc() -> Option<u8> {
+    if inb(COM1 + 5) & 0x01 != 0 { Some(inb(COM1)) } else { None }
+}
+
+pub struct Console;
+impl fmt::Write for Console {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for b in s.bytes() {
+            put_text(b);
+        }
+        Ok(())
+    }
+}
+
+pub fn _print(args: fmt::Arguments) {
+    let _ = fmt::Write::write_fmt(&mut Console, args);
+}
+
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::console::_print(format_args!($($arg)*)) };
+}
+#[macro_export]
+macro_rules! println {
+    () => { $crate::print!("\n") };
+    ($($arg:tt)*) => { $crate::print!("{}\n", format_args!($($arg)*)) };
+}

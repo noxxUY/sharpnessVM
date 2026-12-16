@@ -1,0 +1,21 @@
+# Firmware workspace: built for x86_64-unknown-none (see .cargo/config.toml).
+# It is excluded from the root workspace on purpose.
+[workspace]
+resolver = "3"
+members = ["fw", "fwcore"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[profile.release]
+opt-level = 2
+debug = 1
+panic = "abort"
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
+panic = "abort"
