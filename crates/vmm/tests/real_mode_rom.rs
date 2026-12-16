@@ -59,6 +59,7 @@ fn real_mode_rom_prints_and_exits() {
             serial_out: Box::new(out.clone()),
             debugcon_out: Box::new(std::io::sink()),
             boot_timeout_ms: None,
+            disks: vec![],
         },
     )
     .unwrap();
