@@ -1,0 +1,17 @@
+Linux localhost 7.3.9-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-15 07:12:22 x86_64 Linux
+console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt
+fio-3.43
+sysbench 1.0.20
+3.25.1
+4
+MemTotal:         990808 kB
+model name	: AMD Ryzen 5 7600 6-Core Processor
+12
+hyperv_clocksource_tsc_page
+[none] mq-deadline kyber bfq 
+1
+256
+4194304
+[    0.000000] Hypervisor detected: Microsoft Hyper-V
+[    0.034128] Hyper-V: Hypervisor Build 10.0.26100.10248-10-0
+# 

@@ -1,0 +1,402 @@
+{
+ "boot_s": {
+  "runs": [
+   2.006230899998627,
+   2.2455719000008685,
+   2.0939957999999024,
+   1.9412840999993932,
+   1.9828944000000774
+  ],
+  "median": 2.006230899998627,
+  "min": 1.9412840999993932,
+  "max": 2.2455719000008685,
+  "discarded_frozen_boots": 0
+ },
+ "setup": {
+  "apk_add_s": 2.009290099998907,
+  "guest_info": "Linux localhost 7.3.9-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-15 07:12:22 x86_64 Linux\nconsole=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt\nfio-3.43\nsysbench 1.0.20\n3.25.1\n4\nMemTotal:         990808 kB\nmodel name\t: AMD Ryzen 5 7600 6-Core Processor\n12\nhyperv_clocksource_tsc_page\n[none] mq-deadline kyber bfq \n1\n256\n4194304\n[    0.000000] Hypervisor detected: Microsoft Hyper-V\n[    0.034128] Hyper-V: Hypervisor Build 10.0.26100.10248-10-0\n# "
+ },
+ "cpu": {
+  "sysbench_t1": [
+   {
+    "events_per_s": 2091.39,
+    "lat_avg_ms": 0.48,
+    "lat_p95_ms": 0.53,
+    "total_events": 62744
+   },
+   {
+    "events_per_s": 2098.13,
+    "lat_avg_ms": 0.48,
+    "lat_p95_ms": 0.51,
+    "total_events": 62945
+   },
+   {
+    "events_per_s": 2050.64,
+    "lat_avg_ms": 0.49,
+    "lat_p95_ms": 0.59,
+    "total_events": 61522
+   }
+  ],
+  "primebench_t1": [
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 24839.0,
+    "wall_s": 10.0,
+    "events_per_s": 2483.83,
+    "max_event_ms": 2.66
+   },
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 24924.0,
+    "wall_s": 10.0,
+    "events_per_s": 2492.29,
+    "max_event_ms": 1.84
+   },
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 25056.0,
+    "wall_s": 10.0,
+    "events_per_s": 2505.49,
+    "max_event_ms": 1.9
+   }
+  ],
+  "sysbench_t4": [
+   {
+    "events_per_s": 6073.67,
+    "lat_avg_ms": 0.66,
+    "lat_p95_ms": 0.87,
+    "total_events": 182217
+   },
+   {
+    "events_per_s": 6136.99,
+    "lat_avg_ms": 0.65,
+    "lat_p95_ms": 0.86,
+    "total_events": 184116
+   },
+   {
+    "events_per_s": 6066.11,
+    "lat_avg_ms": 0.66,
+    "lat_p95_ms": 0.87,
+    "total_events": 181990
+   }
+  ],
+  "primebench_t4": [
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 68860.0,
+    "wall_s": 10.001,
+    "events_per_s": 6885.56,
+    "max_event_ms": 10.03
+   },
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 70158.0,
+    "wall_s": 10.002,
+    "events_per_s": 7014.71,
+    "max_event_ms": 3.55
+   },
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 70113.0,
+    "wall_s": 10.002,
+    "events_per_s": 7010.07,
+    "max_event_ms": 20.36
+   }
+  ]
+ },
+ "mem": {
+  "sysbench_write_t1": [
+   {
+    "mib_s": 25327.53
+   },
+   {
+    "mib_s": 24888.74
+   },
+   {
+    "mib_s": 24353.89
+   }
+  ],
+  "sysbench_read_t1": [
+   {
+    "mib_s": 34443.03
+   },
+   {
+    "mib_s": 34696.55
+   },
+   {
+    "mib_s": 35359.69
+   }
+  ],
+  "primebench_t1": [
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 16847.0,
+    "read_mib_s": 28620.0
+   },
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 12152.0,
+    "read_mib_s": 28077.0
+   },
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 13486.0,
+    "read_mib_s": 36135.0
+   }
+  ],
+  "sysbench_write_t4": [
+   {
+    "mib_s": 61640.88
+   },
+   {
+    "mib_s": 64388.92
+   },
+   {
+    "mib_s": 54707.66
+   }
+  ],
+  "sysbench_read_t4": [
+   {
+    "mib_s": 73912.71
+   },
+   {
+    "mib_s": 71513.1
+   },
+   {
+    "mib_s": 82981.78
+   }
+  ],
+  "primebench_t4": [
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 16572.0,
+    "read_mib_s": 36511.0
+   },
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 17390.0,
+    "read_mib_s": 34973.0
+   },
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 19173.0,
+    "read_mib_s": 42556.0
+   }
+  ]
+ },
+ "disk": {
+  "seq-write-1M-qd8": [
+   {
+    "write": {
+     "iops": 1788.442312,
+     "bw_mib_s": 1788.4423112869263,
+     "lat_mean_us": 4470.807980993,
+     "lat_p99_us": 12255.232
+    }
+   },
+   {
+    "write": {
+     "iops": 1858.114189,
+     "bw_mib_s": 1858.114188194275,
+     "lat_mean_us": 4303.2059379,
+     "lat_p99_us": 9633.792
+    }
+   },
+   {
+    "write": {
+     "iops": 1685.331467,
+     "bw_mib_s": 1685.3314666748047,
+     "lat_mean_us": 4744.081047345,
+     "lat_p99_us": 14745.6
+    }
+   }
+  ],
+  "seq-read-1M-qd8": [
+   {
+    "read": {
+     "iops": 3450.954905,
+     "bw_mib_s": 3450.9549036026,
+     "lat_mean_us": 2316.866674007,
+     "lat_p99_us": 3260.416
+    }
+   },
+   {
+    "read": {
+     "iops": 2821.117888,
+     "bw_mib_s": 2821.1178874969482,
+     "lat_mean_us": 2833.621670979,
+     "lat_p99_us": 5013.504
+    }
+   },
+   {
+    "read": {
+     "iops": 2856.014399,
+     "bw_mib_s": 2856.014397621155,
+     "lat_mean_us": 2799.151681686,
+     "lat_p99_us": 4227.072
+    }
+   }
+  ],
+  "rand-read-4k-qd1": [
+   {
+    "read": {
+     "iops": 15731.284581,
+     "bw_mib_s": 61.45032978057861,
+     "lat_mean_us": 62.624050673,
+     "lat_p99_us": 2.8
+    }
+   },
+   {
+    "read": {
+     "iops": 5723.4,
+     "bw_mib_s": 22.357030868530273,
+     "lat_mean_us": 172.730704884,
+     "lat_p99_us": 6.752
+    }
+   },
+   {
+    "read": {
+     "iops": 7710.619292,
+     "bw_mib_s": 30.119606018066406,
+     "lat_mean_us": 128.08816303700002,
+     "lat_p99_us": 3.664
+    }
+   }
+  ],
+  "rand-write-4k-qd1": [
+   {
+    "write": {
+     "iops": 32995.333955,
+     "bw_mib_s": 128.88802242279053,
+     "lat_mean_us": 29.707734454,
+     "lat_p99_us": 2.448
+    }
+   },
+   {
+    "write": {
+     "iops": 37456.4,
+     "bw_mib_s": 146.31406211853027,
+     "lat_mean_us": 26.202338900999997,
+     "lat_p99_us": 2.32
+    }
+   },
+   {
+    "write": {
+     "iops": 36802.279848,
+     "bw_mib_s": 143.7589054107666,
+     "lat_mean_us": 26.691568929000002,
+     "lat_p99_us": 2.288
+    }
+   }
+  ],
+  "rand-read-4k-qd32": [
+   {
+    "read": {
+     "iops": 56709.552696,
+     "bw_mib_s": 221.52168941497803,
+     "lat_mean_us": 563.849201227,
+     "lat_p99_us": 1089.536
+    }
+   },
+   {
+    "read": {
+     "iops": 59012.266667,
+     "bw_mib_s": 230.51666641235352,
+     "lat_mean_us": 541.900061896,
+     "lat_p99_us": 1056.768
+    }
+   },
+   {
+    "read": {
+     "iops": 29564.629025,
+     "bw_mib_s": 115.48683166503906,
+     "lat_mean_us": 1081.7572204,
+     "lat_p99_us": 3719.168
+    }
+   }
+  ],
+  "rand-write-4k-qd32": [
+   {
+    "write": {
+     "iops": 35721.35191,
+     "bw_mib_s": 139.53653049468994,
+     "lat_mean_us": 895.169690557,
+     "lat_p99_us": 3129.344
+    }
+   },
+   {
+    "write": {
+     "iops": 43892.073862,
+     "bw_mib_s": 171.45341300964355,
+     "lat_mean_us": 728.486906654,
+     "lat_p99_us": 2179.072
+    }
+   },
+   {
+    "write": {
+     "iops": 40773.348443,
+     "bw_mib_s": 159.2708921432495,
+     "lat_mean_us": 784.238691816,
+     "lat_p99_us": 2670.592
+    }
+   }
+  ],
+  "rand-read-4k-4jobs-qd32": [
+   {
+    "read": {
+     "iops": 139741.75055,
+     "bw_mib_s": 545.8662128448486,
+     "lat_mean_us": 915.185508562,
+     "lat_p99_us": 1531.904
+    }
+   },
+   {
+    "read": {
+     "iops": 139937.608319,
+     "bw_mib_s": 546.6312818527222,
+     "lat_mean_us": 913.857355521,
+     "lat_p99_us": 1499.136
+    }
+   },
+   {
+    "read": {
+     "iops": 135088.79408,
+     "bw_mib_s": 527.690601348877,
+     "lat_mean_us": 946.71027327,
+     "lat_p99_us": 1613.824
+    }
+   }
+  ]
+ },
+ "net": {
+  "download_s": [
+   7.66,
+   7.2,
+   8.11,
+   10.05,
+   12.31
+  ],
+  "size_bytes": null,
+  "ping_raw": "--- 1.1.1.1 ping statistics ---\n30 packets transmitted, 30 packets received, 0% packet loss\nround-trip min/avg/max = 11.742/13.438/22.611 ms\n--- 10.0.2.2 ping statistics ---\n30 packets transmitted, 30 packets received, 0% packet loss\nround-trip min/avg/max = 0.145/0.311/3.273 ms\n# "
+ },
+ "build": {
+  "lua_make_j4_x5_s": [
+   15.02,
+   12.53,
+   12.68
+  ]
+ },
+ "watchdog_kicks": 0
+}

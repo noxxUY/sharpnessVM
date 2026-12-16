@@ -1,0 +1,896 @@
+SharpnessVM firmware v0.1
+RAM: 1024 MiB
+  0x0000000000 - 0x0040000000
+memory map:
+  0x0000000000-0x000000ffff     16 pages type=0
+  0x0000010000-0x000007ffff    112 pages type=4
+  0x0000080000-0x000009ffff     32 pages type=7
+  0x00000a0000-0x00000fffff     96 pages type=0
+  0x0000100000-0x00002fffff    512 pages type=5
+  0x0000300000-0x0000ffffff   3328 pages type=7
+  0x0001000000-0x0002ffffff   8192 pages type=4
+  0x0003000000-0x003fffffff 249856 pages type=7
+platform: Platform { cpu_count: 4, ecam_base: b0000000, mmio32_base: c0000000, mmio32_size: 3ec00000, mmio64_base: 8000000000, mmio64_size: 8000000000, ioapic_base: fec00000, lapic_base: fee00000, pm_base: 600 }
+pci 00:00.0 1b36:0008 class 060000
+pci 00:01.0 1af4:1042 class 018000
+    BAR4 0x8000000000 size 0x8000 64bit=true
+pci 00:02.0 1af4:1042 class 018000
+    BAR4 0x8000008000 size 0x8000 64bit=true
+pci 00:03.0 1af4:1041 class 020000
+    BAR4 0x8000010000 size 0x8000 64bit=true
+virtio-blk at 00:01.0: 4194304 sectors
+virtio-blk at 00:02.0: 4194304 sectors
+ESP: disk 0 LBA 2048+524288
+ACPI: RSDP at 0x3ffff000
+gop: no display device, serial only
+boot: Alpine Linux (virt) kernel=\alpine\vmlinuz-virt initrd=Some("\\alpine\\initramfs-virt")
+initrd: \alpine\initramfs-virt (9737048 bytes)
+loading \alpine\vmlinuz-virt ...
+[efi] StartImage: image at 0x3f2db000, entry 0x3ffb0bec
+[efi] ExitBootServices(key=21)
+7  0%                                             8[0K7  1%                                             8[0K7  3% #                                           8[0K7  5% ##                                          8[0K7  7% ###                                         8[0K7  8% ###                                         8[0K7 10% ####                                        8[0K7 12% #####                                       8[0K7 15% ######                                      8[0K7 16% #######                                     8[0K7 17% #######                                     8[0K7 18% ########                                    8[0K7 19% ########                                    8[0K7 20% ########                                    8[0K7 21% #########                                   8[0K7 22% #########                                   8[0K7 23% ##########                                  8[0K7 24% ##########                                  8[0K7 25% ###########                                 8[0K7 27% ############                                8[0K7 29% #############                               8[0K7 30% #############                               8[0K7 31% #############                               8[0K7 32% ##############                              8[0K7 33% ##############                              8[0K7 35% ###############                             8[0K7 37% ################                            8[0K7 39% #################                           8[0K7 41% ##################                          8[0K7 43% ###################                         8[0K7 45% ###################                         8[0K7 47% ####################                        8[0K7 49% #####################                       8[0K7 51% ######################                      8[0K7 53% #######################                     8[0K7 55% ########################                    8[0K7 57% #########################                   8[0K7 59% ##########################                  8[0K7 61% ###########################                 8[0K7 63% ############################                8[0K7 66% #############################               8[0K7 67% #############################               8[0K7 69% ##############################              8[0K7 71% ###############################             8[0K7 73% ################################            8[0K7 74% ################################            8[0K7 75% #################################           8[0K7 76% #################################           8[0K7 77% ##################################          8[0K7 79% ##################################          8[0K7 79% ###################################         8[0K7 80% ###################################         8[0K7 82% ####################################        8[0K7 83% ####################################        8[0K7 84% #####################################       8[0K7 85% #####################################       8[0K7 86% ######################################      8[0K7 87% ######################################      8[0K7 88% #######################################     8[0K7 89% #######################################     8[0K7 90% #######################################     8[0K7 91% ########################################    8[0K7 92% ########################################    8[0K7 93% #########################################   8[0K7 95% ##########################################  8[0K7 97% ########################################### 8[0K7 98% ########################################### 8[0K7100% ############################################8[0K
+
+   OpenRC 0.64.3 is starting up Linux 7.3.9-0-virt (x86_64)
+
+ * /proc is already mounted
+ * Mounting /run ... [ ok ]
+ * /run/openrc: creating directory
+ * /run/lock: creating directory
+ * /run/lock: correcting owner
+ * Caching service dependencies ... [ ok ]
+ * Remounting devtmpfs on /dev ... [ ok ]
+ * Mounting /dev/mqueue ... [ ok ]
+ * Mounting modloop /media/vda1/alpine/modloop-virt ... * Verifying modloop
+ [ ok ]
+ * Mounting security filesystem ... [ ok ]
+ * Mounting debug filesystem ... [ ok ]
+ * Mounting trace filesystem ... [ ok ]
+ * Mounting persistent storage (pstore) filesystem ... [ ok ]
+ * Mounting efivarfs filesystem ... [ ok ]
+ * Mounting bpf filesystem ... [ ok ]
+ * Starting busybox mdev ... [ ok ]
+ * Scanning hardware for mdev ... [ ok ]
+ * Loading hardware drivers ... [ ok ]
+ * Loading modules ... [ ok ]
+ * Setting system clock using the hardware clock [UTC] ... [ ok ]
+ * Checking local filesystems  ... [ ok ]
+ * Remounting filesystems ... [ ok ]
+ * Mounting local filesystems ... [ ok ]
+ * Configuring kernel parameters ... [ ok ]
+ * Creating user login records ... [ ok ]
+ * Cleaning /tmp directory ... [ ok ]
+ * Setting hostname to localhost from /etc/hostname ... [ ok ]
+ * Starting busybox syslog ... [ ok ]
+ * Starting firstboot ... [ ok ]
+
+Welcome to Alpine Linux 3.25
+Kernel 7.3.9-0-virt on x86_64 (/dev/ttyS0)
+
+localhost login: root
+Welcome to Alpine!
+
+The Alpine Wiki contains a large amount of how-to guides and general
+information about administrating Alpine systems.
+See <https://wiki.alpinelinux.org/>.
+
+You can setup the system with the command: setup-alpine
+
+You may change this message by editing /etc/motd.
+
+localhost:~# [6nstty -echo; dmesg -n 1; export PS1='# '; stty cols 200
+# S8becc6ee:0
+# # udhcpc: lease of 10.0.2.15 obtained from 10.0.2.2, lease time 86400
+# S987285e9:0
+# # S425e135f:0
+# (9/9) Installing sysbench (1.0.20-r5)
+Executing busybox-1.38.0-r9.trigger
+OK: 15.7 MiB in 37 packages
+# S04b4b759:0
+# # S5173628d:0
+# Linux localhost 7.3.9-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-15 07:12:22 x86_64 Linux
+console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt
+fio-3.43
+sysbench 1.0.20
+3.25.1
+4
+MemTotal:         990808 kB
+model name	: AMD Ryzen 5 7600 6-Core Processor
+12
+hyperv_clocksource_tsc_page
+[none] mq-deadline kyber bfq 
+1
+256
+4194304
+[    0.000000] Hypervisor detected: Microsoft Hyper-V
+[    0.034128] Hyper-V: Hypervisor Build 10.0.26100.10248-10-0
+# S4896c944:0
+# # S6d1da025:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Prime numbers limit: 20000
+
+Initializing worker threads...
+
+Threads started!
+
+CPU speed:
+    events per second:  2091.39
+
+General statistics:
+    total time:                          30.0005s
+    total number of events:              62744
+
+Latency (ms):
+         min:                                    0.45
+         avg:                                    0.48
+         max:                                    3.77
+         95th percentile:                        0.53
+         sum:                                29978.55
+
+Threads fairness:
+    events (avg/stddev):           62744.0000/0.00
+    execution time (avg/stddev):   29.9786/0.00
+
+# S95bc51ab:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Prime numbers limit: 20000
+
+Initializing worker threads...
+
+Threads started!
+
+CPU speed:
+    events per second:  2098.13
+
+General statistics:
+    total time:                          30.0002s
+    total number of events:              62945
+
+Latency (ms):
+         min:                                    0.45
+         avg:                                    0.48
+         max:                                    6.23
+         95th percentile:                        0.51
+         sum:                                29977.98
+
+Threads fairness:
+    events (avg/stddev):           62945.0000/0.00
+    execution time (avg/stddev):   29.9780/0.00
+
+# S0cf2a1b0:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Prime numbers limit: 20000
+
+Initializing worker threads...
+
+Threads started!
+
+CPU speed:
+    events per second:  2050.64
+
+General statistics:
+    total time:                          30.0003s
+    total number of events:              61522
+
+Latency (ms):
+         min:                                    0.45
+         avg:                                    0.49
+         max:                                    9.21
+         95th percentile:                        0.59
+         sum:                                29973.09
+
+Threads fairness:
+    events (avg/stddev):           61522.0000/0.00
+    execution time (avg/stddev):   29.9731/0.00
+
+# S0fb7bf0c:0
+# # Sa1e335cd:0
+# bench=cpu threads=1 max_prime=20000 events=24839 wall_s=10.000 events_per_s=2483.83 max_event_ms=2.66
+# Sa73401e3:0
+# bench=cpu threads=1 max_prime=20000 events=24924 wall_s=10.000 events_per_s=2492.29 max_event_ms=1.84
+# S2e32b123:0
+# bench=cpu threads=1 max_prime=20000 events=25056 wall_s=10.000 events_per_s=2505.49 max_event_ms=1.90
+# Sfe9c6f9e:0
+# # Sd806ce08:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Prime numbers limit: 20000
+
+Initializing worker threads...
+
+Threads started!
+
+CPU speed:
+    events per second:  6073.67
+
+General statistics:
+    total time:                          30.0007s
+    total number of events:              182217
+
+Latency (ms):
+         min:                                    0.45
+         avg:                                    0.66
+         max:                                    7.86
+         95th percentile:                        0.87
+         sum:                               119952.85
+
+Threads fairness:
+    events (avg/stddev):           45554.2500/570.30
+    execution time (avg/stddev):   29.9882/0.00
+
+# S95cdfba1:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Prime numbers limit: 20000
+
+Initializing worker threads...
+
+Threads started!
+
+CPU speed:
+    events per second:  6136.99
+
+General statistics:
+    total time:                          30.0005s
+    total number of events:              184116
+
+Latency (ms):
+         min:                                    0.45
+         avg:                                    0.65
+         max:                                   12.35
+         95th percentile:                        0.86
+         sum:                               119954.41
+
+Threads fairness:
+    events (avg/stddev):           46029.0000/582.38
+    execution time (avg/stddev):   29.9886/0.00
+
+# Saab82754:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Prime numbers limit: 20000
+
+Initializing worker threads...
+
+Threads started!
+
+CPU speed:
+    events per second:  6066.11
+
+General statistics:
+    total time:                          30.0006s
+    total number of events:              181990
+
+Latency (ms):
+         min:                                    0.45
+         avg:                                    0.66
+         max:                                    9.91
+         95th percentile:                        0.87
+         sum:                               119951.81
+
+Threads fairness:
+    events (avg/stddev):           45497.5000/686.58
+    execution time (avg/stddev):   29.9880/0.00
+
+# Sae7e17fd:0
+# # Sf95c41d0:0
+# bench=cpu threads=4 max_prime=20000 events=68860 wall_s=10.001 events_per_s=6885.56 max_event_ms=10.03
+# Sabc8ad89:0
+# bench=cpu threads=4 max_prime=20000 events=70158 wall_s=10.002 events_per_s=7014.71 max_event_ms=3.55
+# Sd5de0156:0
+# bench=cpu threads=4 max_prime=20000 events=70113 wall_s=10.002 events_per_s=7010.07 max_event_ms=20.36
+# Sbf938072:0
+# # S8124b7a4:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: write
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 202639 (25327.53 per second)
+
+202639.00 MiB transferred (25327.53 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0001s
+    total number of events:              202639
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.04
+         max:                                    0.39
+         95th percentile:                        0.05
+         sum:                                 7965.64
+
+Threads fairness:
+    events (avg/stddev):           202639.0000/0.00
+    execution time (avg/stddev):   7.9656/0.00
+
+# S803c4847:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: write
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 199126 (24888.74 per second)
+
+199126.00 MiB transferred (24888.74 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0001s
+    total number of events:              199126
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.04
+         max:                                    3.80
+         95th percentile:                        0.05
+         sum:                                 7963.00
+
+Threads fairness:
+    events (avg/stddev):           199126.0000/0.00
+    execution time (avg/stddev):   7.9630/0.00
+
+# Sc3e8bc59:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: write
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 194849 (24353.89 per second)
+
+194849.00 MiB transferred (24353.89 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0001s
+    total number of events:              194849
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.04
+         max:                                    0.37
+         95th percentile:                        0.05
+         sum:                                 7963.58
+
+Threads fairness:
+    events (avg/stddev):           194849.0000/0.00
+    execution time (avg/stddev):   7.9636/0.00
+
+# S2d760a47:0
+# # S602bac0e:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: read
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 275565 (34443.03 per second)
+
+275565.00 MiB transferred (34443.03 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0001s
+    total number of events:              275565
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.03
+         max:                                    0.69
+         95th percentile:                        0.04
+         sum:                                 7957.81
+
+Threads fairness:
+    events (avg/stddev):           275565.0000/0.00
+    execution time (avg/stddev):   7.9578/0.00
+
+# Sb71a282d:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: read
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 277595 (34696.55 per second)
+
+277595.00 MiB transferred (34696.55 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0001s
+    total number of events:              277595
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.03
+         max:                                    0.42
+         95th percentile:                        0.04
+         sum:                                 7956.44
+
+Threads fairness:
+    events (avg/stddev):           277595.0000/0.00
+    execution time (avg/stddev):   7.9564/0.00
+
+# Sbbdb6dad:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 1
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: read
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 282900 (35359.69 per second)
+
+282900.00 MiB transferred (35359.69 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0001s
+    total number of events:              282900
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.03
+         max:                                    0.89
+         95th percentile:                        0.04
+         sum:                                 7958.44
+
+Threads fairness:
+    events (avg/stddev):           282900.0000/0.00
+    execution time (avg/stddev):   7.9584/0.00
+
+# Se29b691e:0
+# # S262ee653:0
+# bench=mem threads=1 buf_mib_per_thread=128 write_mib_s=16847 read_mib_s=28620
+# S555151a1:0
+# bench=mem threads=1 buf_mib_per_thread=128 write_mib_s=12152 read_mib_s=28077
+# Sc82d6ace:0
+# bench=mem threads=1 buf_mib_per_thread=128 write_mib_s=13486 read_mib_s=36135
+# S62c9f6a4:0
+# # S7eadc494:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: write
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 493196 (61640.88 per second)
+
+493196.00 MiB transferred (61640.88 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0004s
+    total number of events:              493196
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.06
+         max:                                    7.36
+         95th percentile:                        0.10
+         sum:                                31865.35
+
+Threads fairness:
+    events (avg/stddev):           123299.0000/659.16
+    execution time (avg/stddev):   7.9663/0.00
+
+# Sb62c9f1b:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: write
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 515414 (64388.92 per second)
+
+515414.00 MiB transferred (64388.92 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0003s
+    total number of events:              515414
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.06
+         max:                                    7.38
+         95th percentile:                        0.10
+         sum:                                31885.19
+
+Threads fairness:
+    events (avg/stddev):           128853.5000/453.99
+    execution time (avg/stddev):   7.9713/0.00
+
+# S1fff6183:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: write
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 437736 (54707.66 per second)
+
+437736.00 MiB transferred (54707.66 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0006s
+    total number of events:              437736
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.07
+         max:                                   44.03
+         95th percentile:                        0.12
+         sum:                                31842.25
+
+Threads fairness:
+    events (avg/stddev):           109434.0000/731.34
+    execution time (avg/stddev):   7.9606/0.00
+
+# S09589e98:0
+# # S228ab1e2:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: read
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 591356 (73912.71 per second)
+
+591356.00 MiB transferred (73912.71 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0004s
+    total number of events:              591356
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.05
+         max:                                   31.89
+         95th percentile:                        0.08
+         sum:                                31818.92
+
+Threads fairness:
+    events (avg/stddev):           147839.0000/796.43
+    execution time (avg/stddev):   7.9547/0.00
+
+# S2151458f:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: read
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 572146 (71513.10 per second)
+
+572146.00 MiB transferred (71513.10 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0003s
+    total number of events:              572146
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.06
+         max:                                   24.04
+         95th percentile:                        0.09
+         sum:                                31805.39
+
+Threads fairness:
+    events (avg/stddev):           143036.5000/852.97
+    execution time (avg/stddev):   7.9513/0.00
+
+# S93f65cc0:0
+# sysbench 1.0.20 (using system LuaJIT 2.1.1761786044)
+
+Running the test with following options:
+Number of threads: 4
+Initializing random number generator from current time
+
+
+Running memory speed test with the following options:
+  block size: 1024KiB
+  total size: 1048576000MiB
+  operation: read
+  scope: global
+
+Initializing worker threads...
+
+Threads started!
+
+Total operations: 663978 (82981.78 per second)
+
+663978.00 MiB transferred (82981.78 MiB/sec)
+
+
+General statistics:
+    total time:                          8.0005s
+    total number of events:              663978
+
+Latency (ms):
+         min:                                    0.03
+         avg:                                    0.05
+         max:                                   11.54
+         95th percentile:                        0.07
+         sum:                                31820.99
+
+Threads fairness:
+    events (avg/stddev):           165994.5000/873.35
+    execution time (avg/stddev):   7.9552/0.00
+
+# Sc3e38fb6:0
+# # Saaa54168:0
+# bench=mem threads=4 buf_mib_per_thread=128 write_mib_s=16572 read_mib_s=36511
+# S9184cd10:0
+# bench=mem threads=4 buf_mib_per_thread=128 write_mib_s=17390 read_mib_s=34973
+# Sca4a65db:0
+# bench=mem threads=4 buf_mib_per_thread=128 write_mib_s=19173 read_mib_s=42556
+# S897e6e34:0
+# # S927dc210:0
+# {"fio version":"fio-3.43","timestamp":1797446554,"timestamp_ms":1797446554238,"time":"Wed Dec 16 18:42:34 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446544095,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"write","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":18618515456,"io_kbytes":18182144,"bw_bytes":1861665379,"bw":1818032,"iops":1775.422458,"runtime":10001,"total_ios":17756,"short_ios":0,"drop_ios":0,"slat_ns":{"min":191518,"max":17350233,"mean":559537.803390,"stddev":749305.434094,"N":17756},"clat_ns":{"min":3547,"max":20728318,"mean":3944002.196328,"stddev":1907867.829751,"N":17756,"percentile":{"1.000000":2375680,"5.000000":2703360,"10.000000":2867200,"20.000000":3096576,"30.000000":3227648,"40.000000":3391488,"50.000000":3522560,"60.000000":3686400,"70.000000":3883008,"80.000000":4112384,"90.000000":4685824,"95.000000":6324224,"99.000000":13828096,"99.500000":16449536,"99.900000":19267584,"99.950000":19791872,"99.990000":20578304}},"lat_ns":{"min":353948,"max":21021730,"mean":4503539.999718,"stddev":2025564.642927,"N":17756},"bw_min":1615872,"bw_max":1957888,"bw_agg":100.000000,"bw_mean":1818214.400000,"bw_dev":84523.774050,"bw_samples":20,"iops_min":1578,"iops_max":1912,"iops_mean":1775.600000,"iops_stddev":82.542748,"iops_samples":20},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10000,"usr_cpu":5.330000,"sys_cpu":92.360000,"ctx":15,"majf":0,"minf":10,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.960577,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.994366,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.010000,"750":0.000000,"1000":0.010000},"latency_ms":{"2":0.084478,"4":75.613877,"10":21.812345,"20":2.444244,"50":0.028159,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":19753,"read_sectors":0,"write_sectors":35960832,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":9155,"in_queue":9154,"util":90.348418}]}
+# Sa6b22747:0
+# {"fio version":"fio-3.43","timestamp":1797446564,"timestamp_ms":1797446564674,"time":"Wed Dec 16 18:42:44 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446554533,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"write","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":18756927488,"io_kbytes":18317312,"bw_bytes":1875317685,"bw":1831364,"iops":1788.442312,"runtime":10002,"total_ios":17888,"short_ios":0,"drop_ios":0,"slat_ns":{"min":132796,"max":17221199,"mean":555612.991167,"stddev":628929.396733,"N":17888},"clat_ns":{"min":3848,"max":24975502,"mean":3915194.989826,"stddev":1617866.023918,"N":17888,"percentile":{"1.000000":2244608,"5.000000":2670592,"10.000000":2834432,"20.000000":3096576,"30.000000":3293184,"40.000000":3489792,"50.000000":3653632,"60.000000":3817472,"70.000000":4014080,"80.000000":4227072,"90.000000":4685824,"95.000000":5537792,"99.000000":12255232,"99.500000":14745600,"99.900000":18481152,"99.950000":19791872,"99.990000":24510464}},"lat_ns":{"min":1370262,"max":25648446,"mean":4470807.980993,"stddev":1709155.967777,"N":17888},"bw_min":1495040,"bw_max":1964032,"bw_agg":100.000000,"bw_mean":1831731.200000,"bw_dev":105216.396670,"bw_samples":20,"iops_min":1460,"iops_max":1918,"iops_mean":1788.800000,"iops_stddev":102.750387,"iops_samples":20},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10001,"usr_cpu":5.069493,"sys_cpu":92.530747,"ctx":87,"majf":0,"minf":10,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.960868,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.994408,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_ms":{"2":0.139758,"4":69.499106,"10":28.784660,"20":1.531753,"50":0.039132,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":19897,"read_sectors":0,"write_sectors":36222976,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":9152,"in_queue":9152,"util":90.959151}]}
+# S6f2ebdc3:0
+# {"fio version":"fio-3.43","timestamp":1797446575,"timestamp_ms":1797446575107,"time":"Wed Dec 16 18:42:55 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446564963,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"write","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":19485687808,"io_kbytes":19028992,"bw_bytes":1948373943,"bw":1902708,"iops":1858.114189,"runtime":10001,"total_ios":18583,"short_ios":0,"drop_ios":0,"slat_ns":{"min":187132,"max":18870992,"mean":535322.234408,"stddev":542920.014877,"N":18583},"clat_ns":{"min":4108,"max":25428181,"mean":3767883.703492,"stddev":1339458.983194,"N":18583,"percentile":{"1.000000":2375680,"5.000000":2637824,"10.000000":2867200,"20.000000":3096576,"30.000000":3260416,"40.000000":3424256,"50.000000":3588096,"60.000000":3751936,"70.000000":3915776,"80.000000":4145152,"90.000000":4489216,"95.000000":4882432,"99.000000":9633792,"99.500000":12255232,"99.900000":18743296,"99.950000":21889024,"99.990000":25296896}},"lat_ns":{"min":434499,"max":25907423,"mean":4303205.937900,"stddev":1401877.223808,"N":18583},"bw_min":1708032,"bw_max":1970176,"bw_agg":100.000000,"bw_mean":1902899.200000,"bw_dev":69980.729228,"bw_samples":20,"iops_min":1668,"iops_max":1924,"iops_mean":1858.300000,"iops_stddev":68.340556,"iops_samples":20},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10000,"usr_cpu":4.450000,"sys_cpu":93.570000,"ctx":25,"majf":0,"minf":10,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.962331,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.994617,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.000000,"10":0.010000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.010000,"750":0.000000,"1000":0.000000},"latency_ms":{"2":0.010763,"4":73.954690,"10":25.189690,"20":0.769521,"50":0.064575,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":20711,"read_sectors":0,"write_sectors":37701632,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":9244,"in_queue":9244,"util":91.292163}]}
+# Sa3e0cec7:0
+# {"fio version":"fio-3.43","timestamp":1797446585,"timestamp_ms":1797446585532,"time":"Wed Dec 16 18:43:05 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446575388,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"write","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":17673748480,"io_kbytes":17259520,"bw_bytes":1767198128,"bw":1725779,"iops":1685.331467,"runtime":10001,"total_ios":16855,"short_ios":0,"drop_ios":0,"slat_ns":{"min":192589,"max":17205938,"mean":589072.864610,"stddev":751599.793472,"N":16855},"clat_ns":{"min":5510,"max":24976786,"mean":4155008.182735,"stddev":1969446.197077,"N":16855,"percentile":{"1.000000":2572288,"5.000000":2867200,"10.000000":3031040,"20.000000":3260416,"30.000000":3424256,"40.000000":3588096,"50.000000":3751936,"60.000000":3915776,"70.000000":4112384,"80.000000":4358144,"90.000000":4947968,"95.000000":6455296,"99.000000":14745600,"99.500000":17694720,"99.900000":19005440,"99.950000":19791872,"99.990000":24248320}},"lat_ns":{"min":1124272,"max":25678883,"mean":4744081.047345,"stddev":2092774.031895,"N":16855},"bw_min":1486848,"bw_max":1916928,"bw_agg":100.000000,"bw_mean":1725952.000000,"bw_dev":123283.324058,"bw_samples":20,"iops_min":1452,"iops_max":1872,"iops_mean":1685.500000,"iops_stddev":120.393871,"iops_samples":20},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10000,"usr_cpu":5.350000,"sys_cpu":92.150000,"ctx":15,"majf":0,"minf":9,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.958469,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.994065,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.000000,"10":0.010000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_ms":{"2":0.017799,"4":65.221003,"10":32.103233,"20":2.622367,"50":0.029665,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":18779,"read_sectors":0,"write_sectors":34187264,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":9141,"in_queue":9141,"util":90.399439}]}
+# S063729d1:0
+# {"fio version":"fio-3.43","timestamp":1797446595,"timestamp_ms":1797446595951,"time":"Wed Dec 16 18:43:15 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446585803,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"read","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":33272365056,"io_kbytes":32492544,"bw_bytes":3326903815,"bw":3248929,"iops":3172.782722,"runtime":10001,"total_ios":31731,"short_ios":0,"drop_ios":0,"slat_ns":{"min":102497,"max":10012314,"mean":312758.377769,"stddev":223300.697165,"N":31731},"clat_ns":{"min":3186,"max":14521886,"mean":2207283.039961,"stddev":486113.561229,"N":31731,"percentile":{"1.000000":1433600,"5.000000":1613824,"10.000000":1728512,"20.000000":1875968,"30.000000":1974272,"40.000000":2056192,"50.000000":2146304,"60.000000":2244608,"70.000000":2342912,"80.000000":2506752,"90.000000":2736128,"95.000000":2965504,"99.000000":3489792,"99.500000":3850240,"99.900000":6782976,"99.950000":7700480,"99.990000":12386304}},"lat_ns":{"min":194955,"max":15451805,"mean":2520041.417730,"stddev":491525.291203,"N":31731},"bw_min":3026944,"bw_max":3373056,"bw_agg":100.000000,"bw_mean":3249254.400000,"bw_dev":90176.834093,"bw_samples":20,"iops_min":2956,"iops_max":3294,"iops_mean":3173.100000,"iops_stddev":88.063315,"iops_samples":20},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10000,"usr_cpu":0.630000,"sys_cpu":96.950000,"ctx":32,"majf":0,"minf":524,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.977940,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.996848,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.010000,"500":0.010000,"750":0.000000,"1000":0.010000},"latency_ms":{"2":33.260849,"4":66.373578,"10":0.315149,"20":0.037818,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":35323,"write_ios":0,"read_sectors":64305152,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":9473,"write_ticks":0,"in_queue":9472,"util":93.113802}]}
+# Sb5af2ece:0
+# {"fio version":"fio-3.43","timestamp":1797446606,"timestamp_ms":1797446606383,"time":"Wed Dec 16 18:43:26 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446596235,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"read","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":36189503488,"io_kbytes":35341312,"bw_bytes":3618588489,"bw":3533777,"iops":3450.954905,"runtime":10001,"total_ios":34513,"short_ios":0,"drop_ios":0,"slat_ns":{"min":94182,"max":5434761,"mean":287520.077246,"stddev":200387.805445,"N":34513},"clat_ns":{"min":3346,"max":9856852,"mean":2029346.596761,"stddev":416574.290004,"N":34513,"percentile":{"1.000000":1253376,"5.000000":1433600,"10.000000":1581056,"20.000000":1728512,"30.000000":1810432,"40.000000":1892352,"50.000000":1957888,"60.000000":2056192,"70.000000":2179072,"80.000000":2310144,"90.000000":2572288,"95.000000":2768896,"99.000000":3260416,"99.500000":3457024,"99.900000":4112384,"99.950000":4816896,"99.990000":8290304}},"lat_ns":{"min":961402,"max":11737596,"mean":2316866.674007,"stddev":414666.506431,"N":34513},"bw_min":3342336,"bw_max":3686400,"bw_agg":100.000000,"bw_mean":3534131.200000,"bw_dev":94367.849740,"bw_samples":20,"iops_min":3264,"iops_max":3600,"iops_mean":3451.300000,"iops_stddev":92.156103,"iops_samples":20},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10000,"usr_cpu":0.730000,"sys_cpu":96.720000,"ctx":23,"majf":0,"minf":523,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.979718,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.997102,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.010000},"latency_ms":{"2":54.553357,"4":45.324950,"10":0.115898,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":38418,"write_ios":0,"read_sectors":69937152,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":9458,"write_ticks":0,"in_queue":9459,"util":92.874299}]}
+# S3fb1a6ee:0
+# {"fio version":"fio-3.43","timestamp":1797446616,"timestamp_ms":1797446616798,"time":"Wed Dec 16 18:43:36 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446606650,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"read","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":29584523264,"io_kbytes":28891136,"bw_bytes":2958156510,"bw":2888824,"iops":2821.117888,"runtime":10001,"total_ios":28214,"short_ios":0,"drop_ios":0,"slat_ns":{"min":109691,"max":15330394,"mean":351167.270752,"stddev":299689.929955,"N":28214},"clat_ns":{"min":2716,"max":26868159,"mean":2482454.400227,"stddev":849872.154848,"N":28214,"percentile":{"1.000000":1384448,"5.000000":1613824,"10.000000":1744896,"20.000000":1925120,"30.000000":2056192,"40.000000":2211840,"50.000000":2342912,"60.000000":2506752,"70.000000":2670592,"80.000000":2932736,"90.000000":3293184,"95.000000":3719168,"99.000000":5013504,"99.500000":5734400,"99.900000":9502720,"99.950000":11730944,"99.990000":26345472}},"lat_ns":{"min":229583,"max":27612903,"mean":2833621.670979,"stddev":904492.478113,"N":28214},"bw_min":2181120,"bw_max":3500032,"bw_agg":100.000000,"bw_mean":2889113.600000,"bw_dev":334852.433513,"bw_samples":20,"iops_min":2130,"iops_max":3418,"iops_mean":2821.400000,"iops_stddev":327.004330,"iops_samples":20},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10000,"usr_cpu":0.950000,"sys_cpu":96.410000,"ctx":22,"majf":0,"minf":524,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.975190,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.996455,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.010000,"500":0.000000,"750":0.010000,"1000":0.010000},"latency_ms":{"2":25.256965,"4":71.436166,"10":3.218260,"20":0.035443,"50":0.038988,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":31482,"write_ios":0,"read_sectors":57311232,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":9407,"write_ticks":0,"in_queue":9406,"util":91.991992}]}
+# S30f02783:0
+# {"fio version":"fio-3.43","timestamp":1797446627,"timestamp_ms":1797446627222,"time":"Wed Dec 16 18:43:47 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446617071,"error":0,"eta":0,"elapsed":11,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"read","bs":"1M","iodepth":"8","numjobs":"1","size":"1G","runtime":"10","time_based":"1","group_reporting":""},"read":{"io_bytes":29950476288,"io_kbytes":29248512,"bw_bytes":2994748153,"bw":2924558,"iops":2856.014399,"runtime":10001,"total_ios":28563,"short_ios":0,"drop_ios":0,"slat_ns":{"min":102587,"max":9925346,"mean":347234.508035,"stddev":283327.335592,"N":28563},"clat_ns":{"min":3887,"max":28895381,"mean":2451917.173651,"stddev":691502.787415,"N":28563,"percentile":{"1.000000":1466368,"5.000000":1646592,"10.000000":1794048,"20.000000":1990656,"30.000000":2113536,"40.000000":2244608,"50.000000":2342912,"60.000000":2473984,"70.000000":2637824,"80.000000":2867200,"90.000000":3162112,"95.000000":3489792,"99.000000":4227072,"99.500000":4620288,"99.900000":6258688,"99.950000":10813440,"99.990000":26083328}},"lat_ns":{"min":349262,"max":29217648,"mean":2799151.681686,"stddev":712883.757198,"N":28563},"bw_min":2422784,"bw_max":3377152,"bw_agg":100.000000,"bw_mean":2924851.200000,"bw_dev":298539.024867,"bw_samples":20,"iops_min":2366,"iops_max":3298,"iops_mean":2856.300000,"iops_stddev":291.542016,"iops_samples":20},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":10000,"usr_cpu":0.700000,"sys_cpu":96.610000,"ctx":38,"majf":0,"minf":523,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":99.975493,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.996498,"8":0.100000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.010000,"750":0.010000,"1000":0.000000},"latency_ms":{"2":20.270980,"4":78.097539,"10":1.561461,"20":0.035010,"50":0.024507,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":8,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":31896,"write_ios":0,"read_sectors":58064896,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":9444,"write_ticks":0,"in_queue":9443,"util":93.245948}]}
+# S438514ad:0
+# {"fio version":"fio-3.43","timestamp":1797446642,"timestamp_ms":1797446642645,"time":"Wed Dec 16 18:44:02 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446627498,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":3141517312,"io_kbytes":3067888,"bw_bytes":209420526,"bw":204512,"iops":51128.058129,"runtime":15001,"total_ios":766972,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10871,"max":16613514,"mean":18201.099397,"stddev":31401.082866,"N":766972},"clat_ns":{"min":601,"max":3686172,"mean":887.274960,"stddev":5446.918612,"N":766972,"percentile":{"1.000000":644,"5.000000":644,"10.000000":652,"20.000000":652,"30.000000":660,"40.000000":660,"50.000000":684,"60.000000":772,"70.000000":812,"80.000000":852,"90.000000":996,"95.000000":1272,"99.000000":2256,"99.500000":2672,"99.900000":24448,"99.950000":39680,"99.990000":110080}},"lat_ns":{"min":11512,"max":16622932,"mean":19088.374358,"stddev":32081.760353,"N":766972},"bw_min":128760,"bw_max":237664,"bw_agg":100.000000,"bw_mean":204525.866667,"bw_dev":26937.129678,"bw_samples":30,"iops_min":32190,"iops_max":59416,"iops_mean":51131.466667,"iops_stddev":6734.282420,"iops_samples":30},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.906667,"sys_cpu":87.140000,"ctx":271,"majf":0,"minf":10,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":56.044549,"1000":34.090423},"latency_us":{"2":7.907590,"4":1.675159,"10":0.064279,"20":0.080968,"50":0.101177,"100":0.023990,"250":0.010039,"500":0.010000,"750":0.010000,"1000":0.000000},"latency_ms":{"2":0.010000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":761672,"write_ios":0,"read_sectors":6093376,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":11709,"write_ticks":0,"in_queue":11709,"util":66.413131}]}
+# S8335e41f:0
+# {"fio version":"fio-3.43","timestamp":1797446658,"timestamp_ms":1797446658083,"time":"Wed Dec 16 18:44:18 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446642936,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":966594560,"io_kbytes":943940,"bw_bytes":64435341,"bw":62925,"iops":15731.284581,"runtime":15001,"total_ios":235985,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10921,"max":6075721,"mean":61292.399966,"stddev":76539.099226,"N":235985},"clat_ns":{"min":611,"max":525752,"mean":1331.650707,"stddev":3163.967155,"N":235985,"percentile":{"1.000000":628,"5.000000":644,"10.000000":652,"20.000000":724,"30.000000":796,"40.000000":836,"50.000000":876,"60.000000":1032,"70.000000":1400,"80.000000":1928,"90.000000":2160,"95.000000":2352,"99.000000":2800,"99.500000":3440,"99.900000":35584,"99.950000":55040,"99.990000":134144}},"lat_ns":{"min":11573,"max":6083295,"mean":62624.050673,"stddev":77230.422066,"N":235985},"bw_min":21312,"bw_max":200832,"bw_agg":100.000000,"bw_mean":62929.333333,"bw_dev":57094.609757,"bw_samples":30,"iops_min":5328,"iops_max":50208,"iops_mean":15732.333333,"iops_stddev":14273.652439,"iops_samples":30},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":3.593333,"sys_cpu":92.480000,"ctx":77,"majf":0,"minf":11,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":22.725173,"1000":35.783207},"latency_us":{"2":24.836748,"4":16.212047,"10":0.066530,"20":0.139416,"50":0.179249,"100":0.037714,"250":0.018645,"500":0.010000,"750":0.010000,"1000":0.000000},"latency_ms":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":235298,"write_ios":0,"read_sectors":1882384,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":13374,"write_ticks":0,"in_queue":13375,"util":84.452155}]}
+# S1cffcbb5:0
+# {"fio version":"fio-3.43","timestamp":1797446673,"timestamp_ms":1797446673445,"time":"Wed Dec 16 18:44:33 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446658378,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":351645696,"io_kbytes":343404,"bw_bytes":23443046,"bw":22893,"iops":5723.400000,"runtime":15000,"total_ios":85851,"short_ios":0,"drop_ios":0,"slat_ns":{"min":16011,"max":10718574,"mean":170240.304225,"stddev":125358.477424,"N":85851},"clat_ns":{"min":712,"max":2388723,"mean":2490.400659,"stddev":12769.610723,"N":85851,"percentile":{"1.000000":1208,"5.000000":1320,"10.000000":1528,"20.000000":1880,"30.000000":1928,"40.000000":2008,"50.000000":2064,"60.000000":2128,"70.000000":2160,"80.000000":2256,"90.000000":2416,"95.000000":2608,"99.000000":6752,"99.500000":25984,"99.900000":85504,"99.950000":124416,"99.990000":301056}},"lat_ns":{"min":16732,"max":10725657,"mean":172730.704884,"stddev":128163.258633,"N":85851},"bw_min":17632,"bw_max":26896,"bw_agg":99.770394,"bw_mean":22841.034483,"bw_dev":2371.729470,"bw_samples":29,"iops_min":4408,"iops_max":6724,"iops_mean":5710.206897,"iops_stddev":592.956718,"iops_samples":29},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":2.526667,"sys_cpu":94.180000,"ctx":29,"majf":0,"minf":10,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.010000,"1000":0.032615},"latency_us":{"2":38.783474,"4":59.984159,"10":0.259752,"20":0.251599,"50":0.464759,"100":0.139777,"250":0.061735,"500":0.011648,"750":0.010000,"1000":0.000000},"latency_ms":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":85179,"write_ios":0,"read_sectors":681432,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":13856,"write_ticks":0,"in_queue":13856,"util":89.549550}]}
+# S26ea2cd0:0
+# {"fio version":"fio-3.43","timestamp":1797446688,"timestamp_ms":1797446688886,"time":"Wed Dec 16 18:44:48 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446673740,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":473772032,"io_kbytes":462668,"bw_bytes":31582696,"bw":30842,"iops":7710.619292,"runtime":15001,"total_ios":115667,"short_ios":0,"drop_ios":0,"slat_ns":{"min":11422,"max":9322595,"mean":126020.152818,"stddev":104189.022281,"N":115667},"clat_ns":{"min":631,"max":716219,"mean":2068.010219,"stddev":7482.365447,"N":115667,"percentile":{"1.000000":644,"5.000000":652,"10.000000":732,"20.000000":892,"30.000000":1288,"40.000000":1800,"50.000000":1928,"60.000000":2024,"70.000000":2096,"80.000000":2160,"90.000000":2320,"95.000000":2480,"99.000000":3664,"99.500000":23168,"99.900000":75264,"99.950000":134144,"99.990000":382976}},"lat_ns":{"min":12093,"max":9327745,"mean":128088.163037,"stddev":105130.938615,"N":115667},"bw_min":18056,"bw_max":154928,"bw_agg":100.000000,"bw_mean":30844.533333,"bw_dev":27470.977884,"bw_samples":30,"iops_min":4514,"iops_max":38732,"iops_mean":7711.133333,"iops_stddev":6867.744471,"iops_samples":30},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":2.840000,"sys_cpu":93.006667,"ctx":130,"majf":0,"minf":11,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":10.820718,"1000":13.049530},"latency_us":{"2":33.431316,"4":41.743107,"10":0.117579,"20":0.256772,"50":0.386454,"100":0.128818,"250":0.048415,"500":0.011239,"750":0.010000,"1000":0.000000},"latency_ms":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":115068,"write_ios":0,"read_sectors":920544,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":13650,"write_ticks":0,"in_queue":13651,"util":88.231760}]}
+# S02472edc:0
+# {"fio version":"fio-3.43","timestamp":1797446704,"timestamp_ms":1797446704391,"time":"Wed Dec 16 18:45:04 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446689248,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":1791533056,"io_kbytes":1749544,"bw_bytes":119435537,"bw":116636,"iops":29159.066667,"runtime":15000,"total_ios":437386,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12334,"max":5801700,"mean":32257.383064,"stddev":110611.546016,"N":437386},"clat_ns":{"min":611,"max":1551879,"mean":1251.701886,"stddev":8000.902663,"N":437386,"percentile":{"1.000000":636,"5.000000":644,"10.000000":652,"20.000000":660,"30.000000":684,"40.000000":764,"50.000000":812,"60.000000":868,"70.000000":940,"80.000000":1080,"90.000000":1704,"95.000000":2128,"99.000000":2704,"99.500000":13376,"99.900000":67072,"99.950000":112128,"99.990000":342016}},"lat_ns":{"min":12995,"max":5807321,"mean":33509.084950,"stddev":111437.079933,"N":437386},"bw_min":97216,"bw_max":156896,"bw_agg":99.986997,"bw_mean":116621.100000,"bw_dev":15747.110799,"bw_samples":30,"iops_min":24304,"iops_max":39224,"iops_mean":29155.233333,"iops_stddev":3936.779707,"iops_samples":30},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.773333,"sys_cpu":87.980000,"ctx":95,"majf":0,"minf":8,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":37.747207,"1000":37.204209},"latency_us":{"2":18.198571,"4":6.145373,"10":0.149067,"20":0.191364,"50":0.226116,"100":0.079106,"250":0.042754,"500":0.011203,"750":0.010000,"1000":0.010000},"latency_ms":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":433484,"read_sectors":0,"write_sectors":3467872,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12227,"in_queue":12228,"util":73.534909}]}
+# S6bbf2cd4:0
+# {"fio version":"fio-3.43","timestamp":1797446719,"timestamp_ms":1797446719831,"time":"Wed Dec 16 18:45:19 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446704675,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":2027503616,"io_kbytes":1979984,"bw_bytes":135148887,"bw":131981,"iops":32995.333955,"runtime":15002,"total_ios":494996,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12204,"max":71687175,"mean":28699.958771,"stddev":250280.067022,"N":494996},"clat_ns":{"min":621,"max":1366905,"mean":1007.775683,"stddev":5140.174300,"N":494996,"percentile":{"1.000000":628,"5.000000":644,"10.000000":644,"20.000000":652,"30.000000":660,"40.000000":676,"50.000000":772,"60.000000":812,"70.000000":860,"80.000000":956,"90.000000":1208,"95.000000":1800,"99.000000":2448,"99.500000":2992,"99.900000":34048,"99.950000":56576,"99.990000":183296}},"lat_ns":{"min":12875,"max":71696002,"mean":29707.734454,"stddev":250561.766585,"N":494996},"bw_min":200,"bw_max":207296,"bw_agg":99.903050,"bw_mean":131853.379310,"bw_dev":38293.401032,"bw_samples":29,"iops_min":50,"iops_max":51824,"iops_mean":32963.344828,"iops_stddev":9573.350258,"iops_samples":29},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15002,"usr_cpu":5.612585,"sys_cpu":88.608186,"ctx":186,"majf":0,"minf":8,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":47.862003,"1000":34.880888},"latency_us":{"2":13.670413,"4":3.193763,"10":0.102829,"20":0.101819,"50":0.129496,"100":0.033940,"250":0.019192,"500":0.010000,"750":0.010000,"1000":0.010000},"latency_ms":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":492059,"read_sectors":0,"write_sectors":3936472,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12397,"in_queue":12397,"util":74.928300}]}
+# Sd5f28963:0
+# {"fio version":"fio-3.43","timestamp":1797446735,"timestamp_ms":1797446735251,"time":"Wed Dec 16 18:45:35 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446720104,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":2301321216,"io_kbytes":2247384,"bw_bytes":153421414,"bw":149825,"iops":37456.400000,"runtime":15000,"total_ios":561846,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12114,"max":20149880,"mean":25297.953386,"stddev":112695.663058,"N":561846},"clat_ns":{"min":621,"max":1062323,"mean":904.385515,"stddev":3094.971691,"N":561846,"percentile":{"1.000000":628,"5.000000":628,"10.000000":628,"20.000000":644,"30.000000":644,"40.000000":652,"50.000000":660,"60.000000":764,"70.000000":804,"80.000000":876,"90.000000":1080,"95.000000":1592,"99.000000":2320,"99.500000":2640,"99.900000":29824,"99.950000":48384,"99.990000":126464}},"lat_ns":{"min":12765,"max":20157004,"mean":26202.338901,"stddev":112970.360857,"N":561846},"bw_min":100408,"bw_max":200448,"bw_agg":100.000000,"bw_mean":149825.600000,"bw_dev":28079.082991,"bw_samples":30,"iops_min":25102,"iops_max":50112,"iops_mean":37456.400000,"iops_stddev":7019.770748,"iops_samples":30},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.360000,"sys_cpu":89.106667,"ctx":97,"majf":0,"minf":9,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":59.190419,"1000":27.849980},"latency_us":{"2":10.543281,"4":2.118908,"10":0.076533,"20":0.067100,"50":0.106613,"100":0.030791,"250":0.014239,"500":0.010000,"750":0.000000,"1000":0.000000},"latency_ms":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":556730,"read_sectors":0,"write_sectors":4453840,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12422,"in_queue":12423,"util":74.182789}]}
+# S0f6f811f:0
+# {"fio version":"fio-3.43","timestamp":1797446750,"timestamp_ms":1797446750679,"time":"Wed Dec 16 18:45:50 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446735531,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"1","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":2261282816,"io_kbytes":2208284,"bw_bytes":150742138,"bw":147209,"iops":36802.279848,"runtime":15001,"total_ios":552071,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12454,"max":38659626,"mean":25811.126268,"stddev":96754.980643,"N":552071},"clat_ns":{"min":581,"max":1097787,"mean":880.442660,"stddev":2339.920410,"N":552071,"percentile":{"1.000000":628,"5.000000":644,"10.000000":644,"20.000000":644,"30.000000":652,"40.000000":652,"50.000000":684,"60.000000":796,"70.000000":828,"80.000000":900,"90.000000":1096,"95.000000":1528,"99.000000":2288,"99.500000":2544,"99.900000":20352,"99.950000":32384,"99.990000":85504}},"lat_ns":{"min":13105,"max":38666820,"mean":26691.568929,"stddev":96920.315109,"N":552071},"bw_min":118184,"bw_max":200784,"bw_agg":100.000000,"bw_mean":147218.933333,"bw_dev":17325.611640,"bw_samples":30,"iops_min":29546,"iops_max":50196,"iops_mean":36804.733333,"iops_stddev":4331.402910,"iops_samples":30},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":4.626667,"sys_cpu":90.113333,"ctx":97,"majf":0,"minf":8,"iodepth_level":{"1":100.000000,"2":0.000000,"4":0.000000,"8":0.000000,"16":0.000000,"32":0.000000,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":55.963816,"1000":30.407683},"latency_us":{"2":11.290758,"4":2.104621,"10":0.056877,"20":0.074085,"50":0.079519,"100":0.015397,"250":0.010000,"500":0.010000,"750":0.000000,"1000":0.000000},"latency_ms":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":1,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":547219,"read_sectors":0,"write_sectors":4377752,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12539,"in_queue":12539,"util":76.185711}]}
+# Sa52497ae:0
+# {"fio version":"fio-3.43","timestamp":1797446766,"timestamp_ms":1797446766096,"time":"Wed Dec 16 18:46:06 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446750946,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":3539869696,"io_kbytes":3456904,"bw_bytes":235991313,"bw":230460,"iops":57615.066667,"runtime":15000,"total_ios":864226,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10831,"max":12133635,"mean":16199.783974,"stddev":17869.355685,"N":864226},"clat_ns":{"min":1553,"max":13324285,"mean":538845.291772,"stddev":167979.379335,"N":864226,"percentile":{"1.000000":407552,"5.000000":419840,"10.000000":428032,"20.000000":436224,"30.000000":448512,"40.000000":464896,"50.000000":489472,"60.000000":522240,"70.000000":561152,"80.000000":610304,"90.000000":708608,"95.000000":815104,"99.000000":1073152,"99.500000":1187840,"99.900000":1548288,"99.950000":1843200,"99.990000":3948544}},"lat_ns":{"min":13977,"max":13343873,"mean":555045.075746,"stddev":171314.720186,"N":864226},"bw_min":203168,"bw_max":244928,"bw_agg":99.986476,"bw_mean":230429.100000,"bw_dev":8281.628768,"bw_samples":30,"iops_min":50792,"iops_max":61232,"iops_mean":57607.333333,"iops_stddev":2070.450048,"iops_samples":30},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.760000,"sys_cpu":87.453333,"ctx":107,"majf":0,"minf":40,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.996413,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999884,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.010000,"50":0.010000,"100":0.010000,"250":0.010000,"500":53.692553,"750":38.680623,"1000":6.038930},"latency_ms":{"2":1.548322,"4":0.028118,"10":0.010000,"20":0.010000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":858204,"write_ios":0,"read_sectors":6865632,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":11720,"write_ticks":0,"in_queue":11720,"util":65.488025}]}
+# S5e7c5f7d:0
+# {"fio version":"fio-3.43","timestamp":1797446781,"timestamp_ms":1797446781527,"time":"Wed Dec 16 18:46:21 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446766378,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":3484467200,"io_kbytes":3402800,"bw_bytes":232282327,"bw":226838,"iops":56709.552696,"runtime":15001,"total_ios":850700,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10851,"max":7073832,"mean":16429.015585,"stddev":15540.048959,"N":850700},"clat_ns":{"min":1854,"max":7945686,"mean":547420.185642,"stddev":158603.082871,"N":850700,"percentile":{"1.000000":407552,"5.000000":419840,"10.000000":423936,"20.000000":436224,"30.000000":448512,"40.000000":464896,"50.000000":493568,"60.000000":528384,"70.000000":569344,"80.000000":634880,"90.000000":749568,"95.000000":864256,"99.000000":1089536,"99.500000":1171456,"99.900000":1417216,"99.950000":1581056,"99.990000":2605056}},"lat_ns":{"min":24908,"max":7958701,"mean":563849.201227,"stddev":161974.500776,"N":850700},"bw_min":217792,"bw_max":233712,"bw_agg":100.000000,"bw_mean":226853.333333,"bw_dev":4071.634064,"bw_samples":30,"iops_min":54448,"iops_max":58428,"iops_mean":56713.333333,"iops_stddev":1017.908516,"iops_samples":30},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.526667,"sys_cpu":87.673333,"ctx":77,"majf":0,"minf":41,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.996356,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999882,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.010000,"100":0.010000,"250":0.010000,"500":52.080522,"750":38.008229,"1000":7.993535},"latency_ms":{"2":1.890678,"4":0.021864,"10":0.010000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":845030,"write_ios":0,"read_sectors":6760240,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":11652,"write_ticks":0,"in_queue":11652,"util":64.676451}]}
+# Sffa8130a:0
+# {"fio version":"fio-3.43","timestamp":1797446796,"timestamp_ms":1797446796945,"time":"Wed Dec 16 18:46:36 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446781797,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":3625713664,"io_kbytes":3540736,"bw_bytes":241714244,"bw":236049,"iops":59012.266667,"runtime":15000,"total_ios":885184,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10741,"max":4699511,"mean":15808.426259,"stddev":13473.746214,"N":885184},"clat_ns":{"min":2434,"max":7704021,"mean":526091.635636,"stddev":149531.212567,"N":885184,"percentile":{"1.000000":403456,"5.000000":415744,"10.000000":423936,"20.000000":432128,"30.000000":444416,"40.000000":456704,"50.000000":477184,"60.000000":505856,"70.000000":544768,"80.000000":593920,"90.000000":684032,"95.000000":790528,"99.000000":1056768,"99.500000":1155072,"99.900000":1581056,"99.950000":1908736,"99.990000":4145152}},"lat_ns":{"min":18004,"max":7729481,"mean":541900.061896,"stddev":152787.937035,"N":885184},"bw_min":206960,"bw_max":256712,"bw_agg":100.000000,"bw_mean":236049.066667,"bw_dev":11874.270205,"bw_samples":30,"iops_min":51740,"iops_max":64178,"iops_mean":59012.266667,"iops_stddev":2968.567551,"iops_samples":30},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.846667,"sys_cpu":87.333333,"ctx":117,"majf":0,"minf":41,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.996498,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999887,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.010000,"50":0.010000,"100":0.010000,"250":0.010000,"500":57.789341,"750":35.871977,"1000":4.985969},"latency_ms":{"2":1.303345,"4":0.036151,"10":0.011862,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":878940,"write_ios":0,"read_sectors":7031520,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":11673,"write_ticks":0,"in_queue":11673,"util":64.856571}]}
+# Sb938bf6b:0
+# {"fio version":"fio-3.43","timestamp":1797446812,"timestamp_ms":1797446812372,"time":"Wed Dec 16 18:46:52 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446797224,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":1816571904,"io_kbytes":1773996,"bw_bytes":121096720,"bw":118258,"iops":29564.629025,"runtime":15001,"total_ios":443499,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10630,"max":19727442,"mean":32348.421809,"stddev":63519.565955,"N":443499},"clat_ns":{"min":4128,"max":69431028,"mean":1049408.798590,"stddev":1017671.340452,"N":443499,"percentile":{"1.000000":407552,"5.000000":419840,"10.000000":432128,"20.000000":448512,"30.000000":473088,"40.000000":514048,"50.000000":569344,"60.000000":675840,"70.000000":1286144,"80.000000":1679360,"90.000000":2342912,"95.000000":3063808,"99.000000":3719168,"99.500000":3915776,"99.900000":4292608,"99.950000":4947968,"99.990000":27394048}},"lat_ns":{"min":149028,"max":69501103,"mean":1081757.220400,"stddev":1047105.880335,"N":443499},"bw_min":35272,"bw_max":249472,"bw_agg":100.000000,"bw_mean":118266.400000,"bw_dev":84992.171483,"bw_samples":30,"iops_min":8818,"iops_max":62368,"iops_mean":29566.600000,"iops_stddev":21248.042871,"iops_samples":30},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":3.886667,"sys_cpu":91.460000,"ctx":61,"majf":0,"minf":41,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.993010,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999775,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.000000,"10":0.010000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.010000,"500":37.097942,"750":25.568040,"1000":3.054573},"latency_ms":{"2":20.645142,"4":13.294280,"10":0.315446,"20":0.010000,"50":0.012627,"100":0.010000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":442550,"write_ios":0,"read_sectors":3540400,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":12915,"write_ticks":0,"in_queue":12915,"util":79.547729}]}
+# Sbb1ff252:0
+# {"fio version":"fio-3.43","timestamp":1797446827,"timestamp_ms":1797446827798,"time":"Wed Dec 16 18:47:07 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446812651,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":2712940544,"io_kbytes":2649356,"bw_bytes":180850646,"bw":176611,"iops":44152.989801,"runtime":15001,"total_ios":662339,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12233,"max":27282281,"mean":21256.161284,"stddev":62444.962493,"N":662339},"clat_ns":{"min":1854,"max":29871499,"mean":702951.684764,"stddev":405723.491404,"N":662339,"percentile":{"1.000000":456704,"5.000000":473088,"10.000000":485376,"20.000000":518144,"30.000000":552960,"40.000000":593920,"50.000000":634880,"60.000000":675840,"70.000000":733184,"80.000000":790528,"90.000000":913408,"95.000000":1073152,"99.000000":2113536,"99.500000":2539520,"99.900000":4358144,"99.950000":5603328,"99.990000":12255232}},"lat_ns":{"min":22724,"max":29913199,"mean":724207.846049,"stddev":413190.095127,"N":662339},"bw_min":124016,"bw_max":233232,"bw_agg":100.000000,"bw_mean":176623.733333,"bw_dev":26973.377586,"bw_samples":30,"iops_min":31004,"iops_max":58308,"iops_mean":44155.933333,"iops_stddev":6743.344397,"iops_samples":30},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.373333,"sys_cpu":88.813333,"ctx":104,"majf":0,"minf":10,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.995320,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999849,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.010000,"100":0.010000,"250":0.010000,"500":14.917738,"750":58.739256,"1000":19.615182},"latency_ms":{"2":5.431358,"4":1.181721,"10":0.101157,"20":0.010000,"50":0.010000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":658151,"read_sectors":0,"write_sectors":5265208,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12057,"in_queue":12056,"util":71.370430}]}
+# S5045f05f:0
+# {"fio version":"fio-3.43","timestamp":1797446843,"timestamp_ms":1797446843235,"time":"Wed Dec 16 18:47:23 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446828088,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":2194866176,"io_kbytes":2143424,"bw_bytes":146314657,"bw":142885,"iops":35721.351910,"runtime":15001,"total_ios":535856,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12304,"max":47302704,"mean":26446.565170,"stddev":138488.741688,"N":535856},"clat_ns":{"min":1904,"max":48667088,"mean":868723.125386,"stddev":828779.080233,"N":535856,"percentile":{"1.000000":468992,"5.000000":497664,"10.000000":528384,"20.000000":577536,"30.000000":618496,"40.000000":659456,"50.000000":708608,"60.000000":757760,"70.000000":815104,"80.000000":905216,"90.000000":1187840,"95.000000":2113536,"99.000000":3129344,"99.500000":3457024,"99.900000":8224768,"99.950000":13172736,"99.990000":34340864}},"lat_ns":{"min":18355,"max":48703959,"mean":895169.690557,"stddev":842265.324154,"N":535856},"bw_min":89416,"bw_max":194680,"bw_agg":100.000000,"bw_mean":142894.933333,"bw_dev":21081.446183,"bw_samples":30,"iops_min":22354,"iops_max":48670,"iops_mean":35723.733333,"iops_stddev":5270.361546,"iops_samples":30},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.200000,"sys_cpu":89.146667,"ctx":100,"majf":0,"minf":10,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.994215,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999813,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.010000,"4":0.000000,"10":0.000000,"20":0.010000,"50":0.010000,"100":0.010000,"250":0.010000,"500":5.143173,"750":54.006860,"1000":26.046363},"latency_ms":{"2":9.304739,"4":5.200278,"10":0.204719,"20":0.052626,"50":0.038816,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":531121,"read_sectors":0,"write_sectors":4248968,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12334,"in_queue":12333,"util":74.833200}]}
+# S09a337f3:0
+# {"fio version":"fio-3.43","timestamp":1797446858,"timestamp_ms":1797446858669,"time":"Wed Dec 16 18:47:38 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446843522,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":2696908800,"io_kbytes":2633700,"bw_bytes":179781934,"bw":175568,"iops":43892.073862,"runtime":15001,"total_ios":658425,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12164,"max":9864877,"mean":21370.807008,"stddev":50096.350248,"N":658425},"clat_ns":{"min":2465,"max":11015846,"mean":707116.099647,"stddev":334318.164701,"N":658425,"percentile":{"1.000000":464896,"5.000000":481280,"10.000000":501760,"20.000000":536576,"30.000000":569344,"40.000000":602112,"50.000000":643072,"60.000000":675840,"70.000000":724992,"80.000000":790528,"90.000000":913408,"95.000000":1089536,"99.000000":2179072,"99.500000":2605056,"99.900000":3653632,"99.950000":5734400,"99.990000":9371648}},"lat_ns":{"min":42472,"max":11047668,"mean":728486.906654,"stddev":340448.259733,"N":658425},"bw_min":144128,"bw_max":199768,"bw_agg":100.000000,"bw_mean":175579.733333,"bw_dev":16002.365719,"bw_samples":30,"iops_min":36032,"iops_max":49944,"iops_mean":43895.000000,"iops_stddev":4000.695690,"iops_samples":30},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.673333,"sys_cpu":88.220000,"ctx":47,"majf":0,"minf":9,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.995292,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999848,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.010000,"100":0.000000,"250":0.010000,"500":9.295060,"750":65.622660,"1000":18.173216},"latency_ms":{"2":5.642860,"4":1.183582,"10":0.076698,"20":0.010000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":654907,"read_sectors":0,"write_sectors":5239256,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12017,"in_queue":12017,"util":71.172193}]}
+# S24de8d24:0
+# {"fio version":"fio-3.43","timestamp":1797446874,"timestamp_ms":1797446874098,"time":"Wed Dec 16 18:47:54 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446858950,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randwrite","bs":"4k","iodepth":"32","numjobs":"1","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"write":{"io_bytes":2505281536,"io_kbytes":2446564,"bw_bytes":167007635,"bw":163093,"iops":40773.348443,"runtime":15001,"total_ios":611641,"short_ios":0,"drop_ios":0,"slat_ns":{"min":12204,"max":36902491,"mean":23040.313033,"stddev":102257.718108,"N":611641},"clat_ns":{"min":3467,"max":80987054,"mean":761198.378783,"stddev":748144.204193,"N":611641,"percentile":{"1.000000":460800,"5.000000":485376,"10.000000":509952,"20.000000":552960,"30.000000":602112,"40.000000":634880,"50.000000":667648,"60.000000":700416,"70.000000":749568,"80.000000":815104,"90.000000":954368,"95.000000":1204224,"99.000000":2670592,"99.500000":3325952,"99.900000":6586368,"99.950000":8159232,"99.990000":28180480}},"lat_ns":{"min":68271,"max":88286035,"mean":784238.691816,"stddev":763423.319073,"N":611641},"bw_min":84488,"bw_max":208344,"bw_agg":100.000000,"bw_mean":163104.266667,"bw_dev":29728.999017,"bw_samples":30,"iops_min":21122,"iops_max":52086,"iops_mean":40776.066667,"iops_stddev":7432.249754,"iops_samples":30},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":15000,"usr_cpu":5.726667,"sys_cpu":88.133333,"ctx":118,"majf":0,"minf":10,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.994932,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999836,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.010000,"250":0.010000,"500":8.177673,"750":62.227025,"1000":21.205903},"latency_ms":{"2":6.053715,"4":2.027497,"10":0.269112,"20":0.021254,"50":0.011608,"100":0.010000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":0,"write_ios":607349,"read_sectors":0,"write_sectors":4858792,"read_merges":0,"write_merges":0,"read_ticks":0,"write_ticks":12052,"in_queue":12052,"util":71.076861}]}
+# Saf0f9f99:0
+# {"fio version":"fio-3.43","timestamp":1797446889,"timestamp_ms":1797446889520,"time":"Wed Dec 16 18:48:09 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446874373,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"4","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":7877496832,"io_kbytes":7692868,"bw_bytes":525131446,"bw":512823,"iops":128205.919605,"runtime":15001,"total_ios":1923217,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10921,"max":20305574,"mean":29171.905805,"stddev":39046.056054,"N":1923217},"clat_ns":{"min":2054,"max":33475796,"mean":968345.730303,"stddev":353303.612684,"N":1923217,"percentile":{"1.000000":634880,"5.000000":700416,"10.000000":733184,"20.000000":782336,"30.000000":823296,"40.000000":864256,"50.000000":905216,"60.000000":954368,"70.000000":1003520,"80.000000":1089536,"90.000000":1236992,"95.000000":1417216,"99.000000":2072576,"99.500000":2506752,"99.900000":3915776,"99.950000":5013504,"99.990000":11730944}},"lat_ns":{"min":19809,"max":33693536,"mean":997517.636108,"stddev":360656.138120,"N":1923217},"bw_min":431016,"bw_max":575848,"bw_agg":99.957326,"bw_mean":512604.833333,"bw_dev":9902.219399,"bw_samples":120,"iops_min":107754,"iops_max":143962,"iops_mean":128151.133333,"iops_stddev":2475.558535,"iops_samples":120},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":60000,"usr_cpu":6.288333,"sys_cpu":87.576667,"ctx":6398,"majf":0,"minf":165,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.993552,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999792,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.000000,"4":0.010000,"10":0.000000,"20":0.000000,"50":0.010000,"100":0.010000,"250":0.010000,"500":0.020383,"750":12.902964,"1000":55.933210},"latency_ms":{"2":29.997395,"4":1.050583,"10":0.080334,"20":0.011387,"50":0.010000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":1908208,"write_ios":0,"read_sectors":15265664,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":48330,"write_ticks":0,"in_queue":48330,"util":98.738823}]}
+# Sc79cf438:0
+# {"fio version":"fio-3.43","timestamp":1797446904,"timestamp_ms":1797446904951,"time":"Wed Dec 16 18:48:24 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446889803,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"4","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":8586305536,"io_kbytes":8385064,"bw_bytes":572382210,"bw":558967,"iops":139741.750550,"runtime":15001,"total_ios":2096266,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10871,"max":8998616,"mean":26779.623472,"stddev":21988.086702,"N":2096266},"clat_ns":{"min":1683,"max":10443635,"mean":888405.885090,"stddev":200560.973250,"N":2096266,"percentile":{"1.000000":618496,"5.000000":675840,"10.000000":708608,"20.000000":749568,"30.000000":782336,"40.000000":815104,"50.000000":856064,"60.000000":888832,"70.000000":937984,"80.000000":995328,"90.000000":1105920,"95.000000":1204224,"99.000000":1531904,"99.500000":1744896,"99.900000":2473984,"99.950000":2899968,"99.990000":3883008}},"lat_ns":{"min":18015,"max":10466520,"mean":915185.508562,"stddev":204532.728848,"N":2096266},"bw_min":492080,"bw_max":603304,"bw_agg":100.000000,"bw_mean":559004.266667,"bw_dev":6278.749775,"bw_samples":120,"iops_min":123020,"iops_max":150826,"iops_mean":139751.066667,"iops_stddev":1569.687444,"iops_samples":120},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":60000,"usr_cpu":5.968333,"sys_cpu":88.126667,"ctx":6329,"majf":0,"minf":160,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.994085,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999809,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.010000,"4":0.010000,"10":0.000000,"20":0.010000,"50":0.010000,"100":0.010000,"250":0.010000,"500":0.026619,"750":20.192380,"1000":60.053686},"latency_ms":{"2":19.466947,"4":0.250398,"10":0.010000,"20":0.010000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":2080299,"write_ios":0,"read_sectors":16642392,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":48457,"write_ticks":0,"in_queue":48457,"util":98.598879}]}
+# Sf710c5db:0
+# {"fio version":"fio-3.43","timestamp":1797446920,"timestamp_ms":1797446920372,"time":"Wed Dec 16 18:48:40 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446905225,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"4","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":8598913024,"io_kbytes":8397376,"bw_bytes":573184443,"bw":559750,"iops":139937.608319,"runtime":15002,"total_ios":2099344,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10881,"max":10597638,"mean":26776.559397,"stddev":23067.406263,"N":2099344},"clat_ns":{"min":1844,"max":13399837,"mean":887080.796124,"stddev":209174.062843,"N":2099344,"percentile":{"1.000000":610304,"5.000000":667648,"10.000000":708608,"20.000000":749568,"30.000000":782336,"40.000000":815104,"50.000000":847872,"60.000000":888832,"70.000000":937984,"80.000000":995328,"90.000000":1105920,"95.000000":1204224,"99.000000":1499136,"99.500000":1679360,"99.900000":2441216,"99.950000":2965504,"99.990000":4227072}},"lat_ns":{"min":17253,"max":13438993,"mean":913857.355521,"stddev":213147.494646,"N":2099344},"bw_min":509696,"bw_max":594104,"bw_agg":100.000000,"bw_mean":559825.066667,"bw_dev":4721.841308,"bw_samples":120,"iops_min":127424,"iops_max":148526,"iops_mean":139956.200000,"iops_stddev":1180.443193,"iops_samples":120},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":60001,"usr_cpu":5.936568,"sys_cpu":88.163531,"ctx":6109,"majf":0,"minf":164,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.994093,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999809,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.010000,"4":0.010000,"10":0.000000,"20":0.010000,"50":0.010000,"100":0.010000,"250":0.010000,"500":0.047586,"750":20.400182,"1000":59.931055},"latency_ms":{"2":19.403156,"4":0.201682,"10":0.010000,"20":0.010000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":2083643,"write_ios":0,"read_sectors":16669144,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":48498,"write_ticks":0,"in_queue":48498,"util":98.812225}]}
+# Sc16df70a:0
+# {"fio version":"fio-3.43","timestamp":1797446935,"timestamp_ms":1797446935799,"time":"Wed Dec 16 18:48:55 2026","jobs":[{"jobname":"j","groupid":0,"job_start":1797446920651,"error":0,"eta":0,"elapsed":16,"job options":{"name":"j","filename":"/dev/vdb","direct":"1","ioengine":"libaio","rw":"randread","bs":"4k","iodepth":"32","numjobs":"4","size":"1G","runtime":"15","time_based":"1","group_reporting":""},"read":{"io_bytes":8300408832,"io_kbytes":8105868,"bw_bytes":553323700,"bw":540355,"iops":135088.794080,"runtime":15001,"total_ios":2026467,"short_ios":0,"drop_ios":0,"slat_ns":{"min":10891,"max":4803104,"mean":27698.457100,"stddev":22361.611690,"N":2026467},"clat_ns":{"min":1573,"max":6274163,"mean":919011.816170,"stddev":207298.182059,"N":2026467,"percentile":{"1.000000":618496,"5.000000":684032,"10.000000":724992,"20.000000":765952,"30.000000":806912,"40.000000":839680,"50.000000":880640,"60.000000":921600,"70.000000":970752,"80.000000":1036288,"90.000000":1155072,"95.000000":1286144,"99.000000":1613824,"99.500000":1810432,"99.900000":2342912,"99.950000":2637824,"99.990000":4620288}},"lat_ns":{"min":13296,"max":6318257,"mean":946710.273270,"stddev":211276.310762,"N":2026467},"bw_min":480752,"bw_max":585976,"bw_agg":100.000000,"bw_mean":540391.200000,"bw_dev":5801.610664,"bw_samples":120,"iops_min":120188,"iops_max":146494,"iops_mean":135097.800000,"iops_stddev":1450.402666,"iops_samples":120},"write":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"trim":{"io_bytes":0,"io_kbytes":0,"bw_bytes":0,"bw":0,"iops":0.000000,"runtime":0,"total_ios":0,"short_ios":0,"drop_ios":0,"slat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"clat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0},"bw_min":0,"bw_max":0,"bw_agg":0.000000,"bw_mean":0.000000,"bw_dev":0.000000,"bw_samples":0,"iops_min":0,"iops_max":0,"iops_mean":0.000000,"iops_stddev":0.000000,"iops_samples":0},"sync":{"total_ios":0,"lat_ns":{"min":0,"max":0,"mean":0.000000,"stddev":0.000000,"N":0}},"job_runtime":60000,"usr_cpu":6.031667,"sys_cpu":88.011667,"ctx":6102,"majf":0,"minf":164,"iodepth_level":{"1":0.100000,"2":0.100000,"4":0.100000,"8":0.100000,"16":0.100000,"32":99.993881,">=64":0.000000},"iodepth_submit":{"0":0.000000,"4":100.000000,"8":0.000000,"16":0.000000,"32":0.000000,"64":0.000000,">=64":0.000000},"iodepth_complete":{"0":0.000000,"4":99.999803,"8":0.000000,"16":0.000000,"32":0.100000,"64":0.000000,">=64":0.000000},"latency_ns":{"2":0.000000,"4":0.000000,"10":0.000000,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000},"latency_us":{"2":0.010000,"4":0.000000,"10":0.010000,"20":0.010000,"50":0.010000,"100":0.010000,"250":0.010000,"500":0.035579,"750":15.755598,"1000":59.057957},"latency_ms":{"2":24.881580,"4":0.255025,"10":0.012485,"20":0.000000,"50":0.000000,"100":0.000000,"250":0.000000,"500":0.000000,"750":0.000000,"1000":0.000000,"2000":0.000000,">=2000":0.000000},"latency_depth":32,"latency_target":0,"latency_target_ns":0,"latency_percentile":100.000000,"latency_window":0,"latency_window_us":0}],"disk_util":[{"name":"vdb","read_ios":2012653,"write_ios":0,"read_sectors":16101224,"write_sectors":0,"read_merges":0,"write_merges":0,"read_ticks":48415,"write_ticks":0,"in_queue":48415,"util":100.000000}]}
+# Sf0332b9d:0
+# # S5fac7c03:0
+# real	0m 7.99s
+user	0m 0.08s
+sys	0m 1.17s
+# Sfa97ea4b:0
+# real	0m 7.66s
+user	0m 0.08s
+sys	0m 1.22s
+# Sb7fa5d2c:0
+# real	0m 7.20s
+user	0m 0.08s
+sys	0m 1.11s
+# S7b7d168b:0
+# real	0m 8.11s
+user	0m 0.11s
+sys	0m 1.20s
+# S04fba49e:0
+# real	0m 10.05s
+user	0m 0.06s
+sys	0m 1.11s
+# S1b6b2420:0
+# real	0m 12.31s
+user	0m 0.08s
+sys	0m 1.21s
+# Sa6eb8394:0
+# --- 1.1.1.1 ping statistics ---
+30 packets transmitted, 30 packets received, 0% packet loss
+round-trip min/avg/max = 11.742/13.438/22.611 ms
+--- 10.0.2.2 ping statistics ---
+30 packets transmitted, 30 packets received, 0% packet loss
+round-trip min/avg/max = 0.145/0.311/3.273 ms
+# S80c4d391:0
+# # S02604477:0
+# # S78c6ed58:0
+# real	0m 17.96s
+user	0m 46.83s
+sys	0m 14.43s
+# S1d9a0da6:0
+# real	0m 15.02s
+user	0m 40.10s
+sys	0m 12.23s
+# S005dd310:0
+# real	0m 12.53s
+user	0m 33.82s
+sys	0m 10.46s
+# S008795c7:0
+# real	0m 12.68s
+user	0m 34.23s
+sys	0m 10.55s
+# Sdaa94ab5:0
+# 

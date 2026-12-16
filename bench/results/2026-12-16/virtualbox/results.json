@@ -1,0 +1,19 @@
+{
+ "boot_s": {
+  "runs": [
+   7.7331387999984145,
+   7.644717400002264,
+   7.7371764999988955,
+   7.891670799999702,
+   7.907723600001191
+  ],
+  "median": 7.7371764999988955,
+  "min": 7.644717400002264,
+  "max": 7.907723600001191,
+  "discarded_frozen_boots": 0
+ },
+ "setup": {
+  "apk_add_s": 0.9472335999998904,
+  "guest_info": "Linux localhost 7.3.9-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-15 07:12:22 x86_64 Linux\ninitrd=\\alpine\\initramfs-virt console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_scsi quiet alpine_dev=sda1:vfat modloop=/alpine/modloop-virt\nfio-3.43\nsysbench 1.0.20\n3.25.1\n4\nMemTotal:         973660 kB\nmodel name\t: AMD Ryzen 5 7600 6-Core Processor\n0\ntsc\n[none] mq-deadline kyber bfq \n1\n1024\n4194304\n[    0.000000] Hypervisor detected: KVM\n# "
+ }
+}

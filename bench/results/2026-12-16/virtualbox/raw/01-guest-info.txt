@@ -1,0 +1,16 @@
+Linux localhost 7.3.9-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-15 07:12:22 x86_64 Linux
+initrd=\alpine\initramfs-virt console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_scsi quiet alpine_dev=sda1:vfat modloop=/alpine/modloop-virt
+fio-3.43
+sysbench 1.0.20
+3.25.1
+4
+MemTotal:         973660 kB
+model name	: AMD Ryzen 5 7600 6-Core Processor
+0
+tsc
+[none] mq-deadline kyber bfq 
+1
+1024
+4194304
+[    0.000000] Hypervisor detected: KVM
+# 

@@ -165,6 +165,11 @@ class VBoxConsole(Console):
             time.sleep(1)
             now = time.time()
             frozen = (self.last_hb is not None and now - self.last_hb > 5) or                      (self.last_hb is None and now - self.last_byte > 12)
+            if frozen and self._host_cpu_cores() > 0.3:
+                # busy, not frozen: with all 4 vCPUs saturated the guest's heartbeat shell can starve for a long time
+                self.starved_s = getattr(self, "starved_s", 0) + 1
+                frozen = False
+                time.sleep(4)  # do not poll PowerShell more often than that while the guest is saturated
             if frozen:
                 self.kicks.append(now)
                 print(f"  [watchdog] VirtualBox guest frozen at +{now - self.t0_wall:.0f}s: pause/resume", flush=True)
@@ -173,6 +178,15 @@ class VBoxConsole(Console):
                 subprocess.run([VBOXMANAGE, "controlvm", self.name, "resume"], capture_output=True)
                 self.last_hb = now if self.last_hb is not None else None
                 self.last_byte = now
+
+    def _host_cpu_cores(self):
+        """CPU used by the VM's VBoxHeadless process over ~0.7 s, in cores (0 = the guest is idle/frozen)."""
+        ps = ("$a=(Get-Process VBoxHeadless|measure CPU -sum).Sum; Start-Sleep -m 700; "
+              "((Get-Process VBoxHeadless|measure CPU -sum).Sum-$a)/0.7")
+        try:
+            return float(subprocess.run(["powershell", "-NoProfile", "-c", ps], capture_output=True, text=True, timeout=20).stdout.strip() or 0)
+        except (ValueError, subprocess.TimeoutExpired):
+            return 0.0
 
     def _send(self, data):
         # VirtualBox's emulated UART sometimes drops bytes of a burst while the guest is busy; pace the input
