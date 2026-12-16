@@ -298,10 +298,46 @@ impl<H: Hypervisor> Machine<H> {
     }
 }
 
+/// Per-vCPU exit counters, printed at the end when `SHARPNESSVM_STATS` is set.
+#[derive(Default)]
+struct ExitStats {
+    by_kind: std::collections::BTreeMap<String, (u64, std::time::Duration)>,
+}
+
+impl ExitStats {
+    fn key(exit: &Exit) -> String {
+        match exit {
+            Exit::IoOut { port, .. } => format!("out {port:#06x}"),
+            Exit::IoIn { port, .. } => format!("in  {port:#06x}"),
+            Exit::MmioWrite { gpa, .. } => format!("mmio-w {:#x}", gpa & !0xFFF),
+            Exit::MmioRead { gpa, .. } => format!("mmio-r {:#x}", gpa & !0xFFF),
+            Exit::Halt => "halt".into(),
+            Exit::Canceled => "canceled".into(),
+            Exit::Shutdown(_) => "shutdown".into(),
+        }
+    }
+
+    fn print(&self, index: usize, total: std::time::Duration) {
+        let mut v: Vec<_> = self.by_kind.iter().collect();
+        v.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+        let n: u64 = v.iter().map(|x| x.1.0).sum();
+        eprintln!("[stats] vcpu{index}: {n} exits in {:.2?} ({:.0}/s)", total, n as f64 / total.as_secs_f64());
+        for (k, (c, t)) in v.iter().take(15) {
+            eprintln!("[stats]   {k:<24} {c:>10}  avg handling {:>8.2?}", *t / (*c).max(1) as u32);
+        }
+    }
+}
+
 fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, control: &VmControl) -> Result<()> {
     let mut buf = [0u8; 8];
+    let stats_on = std::env::var_os("SHARPNESSVM_STATS").is_some();
+    let mut stats = ExitStats::default();
+    let started = std::time::Instant::now();
+    let result = (|| -> Result<()> {
     while !control.is_stopped() {
         let exit = vcpu.run().with_context(|| format!("vcpu{index} run"))?;
+        let t0 = stats_on.then(std::time::Instant::now);
+        let key = stats_on.then(|| ExitStats::key(&exit));
         match exit {
             Exit::IoOut { port, size, data } => {
                 let n = size as usize;
@@ -335,8 +371,18 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, control:
                 control.request_stop(StopReason::Error(format!("vcpu{index}: {msg}\n{regs}")));
             }
         }
+        if let (Some(t0), Some(key)) = (t0, key) {
+            let e = stats.by_kind.entry(key).or_default();
+            e.0 += 1;
+            e.1 += t0.elapsed();
+        }
     }
     Ok(())
+    })();
+    if stats_on {
+        stats.print(index, started.elapsed());
+    }
+    result
 }
 
 /// Raises IRQ 0 (GSI 2, per the MADT override) whenever PIT channel 0 expires.
