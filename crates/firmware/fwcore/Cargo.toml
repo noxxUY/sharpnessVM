@@ -1,0 +1,10 @@
+[package]
+name = "fwcore"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[features]
+std = []

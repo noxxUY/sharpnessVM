@@ -1,0 +1,18 @@
+[package]
+name = "sharpnessvm-fw"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "sharpnessvm-fw"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+fwcore = { path = "../fwcore" }
+linked_list_allocator = { version = "0.10", default-features = false }
+acpi = { path = "../../acpi" }
+r-efi = "7.2.0"
