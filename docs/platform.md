@@ -58,6 +58,7 @@ Files (found through the directory):
 | `etc/e820` | Array of `{ u64 addr, u64 len, u32 type }` (type 1 = RAM, 2 = reserved). RAM regions only (QEMU-compatible) |
 | `opt/sharpnessvm/platform` | Present only on SharpnessVM. Packed struct, see below. Absent on QEMU → firmware uses the q35 defaults in this document |
 | `opt/sharpnessvm/boot-timeout` | Optional. u32 milliseconds for the boot menu |
+| `opt/sharpnessvm/resolution` | Present with the display. Two u32 (little-endian): width, height of the screen the VM is configured for (`--resolution`, `resolution` in `vm.toml`; default 1024x768). The firmware's GOP starts in it |
 
 `opt/sharpnessvm/platform` (version 1):
 
@@ -94,28 +95,41 @@ There is no legacy VGA: no VGA ports (`0x3C0…`), no `0xA0000` window, no BIOS/
 
 | BAR | Type | Size | Use |
 |---|---|---|---|
-| BAR0 | 32-bit memory, prefetchable | 16 MiB | Linear framebuffer ("VRAM"). Backed by host memory mapped into the guest (`Vm::map_memory`), so pixel writes never exit. The VMM maps it when the BAR becomes decodable and unmaps it when the OS moves or disables the BAR (PCI `bar_moved`) |
+| BAR0 | 32-bit memory, prefetchable | 32 MiB | Linear framebuffer ("VRAM"). Backed by host memory mapped into the guest (`Vm::map_memory`), so pixel writes never exit. The VMM maps it when the BAR becomes decodable and unmaps it when the OS moves or disables the BAR (PCI `bar_moved`) |
 | BAR2 | 32-bit memory | 4 KiB | MMIO registers, laid out like QEMU's `bochs-display` |
 
-BAR2 layout: `0x000–0x3FF` EDID (reads as zero: no EDID), `0x400–0x41F` VGA port window (writes ignored),
+BAR2 layout: `0x000–0x07F` EDID 1.4 base block (see "Resolution"), `0x080–0x3FF` zero, `0x400–0x41F` VGA port window (writes ignored),
 `0x500 + 2·n` dispi register `n` (16 bit), `0x600` QEMU extended register "size" (reads 8),
 `0x604` byte order (reads `0x1E1E1E1E` = little endian).
 
 Dispi registers: `0` ID (reads `0xB0C5`), `1` XRES, `2` YRES, `3` BPP, `4` ENABLE (bit 0 enable, bit 1 get-caps,
 bit 6 LFB, bit 7 no-clear-memory), `5` BANK (ignored), `6` VIRT_WIDTH (stride = VIRT_WIDTH × bytes per pixel),
 `7` VIRT_HEIGHT, `8` X_OFFSET, `9` Y_OFFSET (panning), `10` VIDEO_MEMORY_64K (reads 256).
-Enabling a mode clears video memory unless "no-clear-memory" is set; modes that do not fit in 16 MiB are refused.
+Enabling a mode clears video memory unless "no-clear-memory" is set; modes that do not fit in the 32 MiB of video memory are refused.
 The host only shows **32 bpp** modes (bytes in memory: B, G, R, unused = `DRM_FORMAT_XRGB8888`).
 
 Host side (`devices::display`): the `Display` trait gives the GUI the current `Scanout` (mode: width, height, stride,
 format; pointer into the framebuffer) and a *generation* counter that changes on every mode switch / enable / disable.
 It is device-agnostic: a virtio-gpu scanout can implement it later.
 
-Firmware (`efi/gop.rs`): finds `1234:1111`, programs **1024×768×32** at boot and installs
+### Resolution
+
+The VM has one configured screen size (default 1024x768, `--resolution WxH` / `resolution = "WxH"` in `vm.toml`, the "Resolución" field of
+the GUI's *Nueva máquina virtual* dialog). Limits (`devices::edid::check_resolution`): 640x480 to 3840x2160, width a multiple of 8, and two
+32-bit frames must fit in VRAM, i.e. up to 2560x1440 / 2560x1600 today. Both consumers learn it without any kernel command line change:
+- **Firmware**: the VMM publishes it in fw_cfg (`opt/sharpnessvm/resolution`); the GOP programs that mode at boot (adding it to its mode list
+  when it is not one of the eight built-in ones).
+- **Linux**: the `bochs` DRM driver has no mode of its own: with no EDID it always prefers 1024x768, whatever the firmware set. The display
+  therefore serves an EDID (`devices::edid`, BAR2 `0x000–0x07F`, the way QEMU's `bochs-display edid=on` does) whose preferred detailed timing
+  is the configured size, plus 1280x720/1280x800/1280x1024/1600x900/1920x1080/1440x900/1680x1050/1600x1200 as standard timings and
+  640x480/800x600/1024x768 as established timings. fbcon and desktop environments start in the preferred mode and can switch to the others
+  (the guest writes the dispi registers again; the GUI follows, see `docs/gui.md`). Existing `boot.toml` command lines are untouched.
+
+Firmware (`efi/gop.rs`): finds `1234:1111`, programs the configured resolution (**1024×768×32** by default) before the boot menu and installs
 `EFI_GRAPHICS_OUTPUT_PROTOCOL` (`PixelBlueGreenRedReserved8BitPerColor`, framebuffer = BAR0, 8 modes: 1024×768,
 800×600, 640×480, 1280×720, 1280×800, 1280×1024, 1600×900, 1920×1080; `QueryMode`, `SetMode`, `Blt`).
 The Linux EFI stub copies it into `screen_info` (used by efifb/simpledrm where the kernel has them; Alpine's `virt`
-kernel does not, it takes the screen over with the `bochs` module). The boot menu stays on the serial console.
+kernel does not, it takes the screen over with the `bochs` module). The boot menu is drawn on the GOP framebuffer as well as on the serial console (see "Boot flow").
 
 ## Input (i8042 at `0x60` / `0x64`)
 
@@ -160,7 +174,10 @@ FADT: hardware-reduced = no; PM1a_EVT/CNT and PM_TMR at the ports above; reset r
 2. Serial init, read fw_cfg, build memory map, set up allocator.
 3. PCI enumeration + BAR assignment; find virtio-blk devices.
 4. Read GPT, find the EFI System Partition (FAT32), read the boot config.
-5. Text boot menu (timeout), then load the selected `.efi` (Linux kernel EFI stub) through a minimal
+5. Boot menu (timeout), on the serial console and, with a display, on the screen: the GOP mode is programmed first and the menu is
+   drawn into the framebuffer with an 8x8 font. Keys come from COM1 and from the **PS/2 keyboard** (polled i8042, set 1): Up/Down,
+   Home/End, digits (an unambiguous digit selects its entry, longer numbers for more than 9 entries), Enter boots, any key stops the
+   countdown. Then load the selected `.efi` (Linux kernel EFI stub) through a minimal
    UEFI implementation (Boot Services, Runtime Services, LoadImage/StartImage, Simple File System,
    LoadFile2 initrd media for the initrd, memory map, ExitBootServices, ACPI configuration table).
 

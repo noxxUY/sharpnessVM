@@ -6,7 +6,8 @@ from the Windows SDK; set `GPUI_FXC_PATH` if it is not found).
 VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `SHARPNESSVM_HOME`).
 
 Debug flags: `--fb-demo [--fb-seconds N]` framebuffer benchmark, `--selftest <vm>` start/type/stop check on the serial console,
-`--selftest-screen <vm>` the same through the screen and the PS/2 keyboard (see below), `--autostart <vm>`, `--open-dialog`.
+`--selftest-screen <vm>` the same through the screen and the PS/2 keyboard (see below), `--selftest-menu <vm>` the firmware boot
+menu through the PS/2 keyboard, `--autostart <vm>`, `--open-dialog`.
 
 ## Pantalla (guest screen + keyboard)
 
@@ -14,18 +15,37 @@ A running VM has two tabs: **Pantalla** (the Bochs/std-VGA framebuffer, see `doc
 - `screen.rs` polls the `devices::display::Display` every 16 ms **only while the tab is visible**. The live framebuffer is
   compared in place first; a new `RenderImage` is built and uploaded (`paint_image` + `drop_image`, as in `fbdemo.rs`)
   only when pixels changed, and the picture follows mode switches (letterboxed, any size).
-- Click the screen to capture the keyboard; keys go to the guest's i8042 as set 1 scancodes (`scancodes.rs`). Printable keys
-  are matched by the character they produce, so a Spanish/Latin American host layout types the right characters into the
-  guest's US keymap. Shift/Ctrl/Alt are tracked from modifier changes; everything is released when the view loses focus.
+- **Keyboard capture** (like VirtualBox). Click the screen: while it has keyboard focus, its tab is showing and this program's window
+  is in the foreground, a Windows low-level keyboard hook (`WH_KEYBOARD_LL`, `hook.rs`, on its own thread with its own message loop)
+  swallows every key and sends it to the guest's i8042 with its **hardware scancode** (`KBDLLHOOKSTRUCT.scanCode`, `E0` for extended
+  keys; set 1). That includes Alt+Tab, the Windows keys, Ctrl+Esc, Alt+Esc and Alt+F4: they go to the guest while captured. Ctrl+Alt+Del
+  is handled by Windows below the hook and cannot be captured. **Right Ctrl is the host key**: pressed and released on its own it drops
+  keyboard focus (releases the capture) and is never sent to the guest; used together with another key it only drops that key.
+  The hook is removed (and every key the guest holds is released) when focus is lost, the tab changes, another program comes to the
+  foreground, the VM stops or resets, and in `Drop`/the panic hook; Windows also removes it if the process dies. The status line
+  says "teclado y teclas del sistema capturados · Ctrl derecho para soltar". The decisions (which keys are swallowed, the host key,
+  releases of keys that were down before the capture) are in `hostkeys.rs`, without Win32, and unit-tested. Because the guest gets
+  physical keys, the guest's own keymap decides the characters (the host keyboard is US, layout 0409).
+- Fallback without the hook (install failed, status says so): keys from GPUI go to the guest as set 1 scancodes by name
+  (`scancodes.rs`); printable keys are matched by the character they produce, so a Spanish/Latin American host layout still types the
+  right characters into a US-keymap guest. This path also types the self-tests' text. Shift/Ctrl/Alt are tracked from modifier changes;
+  everything is released when the view loses focus.
+- **Resolution**: the picture follows mode switches of any size (the guest may switch at run time). Each new mode replaces the picture
+  and the old `RenderImage` goes to `drop_image` on the next paint, so images do not pile up in the atlas. The pointer mapping uses the
+  rectangle where the last paint drew the (letterboxed) picture, so it stays right across mode changes. The size the VM starts in is
+  the `resolution` of `vm.toml` (see `docs/platform.md`).
 - **Mouse without capture**: the host cursor over the picture drives the guest's virtio-input absolute tablet (see
   `docs/platform.md`). `screen.rs` remembers the rectangle where `paint` drew the (letterboxed) picture, converts the position
   inside it to `0..32767` and sends `abs`; positions over the black bars are ignored. Left/right/middle buttons and the wheel
   (one notch per line, pixel deltas at 40 px) are forwarded; left click still focuses the screen for the keyboard. A button
   release is always forwarded, even after dragging out of the picture, so nothing sticks. The PS/2 mouse is untouched. A guest
   reset re-attaches the new tablet through `ScreenView::attach`, like the display and the PS/2 input.
-- Not wired: host keys Windows reserves (Alt+Tab, Win...).
+- `--selftest-menu <vm>`: for a VM whose disk has several boot entries and a long `boot_timeout_ms` (build one with
+  `sharpnessvm-disk create ... --entry "second;Title;cmdline"`). Waits for the menu on COM1 and for pixels on the screen, saves
+  `docs/screenshots/gui-boot-menu-1.png` / `guest-boot-menu-1.png`, presses Down through the screen's PS/2 path, waits for the selection to move
+  to entry 2, saves `...-2.png`, presses Enter and expects the kernel's command line to be the second entry's (`MENU_OK`).
 - `--selftest-screen <vm>`: boots the VM, waits for the login prompt on COM1 and for pixels on the screen, types `root`
-  and an `echo PS2_OK_$((6*7)) > /dev/ttyS0` through the PS/2 keyboard, expects `PS2_OK_42` on the serial console, saves
+  and an `echo PS2_OK_$((6*7)) > /dev/ttyS0` through the PS/2 keyboard, expects `PS2_OK_42` on the serial console (the screen must be in the VM's configured resolution), saves
   `docs/screenshots/gui-pantalla.png` (this window, via `PrintWindow`) and `guest-screen.png` (framebuffer), then makes the
   guest scroll its console for 8 s and prints fps and per-frame costs. Before that it checks the mouse path: the guest
   reads 5 events from `/dev/input/event1` and reports them on COM1; the test moves the pointer to the centre of the painted
