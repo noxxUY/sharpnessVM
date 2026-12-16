@@ -1,14 +1,12 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Emulated devices of the SharpnessVM machine (see `docs/platform.md`).
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod bus;
+pub mod cmos;
+pub mod control;
+pub mod debug;
+pub mod fw_cfg;
+pub mod pm;
+pub mod serial;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use bus::{Bus, Device};
+pub use control::{StopReason, VmControl};

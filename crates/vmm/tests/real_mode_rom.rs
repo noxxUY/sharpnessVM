@@ -1,0 +1,67 @@
+//! End-to-end: a hand-assembled 64 KiB real-mode ROM prints over COM1 and exits via 0x501.
+//! Needs Windows Hypervisor Platform; skipped (passes) when it is not available.
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+use devices::StopReason;
+use hv::whp::Whp;
+use vmm::{Machine, MachineConfig};
+
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+impl Write for Sink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hello_rom() -> Vec<u8> {
+    let mut rom = vec![0xF4u8; 64 * 1024]; // hlt everywhere
+    let code: &[u8] = &[
+        0xBA, 0xF8, 0x03, // mov dx, 0x3f8
+        0xBE, 0x20, 0x00, // mov si, 0x20
+        0x2E, 0x8A, 0x04, // mov al, cs:[si]
+        0x84, 0xC0, //       test al, al
+        0x74, 0x04, //       jz done
+        0xEE, //             out dx, al
+        0x46, //             inc si
+        0xEB, 0xF5, //       jmp loop
+        0xBA, 0x01, 0x05, // done: mov dx, 0x501
+        0xB0, 0x00, //       mov al, 0   -> exit code 1
+        0xEE, //             out dx, al
+        0xF4, //             hlt
+    ];
+    rom[..code.len()].copy_from_slice(code);
+    let msg = b"hola desde SharpnessVM\n\0";
+    rom[0x20..0x20 + msg.len()].copy_from_slice(msg);
+    rom[0xFFF0..0xFFF3].copy_from_slice(&[0xE9, 0x0D, 0x00]); // jmp near 0x0000
+    rom
+}
+
+#[test]
+fn real_mode_rom_prints_and_exits() {
+    let Ok(whp) = Whp::new() else {
+        eprintln!("WHP not available, skipping");
+        return;
+    };
+    let out = Sink::default();
+    let machine = Machine::new(
+        &whp,
+        MachineConfig {
+            mem_bytes: 128 << 20,
+            cpus: 1,
+            firmware: hello_rom(),
+            serial_out: Box::new(out.clone()),
+            debugcon_out: Box::new(std::io::sink()),
+            boot_timeout_ms: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(machine.run(), StopReason::DebugExit(1));
+    assert_eq!(String::from_utf8_lossy(&out.0.lock().unwrap()), "hola desde SharpnessVM\n");
+}

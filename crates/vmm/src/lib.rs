@@ -1,14 +1,221 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! SharpnessVM virtual machine monitor: builds the machine described in
+//! `docs/platform.md` on top of a [`hv::Hypervisor`] and runs its vCPUs.
+
+pub mod memory;
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use anyhow::{Context, Result, bail};
+use devices::bus::{Bus, SharedDevice};
+use devices::serial::{Serial, SerialInput};
+use devices::{StopReason, VmControl};
+use hv::{Exit, Hypervisor, MemFlags, Vcpu, Vm, VmConfig};
+use memory::{GuestMemory, HostRegion};
+
+pub const LOW_RAM_LIMIT: u64 = 0xB000_0000;
+pub const HIGH_RAM_BASE: u64 = 0x1_0000_0000;
+pub const ECAM_BASE: u64 = 0xB000_0000;
+pub const MMIO32_BASE: u64 = 0xC000_0000;
+pub const MMIO32_END: u64 = 0xFEC0_0000;
+pub const MMIO64_BASE: u64 = 0x80_0000_0000;
+pub const MMIO64_SIZE: u64 = 0x80_0000_0000;
+pub const IOAPIC_BASE: u64 = 0xFEC0_0000;
+pub const LAPIC_BASE: u64 = 0xFEE0_0000;
+pub const PM_BASE: u16 = 0x600;
+const ROM_ALIGN: usize = 64 * 1024;
+const ROM_MAX: usize = 16 * 1024 * 1024;
+
+pub struct MachineConfig {
+    pub mem_bytes: u64,
+    pub cpus: u32,
+    /// Flat firmware image; its last 16 bytes hold the reset vector.
+    pub firmware: Vec<u8>,
+    pub serial_out: Box<dyn Write + Send>,
+    pub debugcon_out: Box<dyn Write + Send>,
+    pub boot_timeout_ms: Option<u32>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub struct Machine<H: Hypervisor> {
+    vm: Arc<H::Vm>,
+    vcpus: Vec<<H::Vm as Vm>::Vcpu>,
+    pio: Arc<Bus>,
+    mmio: Arc<Bus>,
+    control: Arc<VmControl>,
+    serial_input: SerialInput,
+    _memory: Arc<GuestMemory>,
+}
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+fn shared(d: impl devices::Device + 'static) -> SharedDevice {
+    Arc::new(Mutex::new(d))
+}
+
+impl<H: Hypervisor> Machine<H> {
+    pub fn new(hv: &H, cfg: MachineConfig) -> Result<Self> {
+        if cfg.cpus == 0 || cfg.cpus > 64 {
+            bail!("cpu count must be between 1 and 64");
+        }
+        if cfg.mem_bytes < 64 << 20 || cfg.mem_bytes % (2 << 20) != 0 {
+            bail!("memory must be at least 64 MiB and a multiple of 2 MiB");
+        }
+        if cfg.firmware.is_empty() || cfg.firmware.len() > ROM_MAX {
+            bail!("firmware image must be 1 byte..16 MiB, got {} bytes", cfg.firmware.len());
+        }
+
+        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus })?);
+        let control = Arc::new(VmControl::new());
+
+        // RAM: below the PCI hole, and the rest above 4 GiB.
+        let mut memory = GuestMemory::default();
+        let low = cfg.mem_bytes.min(LOW_RAM_LIMIT);
+        let high = cfg.mem_bytes - low;
+        let mut e820 = vec![(0, low, 1u32)];
+        memory.add(0, HostRegion::new(low as usize)?);
+        if high > 0 {
+            memory.add(HIGH_RAM_BASE, HostRegion::new(high as usize)?);
+            e820.push((HIGH_RAM_BASE, high, 1));
+        }
+
+        // ROM: padded at the front so the image ends exactly at 4 GiB.
+        let rom_size = cfg.firmware.len().div_ceil(ROM_ALIGN) * ROM_ALIGN;
+        let rom = HostRegion::new(rom_size)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                cfg.firmware.as_ptr(),
+                rom.as_ptr().add(rom_size - cfg.firmware.len()),
+                cfg.firmware.len(),
+            );
+        }
+        let rom_gpa = HIGH_RAM_BASE - rom_size as u64;
+        memory.add(rom_gpa, rom);
+
+        for r in memory.regions() {
+            let flags = if r.gpa == rom_gpa { MemFlags::ROM } else { MemFlags::RAM };
+            unsafe { vm.map_memory(r.gpa, r.host.as_ptr(), r.host.size() as u64, flags) }
+                .with_context(|| format!("mapping guest memory at {:#x}", r.gpa))?;
+        }
+
+        // Devices.
+        let mut pio = Bus::new();
+        let mmio = Bus::new();
+        let (serial, serial_input) = Serial::new(cfg.serial_out);
+        pio.insert(0x3F8, 8, shared(serial));
+        pio.insert(0x70, 2, shared(devices::cmos::Cmos::new()));
+        pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(cfg.debugcon_out)));
+        pio.insert(0x501, 1, shared(devices::debug::DebugExit::new(control.clone())));
+        pio.insert(PM_BASE as u64, 0x80, shared(devices::pm::AcpiPm::new(control.clone())));
+        pio.insert(0xCF9, 1, shared(devices::pm::ResetPort::new(control.clone())));
+
+        let mut fw_cfg = devices::fw_cfg::FwCfg::new(cfg.cpus as u16);
+        fw_cfg.add_file("etc/e820", devices::fw_cfg::e820(&e820));
+        fw_cfg.add_file("opt/sharpnessvm/platform", platform_blob(cfg.cpus));
+        if let Some(t) = cfg.boot_timeout_ms {
+            fw_cfg.add_file("opt/sharpnessvm/boot-timeout", t.to_le_bytes().to_vec());
+        }
+        pio.insert(0x510, 2, shared(fw_cfg));
+
+        let vcpus = (0..cfg.cpus).map(|i| vm.create_vcpu(i)).collect::<hv::Result<Vec<_>>>()?;
+        let kickers: Vec<_> = vcpus.iter().map(|v| v.kicker()).collect();
+        control.set_on_stop(move || kickers.iter().for_each(|k| k.kick()));
+
+        Ok(Self {
+            vm,
+            vcpus,
+            pio: Arc::new(pio),
+            mmio: Arc::new(mmio),
+            control,
+            serial_input,
+            _memory: Arc::new(memory),
+        })
     }
+
+    pub fn serial_input(&self) -> SerialInput {
+        self.serial_input.clone()
+    }
+
+    pub fn control(&self) -> Arc<VmControl> {
+        self.control.clone()
+    }
+
+    pub fn vm(&self) -> &Arc<H::Vm> {
+        &self.vm
+    }
+
+    /// Runs every vCPU on its own thread until the VM stops.
+    pub fn run(self) -> StopReason {
+        let handles: Vec<_> = self
+            .vcpus
+            .into_iter()
+            .enumerate()
+            .map(|(i, vcpu)| {
+                let (pio, mmio, control) = (self.pio.clone(), self.mmio.clone(), self.control.clone());
+                thread::Builder::new()
+                    .name(format!("vcpu{i}"))
+                    .spawn(move || {
+                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &control) {
+                            control.request_stop(StopReason::Error(format!("vcpu{i}: {e:#}")));
+                        }
+                    })
+                    .expect("spawn vcpu thread")
+            })
+            .collect();
+        for h in handles {
+            let _ = h.join();
+        }
+        self.control.stop_reason().unwrap_or(StopReason::Error("vCPUs exited without a stop reason".into()))
+    }
+}
+
+fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, control: &VmControl) -> Result<()> {
+    let mut buf = [0u8; 8];
+    while !control.is_stopped() {
+        let exit = vcpu.run().with_context(|| format!("vcpu{index} run"))?;
+        match exit {
+            Exit::IoOut { port, size, data } => {
+                let n = size as usize;
+                if !pio.write(port as u64, &(data as u64).to_le_bytes()[..n]) {
+                    log::trace!("unclaimed out {port:#x} <- {data:#x}");
+                }
+            }
+            Exit::IoIn { port, size } => {
+                let n = size as usize;
+                if !pio.read(port as u64, &mut buf[..n]) {
+                    log::trace!("unclaimed in {port:#x}");
+                }
+                vcpu.complete_read(devices::bus::to_u64(&buf[..n]))?;
+            }
+            Exit::MmioWrite { gpa, size, data } => {
+                if !mmio.write(gpa, &data.to_le_bytes()[..size as usize]) {
+                    log::debug!("unclaimed MMIO write {gpa:#x} <- {data:#x}");
+                }
+            }
+            Exit::MmioRead { gpa, size } => {
+                let n = size as usize;
+                if !mmio.read(gpa, &mut buf[..n]) {
+                    log::debug!("unclaimed MMIO read {gpa:#x}");
+                }
+                vcpu.complete_read(devices::bus::to_u64(&buf[..n]))?;
+            }
+            Exit::Halt => thread::yield_now(),
+            Exit::Canceled => {}
+            Exit::Shutdown(msg) => {
+                let regs = vcpu.regs().map(|r| format!("{r:#x?}")).unwrap_or_default();
+                control.request_stop(StopReason::Error(format!("vcpu{index}: {msg}\n{regs}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `opt/sharpnessvm/platform` v1, see `docs/platform.md`.
+fn platform_blob(cpus: u32) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend(1u32.to_le_bytes());
+    v.extend(cpus.to_le_bytes());
+    for x in [ECAM_BASE, MMIO32_BASE, MMIO32_END - MMIO32_BASE, MMIO64_BASE, MMIO64_SIZE, IOAPIC_BASE, LAPIC_BASE] {
+        v.extend(x.to_le_bytes());
+    }
+    v.extend(PM_BASE.to_le_bytes());
+    v
 }
