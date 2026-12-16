@@ -9,7 +9,7 @@ pub mod queue;
 use std::sync::Arc;
 
 use crate::bus::{from_u64, to_u64};
-use crate::irq::InterruptSink;
+use crate::irq::{DoorbellProvider, InterruptSink};
 use crate::mem::GuestMemoryAccess;
 use crate::pci::{BarSpec, PciFunction, PciIds};
 use queue::Queue;
@@ -33,7 +33,7 @@ const STATUS_FEATURES_OK: u8 = 8;
 const CAP_MSIX: u16 = 0x40;
 
 /// A virtio device model (block, net...). The transport handles everything else.
-pub trait VirtioDevice: Send {
+pub trait VirtioDevice: Send + 'static {
     fn device_type(&self) -> u16;
     fn features(&self) -> u64;
     fn queue_count(&self) -> usize;
@@ -71,9 +71,19 @@ pub struct VirtioPci<D: VirtioDevice> {
     msix_enabled: bool,
     msix_function_mask: bool,
     isr: u8,
+    doorbells: Option<Arc<dyn DoorbellProvider>>,
+    /// Weak self-reference so doorbell threads can reach the device (set by VirtioHandle).
+    this: Option<std::sync::Weak<std::sync::Mutex<VirtioPci<D>>>>,
+    armed: Vec<Box<dyn Send>>,
 }
 
 impl<D: VirtioDevice> VirtioPci<D> {
+    /// Uses hypervisor doorbells for queue notifications (needs [`VirtioHandle`]).
+    pub fn with_doorbells(mut self, provider: Arc<dyn DoorbellProvider>) -> Self {
+        self.doorbells = Some(provider);
+        self
+    }
+
     pub fn new(dev: D, mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>) -> Self {
         let queues: Vec<Queue> = (0..dev.queue_count()).map(|_| Queue::new(dev.queue_max_size())).collect();
         let vectors = queues.len() + 1;
@@ -115,6 +125,9 @@ impl<D: VirtioDevice> VirtioPci<D> {
             msix_enabled: false,
             msix_function_mask: false,
             isr: 0,
+            doorbells: None,
+            this: None,
+            armed: Vec::new(),
         }
     }
 
@@ -325,6 +338,28 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
         from_u64(v, data);
     }
 
+    fn bar_moved(&mut self, _bar: u8, addr: Option<u64>) {
+        self.armed.clear();
+        let (Some(addr), Some(provider), Some(this)) = (addr, self.doorbells.clone(), self.this.clone()) else { return };
+        for q in 0..self.queues.len() {
+            let gpa = addr + NOTIFY + q as u64 * NOTIFY_MULTIPLIER as u64;
+            let this = this.clone();
+            let ring = Box::new(move || {
+                if let Some(dev) = this.upgrade() {
+                    dev.lock().unwrap().notify(q);
+                }
+            });
+            match provider.arm(gpa, 2, ring) {
+                Some(guard) => self.armed.push(guard),
+                None => {
+                    self.armed.clear();
+                    return;
+                }
+            }
+        }
+        log::debug!("virtio: {} queue doorbell(s) armed at {addr:#x}", self.armed.len());
+    }
+
     fn bar_write(&mut self, _bar: u8, offset: u64, data: &[u8]) {
         let v = to_u64(data);
         match offset {
@@ -362,7 +397,9 @@ impl<D: VirtioDevice> Clone for VirtioHandle<D> {
 
 impl<D: VirtioDevice> VirtioHandle<D> {
     pub fn new(dev: VirtioPci<D>) -> Self {
-        Self(Arc::new(std::sync::Mutex::new(dev)))
+        let h = Self(Arc::new(std::sync::Mutex::new(dev)));
+        h.0.lock().unwrap().this = Some(Arc::downgrade(&h.0));
+        h
     }
 
     pub fn notify(&self, queue: usize) {
@@ -395,5 +432,8 @@ impl<D: VirtioDevice> PciFunction for VirtioHandle<D> {
     }
     fn bar_write(&mut self, bar: u8, offset: u64, data: &[u8]) {
         self.0.lock().unwrap().bar_write(bar, offset, data)
+    }
+    fn bar_moved(&mut self, bar: u8, addr: Option<u64>) {
+        self.0.lock().unwrap().bar_moved(bar, addr)
     }
 }

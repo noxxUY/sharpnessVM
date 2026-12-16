@@ -60,6 +60,7 @@ fn real_mode_rom_prints_and_exits() {
             debugcon_out: Box::new(std::io::sink()),
             boot_timeout_ms: None,
             disks: vec![],
+            doorbells: false,
         },
     )
     .unwrap();

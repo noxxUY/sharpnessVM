@@ -125,6 +125,21 @@ pub trait Vm: Send + Sync + 'static {
     fn create_vcpu(&self, index: u32) -> Result<Self::Vcpu>;
 
     fn inject_interrupt(&self, irq: Interrupt) -> Result<()>;
+
+    /// Arms a doorbell: guest writes of `len` bytes to `gpa` no longer cause an MMIO exit;
+    /// instead the returned [`Doorbell`] is signaled and a host thread can react.
+    fn register_doorbell(&self, gpa: u64, len: u32) -> Result<std::sync::Arc<dyn Doorbell>>;
+}
+
+/// A host-waitable signal fired by guest writes to a registered address.
+/// Unregistered by [`Doorbell::unregister`] or when the last reference is dropped.
+pub trait Doorbell: Send + Sync {
+    /// Stops intercepting writes (idempotent); guest writes become MMIO exits again.
+    fn unregister(&self);
+    /// Waits up to `timeout_ms` (u32::MAX = forever); true if the doorbell rang.
+    fn wait(&self, timeout_ms: u32) -> bool;
+    /// Wakes a waiter without a guest write (used to shut worker threads down).
+    fn wake(&self);
 }
 
 pub trait Vcpu: Send {

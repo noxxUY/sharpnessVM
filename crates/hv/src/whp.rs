@@ -9,7 +9,9 @@ use iced_x86::Register;
 use windows::Win32::System::Hypervisor::*;
 
 use crate::mmio::{self, MmioOp, Source};
-use crate::{Error, Exit, Hypervisor, Interrupt, MemFlags, Regs, Result, Vcpu, VcpuKicker, Vm, VmConfig};
+use crate::{Doorbell, Error, Exit, Hypervisor, Interrupt, MemFlags, Regs, Result, Vcpu, VcpuKicker, Vm, VmConfig};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
 fn api<T>(op: &'static str, r: windows::core::Result<T>) -> Result<T> {
     r.map_err(|source| Error::Api { op, source })
@@ -106,6 +108,21 @@ impl Vm for WhpVm {
         api("WHvMapGpaRange", unsafe {
             WHvMapGpaRange(self.partition.0, host as *const c_void, gpa, size, WHV_MAP_GPA_RANGE_FLAGS(f))
         })
+    }
+
+    fn register_doorbell(&self, gpa: u64, len: u32) -> Result<Arc<dyn Doorbell>> {
+        let event = api("CreateEventW", unsafe { CreateEventW(None, false, false, None) })?;
+        // MatchOnValue = 0, MatchOnLength = 1: any value of exactly `len` bytes.
+        let data = WHV_DOORBELL_MATCH_DATA { GuestAddress: gpa, Value: 0, Length: len, _bitfield: 0b10 };
+        if let Err(e) = api("WHvRegisterPartitionDoorbellEvent", unsafe {
+            WHvRegisterPartitionDoorbellEvent(self.partition.0, &data, event)
+        }) {
+            unsafe {
+                let _ = CloseHandle(event);
+            }
+            return Err(e);
+        }
+        Ok(Arc::new(WhpDoorbell { partition: self.partition.clone(), data, event, registered: std::sync::atomic::AtomicBool::new(true) }))
     }
 
     fn create_vcpu(&self, index: u32) -> Result<WhpVcpu> {
@@ -373,6 +390,44 @@ impl Drop for WhpVcpu {
     fn drop(&mut self) {
         unsafe {
             let _ = WHvDeleteVirtualProcessor(self.partition.0, self.index);
+        }
+    }
+}
+
+struct WhpDoorbell {
+    partition: Arc<Partition>,
+    data: WHV_DOORBELL_MATCH_DATA,
+    event: HANDLE,
+    registered: std::sync::atomic::AtomicBool,
+}
+
+// Event handles may be waited on and signaled from any thread.
+unsafe impl Send for WhpDoorbell {}
+unsafe impl Sync for WhpDoorbell {}
+
+impl Doorbell for WhpDoorbell {
+    fn unregister(&self) {
+        if self.registered.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            unsafe {
+                let _ = WHvUnregisterPartitionDoorbellEvent(self.partition.0, &self.data);
+            }
+        }
+    }
+    fn wait(&self, timeout_ms: u32) -> bool {
+        unsafe { WaitForSingleObject(self.event, timeout_ms) == WAIT_OBJECT_0 }
+    }
+    fn wake(&self) {
+        unsafe {
+            let _ = SetEvent(self.event);
+        }
+    }
+}
+
+impl Drop for WhpDoorbell {
+    fn drop(&mut self) {
+        self.unregister();
+        unsafe {
+            let _ = CloseHandle(self.event);
         }
     }
 }

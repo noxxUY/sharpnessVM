@@ -13,7 +13,7 @@ use devices::ioapic::{ApicMessage, IoApic};
 use devices::irq::InterruptSink;
 use devices::pci::{PciConfigIo, PciEcam, PciMmioWindow, PciRoot};
 use devices::serial::{Serial, SerialInput};
-use devices::virtio::VirtioPci;
+use devices::virtio::{VirtioHandle, VirtioPci};
 use devices::virtio::blk::{BlockBackend, VirtioBlk};
 use devices::{StopReason, VmControl};
 use hv::{Exit, Hypervisor, Interrupt, MemFlags, Vcpu, Vm, VmConfig};
@@ -41,6 +41,49 @@ pub struct MachineConfig {
     pub debugcon_out: Box<dyn Write + Send>,
     pub boot_timeout_ms: Option<u32>,
     pub disks: Vec<DiskConfig>,
+    /// Use hypervisor doorbells for virtio queue notifications (fewer vCPU exits).
+    pub doorbells: bool,
+}
+
+/// Doorbells backed by the hypervisor: one waiting host thread per armed address.
+struct HvDoorbells<V: Vm>(Arc<V>);
+
+struct DoorbellGuard {
+    doorbell: Arc<dyn hv::Doorbell>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for DoorbellGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.doorbell.unregister();
+        self.doorbell.wake();
+    }
+}
+
+impl<V: Vm> devices::irq::DoorbellProvider for HvDoorbells<V> {
+    fn arm(&self, gpa: u64, len: u32, on_ring: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+        let doorbell = match self.0.register_doorbell(gpa, len) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("doorbell at {gpa:#x} unavailable: {e}");
+                return None;
+            }
+        };
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (d, s) = (doorbell.clone(), stop.clone());
+        thread::Builder::new()
+            .name(format!("doorbell-{gpa:x}"))
+            .spawn(move || {
+                while !s.load(std::sync::atomic::Ordering::SeqCst) {
+                    if d.wait(u32::MAX) && !s.load(std::sync::atomic::Ordering::SeqCst) {
+                        on_ring();
+                    }
+                }
+            })
+            .ok()?;
+        Some(Box::new(DoorbellGuard { doorbell, stop }))
+    }
 }
 
 pub struct DiskConfig {
@@ -175,7 +218,11 @@ impl<H: Hypervisor> Machine<H> {
         let mem_access: Arc<dyn devices::mem::GuestMemoryAccess> = memory.clone();
         for (i, d) in cfg.disks.into_iter().enumerate() {
             let blk = VirtioBlk::new(d.backend, d.read_only, &format!("sharpnessvm-disk{i}"));
-            pci.lock().unwrap().add(Box::new(VirtioPci::new(blk, mem_access.clone(), irq.clone())));
+            let mut dev = VirtioPci::new(blk, mem_access.clone(), irq.clone());
+            if cfg.doorbells {
+                dev = dev.with_doorbells(Arc::new(HvDoorbells(vm.clone())));
+            }
+            pci.lock().unwrap().add(Box::new(VirtioHandle::new(dev)));
         }
         // 0xCF8 is a dword register but 0xCF9 is the reset port: claim 0xCF8 alone and 0xCFC..0xCFF.
         pio.insert(0xCF8, 1, shared(PciConfigIo(pci.clone())));

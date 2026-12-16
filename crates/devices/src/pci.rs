@@ -32,6 +32,8 @@ pub trait PciFunction: Send {
     fn config_write(&mut self, offset: u16, data: &[u8]);
     fn bar_read(&mut self, bar: u8, offset: u64, data: &mut [u8]);
     fn bar_write(&mut self, bar: u8, offset: u64, data: &[u8]);
+    /// Called when a memory BAR becomes decodable at `addr`, or stops decoding (None).
+    fn bar_moved(&mut self, _bar: u8, _addr: Option<u64>) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +77,13 @@ impl Slot {
         let lo = (self.bar_regs[b.index as usize] & !0xF) as u64;
         let hi = if b.is_64bit { self.bar_regs[b.index as usize + 1] as u64 } else { 0 };
         hi << 32 | lo
+    }
+
+    /// The BAR's address if memory decoding is on and the BAR is programmed (not mid-sizing).
+    fn effective_bar(&self, b: &BarSpec) -> Option<u64> {
+        let a = self.bar_address(b);
+        let sizing = a & !(b.size - 1) == !(b.size - 1) & if b.is_64bit { u64::MAX } else { 0xFFFF_FFFF };
+        (self.command & CMD_MEM != 0 && a != 0 && !sizing).then_some(a)
     }
 
     fn read_header(&mut self, offset: u16) -> u32 {
@@ -185,7 +194,14 @@ impl PciRoot {
         };
         if offset < 0x40 {
             if write {
+                let before: Vec<_> = slot.bars.iter().map(|b| slot.effective_bar(b)).collect();
                 slot.write_header(offset, to_u64(data) as u32, data.len());
+                for (i, b) in slot.bars.clone().iter().enumerate() {
+                    let now = slot.effective_bar(b);
+                    if now != before[i] {
+                        slot.func.bar_moved(b.index, now);
+                    }
+                }
             } else {
                 let v = slot.read_header(offset) >> ((offset & 3) * 8);
                 from_u64(v as u64, data);
