@@ -5,6 +5,9 @@ use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
@@ -12,6 +15,9 @@ use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpCidr};
 
 use crate::virtio_net::FrameBackend;
+use devices::{irq::InterruptSink, mem::GuestMemoryAccess};
+use devices::virtio::{VirtioHandle, VirtioPci};
+use crate::virtio_net::VirtioNet;
 
 /// UserNet network settings. Outbound proxy rules can be added without changing
 /// the guest-facing addressing contract.
@@ -90,4 +96,47 @@ impl Device for StackDevice {
     fn capabilities(&self)->DeviceCapabilities { let mut c=DeviceCapabilities::default();c.medium=Medium::Ethernet;c.max_transmission_unit=1514;c }
 }
 
-impl FrameBackend for UserNet { fn send_frame(&self, frame:Vec<u8>) { self.shared.lock().unwrap().0.push_back(frame); } }
+struct UserNetBackend(Arc<Mutex<(VecDeque<Vec<u8>>, VecDeque<Vec<u8>>)>>);
+impl FrameBackend for UserNetBackend { fn send_frame(&self, frame:Vec<u8>) { self.0.lock().unwrap().0.push_back(frame); } }
+
+/// Owns the networking worker. Dropping it stops and joins the worker thread.
+pub struct NetHandle { stop: Arc<AtomicBool>, worker: Option<JoinHandle<()>> }
+impl Drop for NetHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
+/// Attach a virtio-net PCI function and start the user-mode networking poller.
+/// The returned PCI handle is inserted into the VMM's PCI bus; retain `NetHandle`
+/// for the lifetime of the VM. The poller injects emitted Ethernet frames and
+/// calls `notify(0)` to wake the guest's receive queue.
+pub fn attach(
+    mac: [u8; 6], config: UserNetConfig,
+    mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>,
+) -> (VirtioHandle<VirtioNet>, NetHandle) {
+    let mut config = config;
+    config.mac = mac;
+    let backend = Arc::new(Mutex::new(UserNet::new(config)));
+    let frame_backend: Arc<dyn FrameBackend> = Arc::new(UserNetBackend(backend.lock().unwrap().shared.clone()));
+    let virtio = VirtioNet::new(mac, frame_backend);
+    let handle = VirtioHandle::new(VirtioPci::new(virtio, mem, irq));
+    let worker_handle = handle.clone();
+    let rx = handle.with_device(|dev| dev.rx_injector());
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = thread::Builder::new().name("sharpnessvm-usernet".into()).spawn(move || {
+        while !worker_stop.load(Ordering::Acquire) {
+            backend.lock().unwrap().poll();
+            loop {
+                let frame = backend.lock().unwrap().take_tx();
+                let Some(frame) = frame else { break };
+                rx.inject(frame);
+                worker_handle.notify(0);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }).expect("failed to start usernet poll thread");
+    (handle, NetHandle { stop, worker: Some(worker) })
+}
