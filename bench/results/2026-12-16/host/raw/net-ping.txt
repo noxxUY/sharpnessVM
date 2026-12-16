@@ -1,0 +1,38 @@
+
+Haciendo ping a 1.1.1.1 con 32 bytes de datos:
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=61ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=12ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+Respuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54
+
+Estad¡sticas de ping para 1.1.1.1:
+    Paquetes: enviados = 30, recibidos = 30, perdidos = 0
+    (0% perdidos),
+Tiempos aproximados de ida y vuelta en milisegundos:
+    M¡nimo = 10ms, M ximo = 61ms, Media = 12ms

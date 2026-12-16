@@ -32,6 +32,7 @@ FIO_JOBS = [
     ("rand-read-4k-4jobs-qd32", "randread", "4k", 32, 4, 15),
 ]
 RUNS = 3
+NET_RUNS = 5  # internet throughput is the noisiest number: more samples
 
 
 class Out:
@@ -94,19 +95,26 @@ def parse_fio_json(txt):
 
 # --------------------------------------------------------------------------- guest sessions
 def boot_times(make_console, n_warm, n, out, quick):
-    times = []
-    for i in range(n_warm + n):
+    times, discarded, i = [], 0, 0
+    while len(times) < n:
         c = make_console()
         try:
-            c.login(180)
+            c.expect(r"login: ", 180)
             t = c.login_time - c.t0
+            kicked = bool(c.kicks)
         finally:
             c.close()
-        log(f"boot {i} ({'warm-up' if i < n_warm else 'measured'}): {t:.3f}s")
-        if i >= n_warm:
-            times.append(t)
+        if kicked:  # the VirtualBox guest froze during this boot (see consoles.py): not a valid sample
+            discarded += 1
+            log(f"boot {i}: DISCARDED, guest froze and the watchdog had to unfreeze it ({t:.1f}s)")
+        else:
+            log(f"boot {i} ({'warm-up' if i < n_warm else 'measured'}): {t:.3f}s")
+            if i >= n_warm:
+                times.append(t)
+            i += 1
         time.sleep(2)
-    out.save("boot_s", {"runs": times, "median": med(times), "min": min(times), "max": max(times)})
+    out.save("boot_s", {"runs": times, "median": med(times), "min": min(times), "max": max(times),
+                        "discarded_frozen_boots": discarded})
     return times
 
 
@@ -207,7 +215,7 @@ def run_disk(c, out, dev, quick):
 def run_net(c, out, quick):
     res = {"download_s": [], "size_bytes": None}
     c.run("apk add curl >/dev/null 2>&1", 60)
-    for i in range(RUNS + 1):
+    for i in range(NET_RUNS + 1):
         o = c.run(f"time wget -q -O /dev/null {ISO_URL}", 300)
         out.rawfile(f"net-download-run{i}.txt", o)
         m = re.search(r"real\s+(\d+)m\s+([\d.]+)s", o)
@@ -247,6 +255,7 @@ def guest_session(make_console, out, dev, only, quick):
         if "net" in only: run_net(c, out, quick)
         if "build" in only: run_build(c, out, quick)
         out.rawfile("console-transcript.txt", c.text())
+        out.save("watchdog_kicks", len(getattr(c, "kicks", [])))
     except Exception:
         out.rawfile("console-transcript-error.txt", c.text())
         raise
@@ -316,7 +325,7 @@ def run_host(out, only, quick):
         out.save("disk", res)
     if "net" in only:
         res = {"download_s": []}
-        for i in range(RUNS + 1):
+        for i in range(NET_RUNS + 1):
             o = sh(["curl.exe", "-s", "-o", "NUL", "-w", "%{time_total} %{size_download} %{speed_download}", ISO_URL])
             out.rawfile(f"net-download-run{i}.txt", o)
             log(f"host download run{i}: {o}")

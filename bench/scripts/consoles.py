@@ -13,12 +13,21 @@ class Console:
         self.lock = threading.Lock()
         self.closed = False
         self.login_time = None   # perf_counter() at the moment "login: " first arrived
+        self.last_byte = time.time()
+        self.last_hb = None      # time of the last guest heartbeat byte (None until the heartbeat runs)
+        self.kicks = []          # times at which the watchdog had to pause/resume a frozen VirtualBox guest
 
     # -- implemented by subclasses -------------------------------------------------
     def _send(self, data: bytes): raise NotImplementedError
 
     # -- shared --------------------------------------------------------------------
     def _feed(self, data: bytes):
+        self.last_byte = time.time()
+        if b"\x01" in data:      # heartbeat bytes are not console text
+            self.last_hb = time.time()
+            data = data.replace(b"\x01", b"")
+            if not data:
+                return
         with self.lock:
             self.buf.extend(data)
             if self.login_time is None and b"login: " in self.buf:
@@ -49,8 +58,29 @@ class Console:
         self.expect(r"# ("+chr(27)+r"\[6n)?$", 30)
         # quiet the tty: no echo clutter, no kernel messages, wide window
         self.run("stty -echo; dmesg -n 1; export PS1='# '; stty cols 200", 10)
+        # one heartbeat byte per second on the console: lets the host see a frozen guest (see VBoxConsole)
+        self.send("(while :; do printf '\\001' > /dev/ttyS0; sleep 1; done) > /dev/null 2>&1 &" + chr(10))
+        self.expect(r"# $", 5)
+        time.sleep(1.5)
 
     def run(self, cmd: str, timeout: float = 120, check=False) -> str:
+        """Like _run, but repeats the command if the watchdog had to unfreeze the guest while it ran
+        (a run disturbed by a freeze is not a valid measurement)."""
+        for attempt in range(6):
+            k0 = len(self.kicks)
+            out = None
+            try:
+                out = self._run(cmd, timeout + (60 if attempt else 0), check)
+            except TimeoutError:
+                if len(self.kicks) == k0:
+                    raise
+            if out is not None and len(self.kicks) == k0:
+                return out
+            print(f"  [watchdog] guest froze during {cmd[:50]!r}; repeating (attempt {attempt + 2})", flush=True)
+            time.sleep(3)
+        raise RuntimeError("guest keeps freezing")
+
+    def _run(self, cmd: str, timeout: float = 120, check=False) -> str:
         """Run a shell command, return its output (echo off) — exit status in `self.last_rc`."""
         tag = "S" + uuid.uuid4().hex[:8]
         start = len(self.text())
@@ -99,6 +129,7 @@ class VBoxConsole(Console):
         super().__init__()
         self.name, self.port = name, port
         self.t0 = time.perf_counter()
+        self.t0_wall = time.time()
         self.start = subprocess.Popen([VBOXMANAGE, "startvm", name, "--type", "headless"],
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.sock = None
@@ -113,6 +144,7 @@ class VBoxConsole(Console):
             raise RuntimeError("could not connect to the VBox serial port: " + self.start.communicate()[0].decode(errors="replace"))
         self.sock.settimeout(None)
         threading.Thread(target=self._reader, daemon=True).start()
+        threading.Thread(target=self._watchdog, daemon=True).start()
 
     def _reader(self):
         while True:
@@ -125,8 +157,28 @@ class VBoxConsole(Console):
             self._feed(b)
         self.closed = True
 
+    def _watchdog(self):
+        """VirtualBox on WHP ("NEM") sometimes freezes the whole guest (all vCPUs idle, no timer ever fires again;
+        0% host CPU). `controlvm pause` + `resume` revives it. After login the guest prints a heartbeat byte every
+        second; before login we look for console silence. Every intervention is recorded in `self.kicks`."""
+        while not self.closed and self.sock is not None:
+            time.sleep(1)
+            now = time.time()
+            frozen = (self.last_hb is not None and now - self.last_hb > 5) or                      (self.last_hb is None and now - self.last_byte > 12)
+            if frozen:
+                self.kicks.append(now)
+                print(f"  [watchdog] VirtualBox guest frozen at +{now - self.t0_wall:.0f}s: pause/resume", flush=True)
+                subprocess.run([VBOXMANAGE, "controlvm", self.name, "pause"], capture_output=True)
+                time.sleep(0.5)
+                subprocess.run([VBOXMANAGE, "controlvm", self.name, "resume"], capture_output=True)
+                self.last_hb = now if self.last_hb is not None else None
+                self.last_byte = now
+
     def _send(self, data):
-        self.sock.sendall(data)
+        # VirtualBox's emulated UART sometimes drops bytes of a burst while the guest is busy; pace the input
+        for i in range(0, len(data), 4):
+            self.sock.sendall(data[i:i + 4])
+            time.sleep(0.003)
 
     def close(self):
         try:

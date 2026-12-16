@@ -1,0 +1,1 @@
+bench=cpu threads=4 max_prime=20000 events=74957 wall_s=10.001 events_per_s=7495.00 max_event_ms=12.80

@@ -1,0 +1,501 @@
+{
+ "cpu": {
+  "primebench_t1": [
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 23905.0,
+    "wall_s": 10.001,
+    "events_per_s": 2390.25,
+    "max_event_ms": 3.84
+   },
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 23892.0,
+    "wall_s": 10.001,
+    "events_per_s": 2388.92,
+    "max_event_ms": 0.98
+   },
+   {
+    "threads": 1.0,
+    "max_prime": 20000.0,
+    "events": 24037.0,
+    "wall_s": 10.001,
+    "events_per_s": 2403.53,
+    "max_event_ms": 3.85
+   }
+  ],
+  "primebench_t4": [
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 66573.0,
+    "wall_s": 10.001,
+    "events_per_s": 6656.85,
+    "max_event_ms": 18.0
+   },
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 89797.0,
+    "wall_s": 10.001,
+    "events_per_s": 8978.91,
+    "max_event_ms": 1.43
+   },
+   {
+    "threads": 4.0,
+    "max_prime": 20000.0,
+    "events": 74957.0,
+    "wall_s": 10.001,
+    "events_per_s": 7495.0,
+    "max_event_ms": 12.8
+   }
+  ],
+  "primebench_t12": [
+   {
+    "threads": 12.0,
+    "max_prime": 20000.0,
+    "events": 150324.0,
+    "wall_s": 10.004,
+    "events_per_s": 15026.56,
+    "max_event_ms": 17.9
+   },
+   {
+    "threads": 12.0,
+    "max_prime": 20000.0,
+    "events": 146571.0,
+    "wall_s": 10.005,
+    "events_per_s": 14650.45,
+    "max_event_ms": 31.74
+   },
+   {
+    "threads": 12.0,
+    "max_prime": 20000.0,
+    "events": 137380.0,
+    "wall_s": 10.003,
+    "events_per_s": 13733.85,
+    "max_event_ms": 73.29
+   }
+  ]
+ },
+ "mem": {
+  "primebench_t1": [
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 14127.0,
+    "read_mib_s": 44077.0
+   },
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 14376.0,
+    "read_mib_s": 47851.0
+   },
+   {
+    "threads": 1.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 15337.0,
+    "read_mib_s": 52862.0
+   }
+  ],
+  "primebench_t4": [
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 23888.0,
+    "read_mib_s": 49446.0
+   },
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 23261.0,
+    "read_mib_s": 52199.0
+   },
+   {
+    "threads": 4.0,
+    "buf_mib_per_thread": 128.0,
+    "write_mib_s": 24235.0,
+    "read_mib_s": 50906.0
+   }
+  ]
+ },
+ "disk": {
+  "direct:seq-write-1M-qd8": [
+   {
+    "write": {
+     "iops": 3190.742777,
+     "bw_mib_s": 3190.7427768707275,
+     "lat_mean_us": 2505.442786101,
+     "lat_p99_us": 7831.552
+    }
+   },
+   {
+    "write": {
+     "iops": 3208.537439,
+     "bw_mib_s": 3208.537438392639,
+     "lat_mean_us": 2492.037298894,
+     "lat_p99_us": 7831.552
+    }
+   },
+   {
+    "write": {
+     "iops": 3201.539538,
+     "bw_mib_s": 3201.5395374298096,
+     "lat_mean_us": 2494.338207026,
+     "lat_p99_us": 7831.552
+    }
+   }
+  ],
+  "direct:seq-read-1M-qd8": [
+   {
+    "read": {
+     "iops": 3531.893621,
+     "bw_mib_s": 3531.893620491028,
+     "lat_mean_us": 2263.81711074,
+     "lat_p99_us": 2342.912
+    }
+   },
+   {
+    "read": {
+     "iops": 3492.60148,
+     "bw_mib_s": 3492.6014795303345,
+     "lat_mean_us": 2289.191041394,
+     "lat_p99_us": 3391.488
+    }
+   },
+   {
+    "read": {
+     "iops": 2331.433713,
+     "bw_mib_s": 2331.4337129592896,
+     "lat_mean_us": 3430.0474652,
+     "lat_p99_us": 3915.776
+    }
+   }
+  ],
+  "direct:rand-read-4k-qd1": [
+   {
+    "read": {
+     "iops": 10284.114392,
+     "bw_mib_s": 40.17232131958008,
+     "lat_mean_us": 96.284337508,
+     "lat_p99_us": 138.24
+    }
+   },
+   {
+    "read": {
+     "iops": 10791.347244,
+     "bw_mib_s": 42.15369987487793,
+     "lat_mean_us": 91.629779529,
+     "lat_p99_us": 189.44
+    }
+   },
+   {
+    "read": {
+     "iops": 10244.250383,
+     "bw_mib_s": 40.016602516174316,
+     "lat_mean_us": 96.535577703,
+     "lat_p99_us": 218.112
+    }
+   }
+  ],
+  "direct:rand-write-4k-qd1": [
+   {
+    "write": {
+     "iops": 17828.811413,
+     "bw_mib_s": 69.64379405975342,
+     "lat_mean_us": 55.173647097,
+     "lat_p99_us": 162.816
+    }
+   },
+   {
+    "write": {
+     "iops": 17811.679221,
+     "bw_mib_s": 69.57687187194824,
+     "lat_mean_us": 55.193814632,
+     "lat_p99_us": 162.816
+    }
+   },
+   {
+    "write": {
+     "iops": 17793.613759,
+     "bw_mib_s": 69.50630283355713,
+     "lat_mean_us": 55.290919245999994,
+     "lat_p99_us": 154.624
+    }
+   }
+  ],
+  "direct:rand-read-4k-qd32": [
+   {
+    "read": {
+     "iops": 45372.908473,
+     "bw_mib_s": 177.23792362213135,
+     "lat_mean_us": 427.452960762,
+     "lat_p99_us": 1286.144
+    }
+   },
+   {
+    "read": {
+     "iops": 44700.886608,
+     "bw_mib_s": 174.61283779144287,
+     "lat_mean_us": 431.460133323,
+     "lat_p99_us": 1368.064
+    }
+   },
+   {
+    "read": {
+     "iops": 55103.459769,
+     "bw_mib_s": 215.2478895187378,
+     "lat_mean_us": 349.128714135,
+     "lat_p99_us": 856.064
+    }
+   }
+  ],
+  "direct:rand-write-4k-qd32": [
+   {
+    "write": {
+     "iops": 47190.787281,
+     "bw_mib_s": 184.3390121459961,
+     "lat_mean_us": 363.841320675,
+     "lat_p99_us": 856.064
+    }
+   },
+   {
+    "write": {
+     "iops": 44222.051863,
+     "bw_mib_s": 172.74238967895508,
+     "lat_mean_us": 386.94738572,
+     "lat_p99_us": 962.56
+    }
+   },
+   {
+    "write": {
+     "iops": 44326.311579,
+     "bw_mib_s": 173.14965438842773,
+     "lat_mean_us": 395.14090369,
+     "lat_p99_us": 962.56
+    }
+   }
+  ],
+  "direct:rand-read-4k-4jobs-qd32": [
+   {
+    "read": {
+     "iops": 190541.363909,
+     "bw_mib_s": 744.3022022247314,
+     "lat_mean_us": 404.97816044399997,
+     "lat_p99_us": 1384.448
+    }
+   },
+   {
+    "read": {
+     "iops": 215430.037997,
+     "bw_mib_s": 841.523585319519,
+     "lat_mean_us": 354.126453599,
+     "lat_p99_us": 749.568
+    }
+   },
+   {
+    "read": {
+     "iops": 206822.345177,
+     "bw_mib_s": 807.8997850418091,
+     "lat_mean_us": 366.743592487,
+     "lat_p99_us": 798.72
+    }
+   }
+  ],
+  "cached:seq-write-1M-qd8": [
+   {
+    "write": {
+     "iops": 1600.259637,
+     "bw_mib_s": 1600.259635925293,
+     "lat_mean_us": 4951.657885803,
+     "lat_p99_us": 25034.752
+    }
+   },
+   {
+    "write": {
+     "iops": 1604.535011,
+     "bw_mib_s": 1604.535011291504,
+     "lat_mean_us": 4936.009110565,
+     "lat_p99_us": 20840.448
+    }
+   },
+   {
+    "write": {
+     "iops": 573.141487,
+     "bw_mib_s": 573.1414861679077,
+     "lat_mean_us": 13928.303836297,
+     "lat_p99_us": 39059.456
+    }
+   }
+  ],
+  "cached:seq-read-1M-qd8": [
+   {
+    "read": {
+     "iops": 8129.787021,
+     "bw_mib_s": 8129.787020683289,
+     "lat_mean_us": 613.0068160650001,
+     "lat_p99_us": 1089.536
+    }
+   },
+   {
+    "read": {
+     "iops": 7462.553745,
+     "bw_mib_s": 7462.553744316101,
+     "lat_mean_us": 673.603090791,
+     "lat_p99_us": 1302.528
+    }
+   },
+   {
+    "read": {
+     "iops": 7904.309569,
+     "bw_mib_s": 7904.309568405151,
+     "lat_mean_us": 632.487538956,
+     "lat_p99_us": 1122.304
+    }
+   }
+  ],
+  "cached:rand-read-4k-qd1": [
+   {
+    "read": {
+     "iops": 71953.669755,
+     "bw_mib_s": 281.0690221786499,
+     "lat_mean_us": 13.470864445,
+     "lat_p99_us": 16.512
+    }
+   },
+   {
+    "read": {
+     "iops": 70232.666667,
+     "bw_mib_s": 274.3463535308838,
+     "lat_mean_us": 13.818961975,
+     "lat_p99_us": 17.28
+    }
+   },
+   {
+    "read": {
+     "iops": 74131.266667,
+     "bw_mib_s": 289.5752601623535,
+     "lat_mean_us": 13.084746012,
+     "lat_p99_us": 15.808
+    }
+   }
+  ],
+  "cached:rand-write-4k-qd1": [
+   {
+    "write": {
+     "iops": 59233.117792,
+     "bw_mib_s": 231.3793659210205,
+     "lat_mean_us": 16.356199781,
+     "lat_p99_us": 28.288
+    }
+   },
+   {
+    "write": {
+     "iops": 57444.637024,
+     "bw_mib_s": 224.3931131362915,
+     "lat_mean_us": 16.861014584,
+     "lat_p99_us": 29.312
+    }
+   },
+   {
+    "write": {
+     "iops": 61446.30358,
+     "bw_mib_s": 240.0246229171753,
+     "lat_mean_us": 15.773734604,
+     "lat_p99_us": 24.448
+    }
+   }
+  ],
+  "cached:rand-read-4k-qd32": [
+   {
+    "read": {
+     "iops": 177484.034398,
+     "bw_mib_s": 693.2970085144043,
+     "lat_mean_us": 95.540492363,
+     "lat_p99_us": 246.784
+    }
+   },
+   {
+    "read": {
+     "iops": 155152.856476,
+     "bw_mib_s": 606.065845489502,
+     "lat_mean_us": 109.55536000400001,
+     "lat_p99_us": 296.96
+    }
+   },
+   {
+    "read": {
+     "iops": 173644.223718,
+     "bw_mib_s": 678.2977485656738,
+     "lat_mean_us": 97.69983108000001,
+     "lat_p99_us": 254.976
+    }
+   }
+  ],
+  "cached:rand-write-4k-qd32": [
+   {
+    "write": {
+     "iops": 157188.266667,
+     "bw_mib_s": 614.0166664123535,
+     "lat_mean_us": 108.271493766,
+     "lat_p99_us": 280.576
+    }
+   },
+   {
+    "write": {
+     "iops": 146629.224718,
+     "bw_mib_s": 572.7704086303711,
+     "lat_mean_us": 117.254067332,
+     "lat_p99_us": 309.248
+    }
+   },
+   {
+    "write": {
+     "iops": 145958.0028,
+     "bw_mib_s": 570.1484479904175,
+     "lat_mean_us": 116.758177694,
+     "lat_p99_us": 317.44
+    }
+   }
+  ],
+  "cached:rand-read-4k-4jobs-qd32": [
+   {
+    "read": {
+     "iops": 293309.712686,
+     "bw_mib_s": 1145.7410650253296,
+     "lat_mean_us": 230.18788011200002,
+     "lat_p99_us": 593.92
+    }
+   },
+   {
+    "read": {
+     "iops": 309714.419039,
+     "bw_mib_s": 1209.821949005127,
+     "lat_mean_us": 218.49771851100002,
+     "lat_p99_us": 561.152
+    }
+   },
+   {
+    "read": {
+     "iops": 311028.264782,
+     "bw_mib_s": 1214.954158782959,
+     "lat_mean_us": 217.70917107000002,
+     "lat_p99_us": 593.92
+    }
+   }
+  ]
+ },
+ "net": {
+  "download_s": [
+   6.703893,
+   6.627345,
+   5.899296,
+   5.827264,
+   7.503985
+  ],
+  "size_bytes": 396361728,
+  "ping_raw": "\nHaciendo ping a 1.1.1.1 con 32 bytes de datos:\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=61ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=12ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=10ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\nRespuesta desde 1.1.1.1: bytes=32 tiempo=11ms TTL=54\n\nEstad\u00a1sticas de ping para 1.1.1.1:\n    Paquetes: enviados = 30, recibidos = 30, perdidos = 0\n    (0% perdidos),\nTiempos aproximados de ida y vuelta en milisegundos:\n    M\u00a1nimo = 10ms, M\u00a0ximo = 61ms, Media = 12ms\n"
+ }
+}
