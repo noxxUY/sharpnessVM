@@ -78,6 +78,8 @@ pub struct Machine<H: Hypervisor> {
     mmio: Arc<Bus>,
     control: Arc<VmControl>,
     serial_input: SerialInput,
+    pit: Arc<Mutex<devices::pit::Pit>>,
+    irq: Arc<dyn InterruptSink>,
     _memory: Arc<GuestMemory>,
 }
 
@@ -165,6 +167,9 @@ impl<H: Hypervisor> Machine<H> {
         pio.insert(PM_BASE as u64, 0x80, shared(devices::pm::AcpiPm::new(control.clone())));
         pio.insert(0xCF9, 1, shared(devices::pm::ResetPort::new(control.clone())));
         mmio.insert(IOAPIC_BASE, 0x1000, ioapic);
+        let pit = Arc::new(Mutex::new(devices::pit::Pit::new()));
+        pio.insert(0x40, 4, pit.clone());
+        pio.insert(0x61, 1, shared(devices::pit::PortB(pit.clone())));
 
         let pci = Arc::new(Mutex::new(PciRoot::new()));
         let mem_access: Arc<dyn devices::mem::GuestMemoryAccess> = memory.clone();
@@ -198,6 +203,8 @@ impl<H: Hypervisor> Machine<H> {
             mmio: Arc::new(mmio),
             control,
             serial_input,
+            pit,
+            irq,
             _memory: memory,
         })
     }
@@ -216,6 +223,10 @@ impl<H: Hypervisor> Machine<H> {
 
     /// Runs every vCPU on its own thread until the VM stops.
     pub fn run(self) -> StopReason {
+        let timer = {
+            let (pit, irq, control) = (self.pit.clone(), self.irq.clone(), self.control.clone());
+            thread::Builder::new().name("pit".into()).spawn(move || pit_loop(&pit, irq.as_ref(), &control)).expect("spawn pit thread")
+        };
         let handles: Vec<_> = self
             .vcpus
             .into_iter()
@@ -235,6 +246,7 @@ impl<H: Hypervisor> Machine<H> {
         for h in handles {
             let _ = h.join();
         }
+        let _ = timer.join();
         self.control.stop_reason().unwrap_or(StopReason::Error("vCPUs exited without a stop reason".into()))
     }
 }
@@ -278,6 +290,25 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, control:
         }
     }
     Ok(())
+}
+
+/// Raises IRQ 0 (GSI 2, per the MADT override) whenever PIT channel 0 expires.
+fn pit_loop(pit: &Mutex<devices::pit::Pit>, irq: &dyn InterruptSink, control: &VmControl) {
+    use std::time::{Duration, Instant};
+    // 1 ms scheduler granularity so periodic PIT interrupts are not 15.6 ms apart.
+    unsafe { windows::Win32::Media::timeBeginPeriod(1) };
+    while !control.is_stopped() {
+        let now = Instant::now();
+        let fire = pit.lock().unwrap().tick(now);
+        if fire {
+            irq.set_gsi(2, true);
+            irq.set_gsi(2, false);
+        }
+        let next = pit.lock().unwrap().next_irq_deadline();
+        let wait = next.map_or(Duration::from_millis(10), |d| d.saturating_duration_since(Instant::now()));
+        thread::sleep(wait.min(Duration::from_millis(10)));
+    }
+    unsafe { windows::Win32::Media::timeEndPeriod(1) };
 }
 
 /// `opt/sharpnessvm/platform` v1, see `docs/platform.md`.

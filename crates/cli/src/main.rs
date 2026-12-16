@@ -1,4 +1,5 @@
-use std::io::Read;
+mod console;
+
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -103,18 +104,14 @@ fn real_main() -> Result<i32> {
                     disks,
                 },
             )?;
-            let input = machine.serial_input();
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 256];
-                let mut stdin = std::io::stdin();
-                while let Ok(n) = stdin.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    input.push(&buf[..n]);
-                }
-            });
-            match machine.run() {
+            let console = console::RawConsole::enable();
+            if console.is_raw() {
+                eprintln!("[sharpnessvm] console attached to COM1 - press Ctrl+A then X to stop the VM");
+            }
+            console::spawn_input_thread(machine.serial_input(), machine.control(), console.is_raw());
+            let reason = machine.run();
+            drop(console);
+            match reason {
                 StopReason::PowerOff => {
                     eprintln!("\n[sharpnessvm] guest powered off");
                     Ok(0)

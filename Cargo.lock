@@ -330,6 +330,7 @@ dependencies = [
  "hv",
  "log",
  "vmm",
+ "windows",
 ]
 
 [[package]]
