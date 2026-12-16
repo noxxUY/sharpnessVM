@@ -7,7 +7,23 @@ VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `
 
 Debug flags: `--fb-demo [--fb-seconds N]` framebuffer benchmark, `--selftest <vm>` start/type/stop check on the serial console,
 `--selftest-screen <vm>` the same through the screen and the PS/2 keyboard (see below), `--selftest-menu <vm>` the firmware boot
-menu through the PS/2 keyboard, `--autostart <vm>`, `--open-dialog`.
+menu through the PS/2 keyboard, `--selftest-snapshot <vm>` pause/resume + live snapshot + restore (see below),
+`--autostart <vm>`, `--open-dialog`.
+
+## Pausar y snapshots
+
+- **Pausar / Reanudar:** every vCPU thread parks between exits (`VmControl::pause` waits until all are parked) and the
+  guest clocks are frozen with `WHvSuspendPartitionTime`, so the guest does not see the pause as lost time. The CLI does
+  the same with Ctrl+A P.
+- **Snapshot:** a named copy of every writable disk under `<vm>\snapshots\<id>\` (`library::snapshot`). Copies are sparse
+  (all-zero 1 MiB chunks are skipped). A running VM is paused for the copy and resumed after it; only disks are saved,
+  not RAM, so a live snapshot is what the disk holds after a power cut at that moment.
+- **Restaurar:** only with the VM off. Each disk is copied to `<disk>.restoring` and renamed over the original. A running
+  VM opens its disks without `FILE_SHARE_DELETE`, and restore first tries an exclusive open of every disk, so it refuses
+  disks in use before changing anything.
+- `--selftest-snapshot <vm>` (the VM needs a writable data disk as its second disk): logs in on COM1, writes `SNAP_MARK_A`
+  to `/dev/vdb`, pauses and resumes, takes a live snapshot, writes `SNAP_MARK_B`, stops, restores and checks that the
+  data disk starts with `SNAP_MARK_A` again. Screenshot: `docs/screenshots/gui-snapshots.png`.
 
 ## Pantalla (guest screen + keyboard)
 

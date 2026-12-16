@@ -14,6 +14,7 @@ use gpui_component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_component::input::{Input, InputState};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex};
+use library::snapshot::{self, Snapshot};
 use library::{Library, NewVm, Vm};
 
 use crate::runner::{self, Event, Session};
@@ -31,6 +32,8 @@ enum Tab {
 enum RunState {
     Starting,
     Running,
+    /// Running, but the vCPUs are parked (Pausar).
+    Paused,
     Stopping,
     Stopped,
 }
@@ -40,6 +43,7 @@ impl RunState {
         match self {
             RunState::Starting => "Iniciando…",
             RunState::Running => "En ejecución",
+            RunState::Paused => "En pausa",
             RunState::Stopping => "Deteniéndose…",
             RunState::Stopped => "Detenida",
         }
@@ -69,6 +73,11 @@ pub struct Manager {
     creating: Arc<Mutex<Option<String>>>,
     flash: Option<String>,
     selftest: Option<SelfTest>,
+    /// Progress line of a snapshot being taken or restored in the background.
+    snap_busy: Arc<Mutex<Option<String>>>,
+    /// Snapshots of the selected VM (with the disk space each uses), and which VM they belong to.
+    snapshots: Vec<(Snapshot, u64)>,
+    snapshots_of: Option<String>,
 }
 
 /// `--selftest <vm>`: start the VM, type into the console, check the echo, stop, exit.
@@ -85,6 +94,9 @@ struct SelfTest {
     menu_mode: Option<(u32, u32)>,
     cpu_mark: (std::time::Instant, Duration),
     frames_mark: u64,
+    /// `--selftest-snapshot`: pause/resume, live snapshot, restore (stages 50+).
+    snapshot: bool,
+    snapshot_id: Option<String>,
 }
 
 
@@ -139,7 +151,13 @@ impl Render for NewVmForm {
 }
 
 impl Manager {
-    pub fn new(selftest_vm: Option<String>, selftest_screen_vm: Option<String>, selftest_menu_vm: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        selftest_vm: Option<String>,
+        selftest_screen_vm: Option<String>,
+        selftest_menu_vm: Option<String>,
+        selftest_snapshot_vm: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let lib = Arc::new(Library::default_location());
         let _ = std::fs::create_dir_all(lib.root());
         let vms = lib.list();
@@ -153,11 +171,15 @@ impl Manager {
             }
         })
         .detach();
+        let snapshot_test = selftest_snapshot_vm.is_some();
         Self { lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
+            snap_busy: Arc::new(Mutex::new(None)),
+            snapshots: Vec::new(),
+            snapshots_of: None,
             selftest: selftest_menu_vm
                 .map(|vm| (vm, true, true))
                 .or(selftest_screen_vm.map(|vm| (vm, true, false)))
-                .or(selftest_vm.map(|vm| (vm, false, false)))
+                .or(selftest_vm.or(selftest_snapshot_vm).map(|vm| (vm, false, false)))
                 .map(|(vm, screen, menu)| SelfTest {
                 vm,
                 stage: 0,
@@ -167,10 +189,13 @@ impl Manager {
                 menu_mode: None,
                 cpu_mark: (std::time::Instant::now(), Duration::ZERO),
                 frames_mark: 0,
+                snapshot: snapshot_test,
+                snapshot_id: None,
             }) }
     }
 
     fn refresh(&mut self) {
+        self.snapshots_of = None;
         self.vms = self.lib.list();
         if self.selected.as_ref().is_none_or(|s| !self.vms.iter().any(|v| &v.config.name == s)) {
             self.selected = self.vms.first().map(|v| v.config.name.clone());
@@ -188,7 +213,7 @@ impl Manager {
 
     /// Drains VM events; runs every 100 ms.
     fn poll(&mut self, cx: &mut Context<Self>) {
-        let mut changed = self.creating.lock().unwrap().is_some();
+        let mut changed = self.creating.lock().unwrap().is_some() || self.snap_busy.lock().unwrap().is_some();
         for (name, rt) in self.runtimes.iter_mut() {
             let visible = rt.tab == Tab::Screen && self.selected.as_ref() == Some(name);
             rt.screen.update(cx, |s, _| s.set_visible(visible));
@@ -282,8 +307,13 @@ impl Manager {
                     let text = rt.terminal.read(cx).screen_text();
                     if text.contains("hola") || text.contains("Welcome to Alpine!") {
                         println!("selftest: echo received:\n{text}");
-                        self.stop(cx);
-                        st.stage = 3;
+                        if st.snapshot {
+                            st.stage = 50;
+                            st.since = std::time::Instant::now();
+                        } else {
+                            self.stop(cx);
+                            st.stage = 3;
+                        }
                     }
                 }
             }
@@ -511,6 +541,96 @@ impl Manager {
                     }
                 }
             }
+            50 => {
+                if elapsed > Duration::from_secs(2) {
+                    if let Some(rt) = rt {
+                        let input = rt.input.lock().unwrap().clone().expect("input");
+                        // the '' split keeps the typed command (echoed back) from matching the marker
+                        input.push(b"printf SNAP_MARK_A | dd of=/dev/vdb conv=notrunc 2>/dev/null; sync; echo WROTE''_A\r");
+                        println!("selftest: wrote SNAP_MARK_A to the data disk");
+                        st.stage = 51;
+                        st.since = std::time::Instant::now();
+                    }
+                }
+            }
+            51 => {
+                if rt.is_some_and(|r| r.terminal.read(cx).screen_text().contains("WROTE_A")) {
+                    self.toggle_pause(cx);
+                    let rt = self.runtimes.get(&st.vm).unwrap();
+                    let paused = rt.state == RunState::Paused && rt.control.as_ref().is_some_and(|c| c.is_paused());
+                    if !paused {
+                        fail("Pausar did not pause the VM", cx);
+                    }
+                    println!("selftest: PAUSE_OK the VM is paused");
+                    self.toggle_pause(cx);
+                    let rt = self.runtimes.get(&st.vm).unwrap();
+                    if rt.state != RunState::Running || rt.control.as_ref().is_some_and(|c| c.is_paused()) {
+                        fail("Reanudar did not resume the VM", cx);
+                    }
+                    println!("selftest: RESUME_OK; taking a snapshot while the VM runs");
+                    self.take_snapshot("selftest A".into(), cx);
+                    st.stage = 52;
+                    st.since = std::time::Instant::now();
+                }
+            }
+            52 => {
+                if self.snap_busy.lock().unwrap().is_none() {
+                    let vm = self.vms.iter().find(|v| v.config.name == st.vm).cloned().expect("vm");
+                    let Some(snap) = snapshot::list(&vm).into_iter().rev().find(|s| s.name == "selftest A") else {
+                        fail(&format!("the snapshot was not created: {:?}", self.flash), cx);
+                    };
+                    if !snap.taken_while_running || self.state_of(&st.vm) != RunState::Running {
+                        fail("the live snapshot did not leave the VM running", cx);
+                    }
+                    println!("selftest: SNAPSHOT_TAKEN {} ({} disks) while running; the VM runs again", snap.id, snap.disks.len());
+                    st.snapshot_id = Some(snap.id);
+                    let rt = self.runtimes.get(&st.vm).unwrap();
+                    let input = rt.input.lock().unwrap().clone().expect("input");
+                    input.push(b"printf SNAP_MARK_B | dd of=/dev/vdb conv=notrunc 2>/dev/null; sync; echo WROTE''_B\r");
+                    st.stage = 53;
+                    st.since = std::time::Instant::now();
+                }
+            }
+            53 => {
+                if rt.is_some_and(|r| r.terminal.read(cx).screen_text().contains("WROTE_B")) {
+                    println!("selftest: wrote SNAP_MARK_B after the snapshot; stopping the VM");
+                    self.stop(cx);
+                    st.stage = 54;
+                    st.since = std::time::Instant::now();
+                }
+            }
+            54 => {
+                if rt.is_some_and(|r| r.state == RunState::Stopped) {
+                    let vm = self.vms.iter().find(|v| v.config.name == st.vm).cloned().expect("vm");
+                    if read_disk_head(&vm, 1, 11).as_deref() != Some(b"SNAP_MARK_B".as_slice()) {
+                        fail("SNAP_MARK_B is not on the data disk before the restore", cx);
+                    }
+                    self.restore_snapshot(st.snapshot_id.clone().unwrap(), cx);
+                    st.stage = 55;
+                    st.since = std::time::Instant::now();
+                }
+            }
+            55 => {
+                if self.snap_busy.lock().unwrap().is_none() {
+                    let vm = self.vms.iter().find(|v| v.config.name == st.vm).cloned().expect("vm");
+                    match read_disk_head(&vm, 1, 11) {
+                        Some(b) if b == b"SNAP_MARK_A" => {
+                            println!("selftest: RESTORE_OK the data disk holds SNAP_MARK_A again ({:?})", self.flash);
+                            st.stage = 56;
+                            st.since = std::time::Instant::now();
+                        }
+                        other => fail(&format!("after the restore the data disk starts with {:?} ({:?})", other.map(|b| String::from_utf8_lossy(&b).into_owned()), self.flash), cx),
+                    }
+                }
+            }
+            56 => {
+                // let the window redraw with the snapshot list, then capture it
+                if elapsed > Duration::from_millis(800) {
+                    self.save_screenshots(cx, &st.vm, "snapshots");
+                    println!("SELFTEST OK");
+                    std::process::exit(0);
+                }
+            }
             3 => {
                 if rt.is_some_and(|r| r.state == RunState::Stopped) {
                     println!("selftest: stopped ({})", rt.and_then(|r| r.note.clone()).unwrap_or_default());
@@ -586,6 +706,203 @@ impl Manager {
                 cx.notify();
             }
         }
+    }
+
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.selected.clone() else { return };
+        let Some(rt) = self.runtimes.get_mut(&name) else { return };
+        let Some(control) = rt.control.clone() else { return };
+        match rt.state {
+            RunState::Running => {
+                if control.pause(Duration::from_secs(5)) {
+                    rt.state = RunState::Paused;
+                } else {
+                    control.resume();
+                    self.flash = Some("No se pudo pausar la VM".into());
+                }
+            }
+            RunState::Paused => {
+                control.resume();
+                rt.state = RunState::Running;
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn reload_snapshots(&mut self) {
+        let Some(vm) = self.selected_vm().cloned() else {
+            self.snapshots.clear();
+            self.snapshots_of = None;
+            return;
+        };
+        self.snapshots = snapshot::list(&vm).into_iter().map(|s| {
+            let used = snapshot::used_bytes(&vm, &s);
+            (s, used)
+        }).collect();
+        self.snapshots_of = Some(vm.config.name);
+    }
+
+    fn open_snapshot_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let default = format!("Snapshot {}", chrono::Local::now().format("%d/%m %H:%M"));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(default).placeholder("Nombre del snapshot"));
+        let running = self.selected.as_deref().is_some_and(|n| self.state_of(n).active());
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _w, _cx| {
+            let (this, input_ok) = (this.clone(), input.clone());
+            let note = if running {
+                "Se guarda una copia de los discos. La VM se pausa un momento mientras se copia. Lo que Linux todavía no \
+                 escribió al disco no queda en el snapshot (como si se cortara la luz en ese instante)."
+            } else {
+                "Se guarda una copia de los discos de la VM, para poder volver a este punto más adelante."
+            };
+            dialog
+                .title("Tomar snapshot")
+                .w(px(460.0))
+                .child(v_flex().gap_3().child(Input::new(&input)).child(div().text_sm().child(note)))
+                .footer(footer("Guardar", false))
+                .on_ok(move |_, _window, cx| {
+                    let name = input_ok.read(cx).value().to_string();
+                    this.update(cx, |m, cx| m.take_snapshot(name, cx));
+                    true
+                })
+        });
+    }
+
+    /// Copies the disks of the selected VM into a new snapshot, in the background. A running VM is
+    /// paused for the copy and resumed afterwards (a VM the user paused stays paused).
+    fn take_snapshot(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(vm) = self.selected_vm().cloned() else { return };
+        if self.snap_busy.lock().unwrap().is_some() {
+            self.flash = Some("Ya hay un snapshot en curso, esperá a que termine".into());
+            cx.notify();
+            return;
+        }
+        let control = match self.state_of(&vm.config.name) {
+            RunState::Stopped => None,
+            RunState::Running | RunState::Paused => self.runtimes.get(&vm.config.name).and_then(|r| r.control.clone()),
+            RunState::Starting | RunState::Stopping => {
+                self.flash = Some("Esperá a que la VM termine de iniciar o de detenerse".into());
+                cx.notify();
+                return;
+            }
+        };
+        let label = name.trim().to_string();
+        *self.snap_busy.lock().unwrap() = Some(format!("Guardando el snapshot «{label}»…"));
+        let busy = self.snap_busy.clone();
+        let task = cx.background_spawn(async move {
+            let was_paused = control.as_ref().is_some_and(|c| c.is_paused());
+            if let Some(c) = &control {
+                if !c.pause(Duration::from_secs(10)) {
+                    if !was_paused {
+                        c.resume();
+                    }
+                    return Err("no se pudo pausar la VM".to_string());
+                }
+            }
+            let r = snapshot::take(&vm, &name, control.is_some(), &mut |done, total| {
+                *busy.lock().unwrap() = Some(format!("Guardando el snapshot «{label}»… {}%", done * 100 / total.max(1)));
+            });
+            if let Some(c) = &control {
+                if !was_paused {
+                    c.resume();
+                }
+            }
+            r.map(|s| s.name).map_err(|e| format!("{e:#}"))
+        });
+        let busy = self.snap_busy.clone();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            *busy.lock().unwrap() = None;
+            let _ = this.update(cx, |m, cx| {
+                m.flash = Some(match result {
+                    Ok(n) => format!("Snapshot «{n}» guardado"),
+                    Err(e) => format!("No se pudo guardar el snapshot: {e}"),
+                });
+                m.snapshots_of = None;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_restore(&mut self, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _w, _cx| {
+            let (this, id) = (this.clone(), id.clone());
+            dialog
+                .title("Restaurar snapshot")
+                .child(format!(
+                    "¿Volver los discos a como estaban en «{label}»? Todo lo que cambió en los discos desde entonces se pierde \
+                     (si querés conservarlo, tomá antes otro snapshot)."
+                ))
+                .footer(footer("Restaurar", true))
+                .on_ok(move |_, _w, cx| {
+                    this.update(cx, |m, cx| m.restore_snapshot(id.clone(), cx));
+                    true
+                })
+        });
+    }
+
+    fn restore_snapshot(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(vm) = self.selected_vm().cloned() else { return };
+        if self.state_of(&vm.config.name).active() {
+            self.flash = Some("Apagá la VM antes de restaurar un snapshot".into());
+            cx.notify();
+            return;
+        }
+        if self.snap_busy.lock().unwrap().is_some() {
+            return;
+        }
+        *self.snap_busy.lock().unwrap() = Some("Restaurando el snapshot…".into());
+        let busy = self.snap_busy.clone();
+        let task = cx.background_spawn(async move {
+            let name = snapshot::list(&vm).into_iter().find(|s| s.id == id).map(|s| s.name).unwrap_or_default();
+            snapshot::restore(&vm, &id, &mut |done, total| {
+                *busy.lock().unwrap() = Some(format!("Restaurando «{name}»… {}%", done * 100 / total.max(1)));
+            })
+            .map(|()| name)
+            .map_err(|e| format!("{e:#}"))
+        });
+        let busy = self.snap_busy.clone();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            *busy.lock().unwrap() = None;
+            let _ = this.update(cx, |m, cx| {
+                m.flash = Some(match result {
+                    Ok(n) => format!("Se restauró «{n}»: los discos volvieron a ese punto"),
+                    Err(e) => format!("No se pudo restaurar: {e}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_delete_snapshot(&mut self, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _w, _cx| {
+            let (this, id) = (this.clone(), id.clone());
+            dialog
+                .title("Eliminar snapshot")
+                .child(format!("¿Eliminar el snapshot «{label}»? Los discos actuales de la VM no cambian."))
+                .footer(footer("Eliminar", true))
+                .on_ok(move |_, _w, cx| {
+                    this.update(cx, |m, cx| {
+                        if let Some(vm) = m.selected_vm().cloned() {
+                            m.flash = Some(match snapshot::delete(&vm, &id) {
+                                Ok(()) => "Snapshot eliminado".into(),
+                                Err(e) => format!("No se pudo eliminar el snapshot: {e:#}"),
+                            });
+                        }
+                        m.snapshots_of = None;
+                        cx.notify();
+                    });
+                    true
+                })
+        });
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -727,7 +1044,11 @@ impl Manager {
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        if self.snapshots_of != self.selected {
+            self.reload_snapshots();
+        }
         let creating = self.creating.lock().unwrap().clone();
+        let snap_busy = self.snap_busy.lock().unwrap().clone();
         let sel_state = self.selected.as_deref().map_or(RunState::Stopped, |n| self.state_of(n));
         let has_sel = self.selected.is_some();
 
@@ -739,7 +1060,7 @@ impl Render for Manager {
             let st = self.state_of(&name);
             let dot = match st {
                 RunState::Running => theme.success,
-                RunState::Starting | RunState::Stopping => theme.warning,
+                RunState::Starting | RunState::Stopping | RunState::Paused => theme.warning,
                 RunState::Stopped => theme.muted_foreground,
             };
             let click_name = name.clone();
@@ -818,6 +1139,48 @@ impl Render for Manager {
                 if let Some(note) = rt.and_then(|r| r.note.clone()) {
                     col = col.child(div().text_color(theme.warning).child(note));
                 }
+                col = col.child(div().pt_3().text_lg().child("Snapshots"));
+                if self.snapshots.is_empty() {
+                    col = col.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Todavía no hay snapshots. Con «Snapshot» guardás una copia de los discos para volver a ese punto."),
+                    );
+                }
+                for (snap, used) in &self.snapshots {
+                    let (id_r, id_d) = (snap.id.clone(), snap.id.clone());
+                    let (name_r, name_d) = (snap.name.clone(), snap.name.clone());
+                    let busy = snap_busy.is_some();
+                    col = col.child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(v_flex().flex_1().child(div().child(snap.name.clone())).child(
+                                div().text_xs().text_color(theme.muted_foreground).child(format!(
+                                    "{} · {} en disco{}",
+                                    snap.created_display(),
+                                    human_bytes(*used),
+                                    if snap.taken_while_running { " · tomado con la VM encendida" } else { "" }
+                                )),
+                            ))
+                            .child(
+                                Button::new(SharedString::from(format!("snap-restore-{}", snap.id)))
+                                    .label("Restaurar")
+                                    .small()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, w, cx| this.confirm_restore(id_r.clone(), name_r.clone(), w, cx))),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("snap-delete-{}", snap.id)))
+                                    .label("Eliminar")
+                                    .small()
+                                    .ghost()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, w, cx| this.confirm_delete_snapshot(id_d.clone(), name_d.clone(), w, cx))),
+                            ),
+                    );
+                }
                     col.into_any_element()
                 }
             }
@@ -892,6 +1255,18 @@ impl Render for Manager {
                     .on_click(cx.listener(|this, _, _w, cx| this.stop(cx))),
             )
             .child(
+                Button::new("pause")
+                    .label(if sel_state == RunState::Paused { "Reanudar" } else { "Pausar" })
+                    .disabled(!matches!(sel_state, RunState::Running | RunState::Paused))
+                    .on_click(cx.listener(|this, _, _w, cx| this.toggle_pause(cx))),
+            )
+            .child(
+                Button::new("snapshot")
+                    .label("Snapshot")
+                    .disabled(!has_sel || snap_busy.is_some() || matches!(sel_state, RunState::Starting | RunState::Stopping))
+                    .on_click(cx.listener(|this, _, w, cx| this.open_snapshot_dialog(w, cx))),
+            )
+            .child(
                 Button::new("delete")
                     .danger()
                     .label("Eliminar")
@@ -899,7 +1274,7 @@ impl Render for Manager {
                     .on_click(cx.listener(|this, _, w, cx| this.delete_selected(w, cx))),
             );
 
-        let banner = creating.or_else(|| self.flash.clone());
+        let banner = creating.or(snap_busy).or_else(|| self.flash.clone());
         v_flex()
             .size_full()
             .bg(theme.background)
@@ -926,6 +1301,24 @@ impl Render for Manager {
                 d.child(div().px_3().py_1().border_t_1().border_color(theme.border).text_sm().text_color(theme.muted_foreground).child(b))
             })
     }
+}
+
+fn human_bytes(b: u64) -> String {
+    match b {
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{} MB", b >> 20),
+        b => format!("{} KB", b.div_ceil(1024)),
+    }
+}
+
+/// Self-test helper: the first `n` bytes of the VM's disk number `index`.
+fn read_disk_head(vm: &Vm, index: usize, n: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let d = vm.config.disks.get(index)?;
+    let mut f = std::fs::File::open(vm.resolve_disk(d)).ok()?;
+    let mut b = vec![0; n];
+    f.read_exact(&mut b).ok()?;
+    Some(b)
 }
 
 #[allow(dead_code)]

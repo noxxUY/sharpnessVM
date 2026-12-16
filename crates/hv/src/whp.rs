@@ -128,6 +128,14 @@ impl Vm for WhpVm {
         api("WHvUnmapGpaRange", unsafe { WHvUnmapGpaRange(self.partition.0, gpa, size) })
     }
 
+    fn set_time_frozen(&self, frozen: bool) -> Result<()> {
+        if frozen {
+            api("WHvSuspendPartitionTime", unsafe { WHvSuspendPartitionTime(self.partition.0) })
+        } else {
+            api("WHvResumePartitionTime", unsafe { WHvResumePartitionTime(self.partition.0) })
+        }
+    }
+
     fn register_doorbell(&self, gpa: u64, len: u32) -> Result<Arc<dyn Doorbell>> {
         let event = api("CreateEventW", unsafe { CreateEventW(None, false, false, None) })?;
         // MatchOnValue = 0, MatchOnLength = 1: any value of exactly `len` bytes.

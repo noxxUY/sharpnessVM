@@ -16,6 +16,7 @@ gpui-component = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
 alacritty_terminal = "0.25"
 library = { path = "../library" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 vmm = { path = "../vmm" }
 hv = { path = "../hv" }
 devices = { path = "../devices" }

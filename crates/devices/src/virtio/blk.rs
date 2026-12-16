@@ -77,7 +77,20 @@ pub struct FileBackend {
 impl FileBackend {
     pub fn open(path: impl AsRef<std::path::Path>, read_only: bool, handles: usize) -> std::io::Result<Self> {
         let files = (0..handles.max(1))
-            .map(|_| std::fs::OpenOptions::new().read(true).write(!read_only).open(path.as_ref()).map(std::sync::Mutex::new))
+            .map(|_| {
+                let mut o = std::fs::OpenOptions::new();
+                o.read(true).write(!read_only);
+                // Others may read and write (our own extra handles, a snapshot copy), but nobody may delete,
+                // rename or replace the image while the VM uses it (snapshot restore relies on this).
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    const FILE_SHARE_READ: u32 = 1;
+                    const FILE_SHARE_WRITE: u32 = 2;
+                    o.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+                }
+                o.open(path.as_ref()).map(std::sync::Mutex::new)
+            })
             .collect::<std::io::Result<Vec<_>>>()?;
         let len = files[0].lock().unwrap().metadata()?.len();
         Ok(Self { files, len })

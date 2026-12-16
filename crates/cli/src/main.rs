@@ -152,9 +152,10 @@ fn real_main() -> Result<i32> {
             let whp = Whp::new()?;
             let console = console::RawConsole::enable();
             if console.is_raw() {
-                eprintln!("[sharpnessvm] console attached to COM1 - press Ctrl+A then X to stop the VM");
+                eprintln!("[sharpnessvm] console attached to COM1 - Ctrl+A X stops the VM, Ctrl+A P pauses/resumes it");
             }
-            let target = console::spawn_input_thread(console.is_raw());
+            // SHARPNESSVM_PIPE_ESCAPES: handle Ctrl+A keys (and Enter as CR) on piped stdin too, for scripted tests
+            let target = console::spawn_input_thread(console.is_raw() || std::env::var_os("SHARPNESSVM_PIPE_ESCAPES").is_some());
             let reason = loop {
                 let debugcon_out: Box<dyn std::io::Write + Send> = match &debugcon_file {
                     Some(f) => Box::new(SharedWriter(f.clone())),

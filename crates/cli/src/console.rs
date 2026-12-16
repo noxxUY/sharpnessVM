@@ -1,7 +1,7 @@
 //! Attaches the host terminal to the guest's serial port.
 //!
 //! In raw mode every key (arrows, Ctrl+C...) goes to the guest as VT sequences.
-//! Press Ctrl+A then X to stop the VM (like QEMU).
+//! Press Ctrl+A then X to stop the VM (like QEMU), Ctrl+A then P to pause/resume it.
 
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -95,6 +95,19 @@ pub fn spawn_input_thread(raw: bool) -> InputTarget {
                                     control.request_stop(StopReason::HostRequest);
                                 }
                                 return;
+                            }
+                            b'p' | b'P' => {
+                                if let Some((_, control)) = t.0.lock().unwrap().as_ref() {
+                                    if control.is_paused() {
+                                        control.resume();
+                                        eprint!("\r\n[sharpnessvm] resumed\r\n");
+                                    } else if control.pause(std::time::Duration::from_secs(5)) {
+                                        eprint!("\r\n[sharpnessvm] paused (Ctrl+A P resumes)\r\n");
+                                    } else {
+                                        control.resume();
+                                        eprint!("\r\n[sharpnessvm] could not pause\r\n");
+                                    }
+                                }
                             }
                             0x01 => out.push(0x01),
                             _ => {}

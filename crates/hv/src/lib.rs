@@ -129,6 +129,12 @@ pub trait Vm: Send + Sync + 'static {
     /// to the range become MMIO exits again. Used when the OS moves or disables a PCI BAR.
     fn unmap_memory(&self, gpa: u64, size: u64) -> Result<()>;
 
+    /// Stops (`true`) or restarts the guest's clocks (TSC, timers) while the vCPUs are paused, so the
+    /// guest does not see the pause as a jump in time. Backends without this keep the clock running.
+    fn set_time_frozen(&self, _frozen: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn create_vcpu(&self, index: u32) -> Result<Self::Vcpu>;
 
     fn inject_interrupt(&self, irq: Interrupt) -> Result<()>;

@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod snapshot;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
