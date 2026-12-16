@@ -64,8 +64,10 @@ pub fn init_map(ram: &[Range]) {
     }
     m.set(0, 16, T_RESERVED, 0); // 0..64 KiB: real-mode leftovers
     m.set(0xA_0000, 0x60, T_RESERVED, 0); // legacy VGA/option ROM/BIOS area
-    for &(start, len) in &FW_REGIONS {
-        m.set(start, len / PAGE, T_BS_DATA, ATTR_WB);
+    for (i, &(start, len)) in FW_REGIONS.iter().enumerate() {
+        // The firmware image holds the runtime services code when runtime regions are enabled.
+        let ty = if i == 1 && crate::ENABLE_RUNTIME_REGIONS { T_RT_CODE } else { T_BS_DATA };
+        m.set(start, len / PAGE, ty, ATTR_WB);
     }
     *MAP.get() = Some(m);
 }

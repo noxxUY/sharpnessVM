@@ -127,6 +127,10 @@ gdt_ptr:
     .section .reset, "ax", @progbits
     .code16
     jmp _reset16
+
+    // Leave the assembler in 64-bit mode for the global_asm blocks of other modules.
+    .code64
+    .text
 "#,
     stack_top = const STACK_TOP,
     pml4 = const PML4,

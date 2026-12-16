@@ -13,3 +13,4 @@ pub mod fat;
 pub mod gpt;
 #[cfg(any(test, feature = "std"))]
 pub mod mkdisk;
+pub mod pe;

@@ -34,9 +34,26 @@ pub fn put_text(b: u8) {
     putc(b);
 }
 
+static PUSHBACK: Global<Option<u8>> = Global::new(None);
+
 /// Non-blocking read of one byte from the serial port.
 pub fn try_getc() -> Option<u8> {
+    if let Some(b) = PUSHBACK.get().take() {
+        return Some(b);
+    }
     if inb(COM1 + 5) & 0x01 != 0 { Some(inb(COM1)) } else { None }
+}
+
+/// True if a byte is waiting (without consuming it).
+pub fn key_pending() -> bool {
+    if PUSHBACK.get().is_some() {
+        return true;
+    }
+    if inb(COM1 + 5) & 0x01 != 0 {
+        *PUSHBACK.get() = Some(inb(COM1));
+        return true;
+    }
+    false
 }
 
 pub struct Console;

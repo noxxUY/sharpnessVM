@@ -1,10 +1,10 @@
-//! Global allocator: a fixed 16 MiB heap at 16..32 MiB of guest RAM.
+//! Global allocator: a fixed 32 MiB heap at 16..48 MiB of guest RAM.
 use crate::port::Global;
 use core::alloc::{GlobalAlloc, Layout};
 use linked_list_allocator::Heap;
 
 pub const HEAP_BASE: u64 = 0x0100_0000;
-pub const HEAP_SIZE: u64 = 0x0100_0000;
+pub const HEAP_SIZE: u64 = 0x0200_0000;
 
 struct FwAlloc(Global<Heap>);
 unsafe impl GlobalAlloc for FwAlloc {
