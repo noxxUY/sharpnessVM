@@ -622,6 +622,16 @@ pub struct BootDiskSpec {
     pub initrd_esp_path: String,
     pub cmdline: String,
     pub linux_partition: bool,
+    /// More boot menu entries that boot the same kernel and initrd with their own command line.
+    pub extra_entries: Vec<ExtraEntry>,
+}
+
+/// A boot menu entry added after the main one (same kernel/initrd, different command line).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraEntry {
+    pub name: String,
+    pub title: String,
+    pub cmdline: String,
 }
 
 impl BootDiskSpec {
@@ -638,6 +648,7 @@ impl BootDiskSpec {
             alpine_root: None,
             cmdline: String::new(),
             linux_partition: true,
+            extra_entries: Vec::new(),
         }
     }
 }
@@ -780,12 +791,23 @@ fn boot_config(spec: &BootDiskSpec) -> String {
     if spec.kernel.is_none() {
         return "timeout_ms = 3000\n".into();
     }
-    format!(
+    let mut out = format!(
         "timeout_ms = 3000\ndefault = \"alpine\"\n\n[[entry]]\nname = \"alpine\"\ntitle = \"Alpine Linux (virt)\"\nkernel = \"{}\"\ninitrd = \"{}\"\ncmdline = \"{}\"\n",
         toml_escape(&spec.kernel_esp_path),
         toml_escape(&spec.initrd_esp_path),
         toml_escape(&spec.cmdline)
-    )
+    );
+    for e in &spec.extra_entries {
+        out.push_str(&format!(
+            "\n[[entry]]\nname = \"{}\"\ntitle = \"{}\"\nkernel = \"{}\"\ninitrd = \"{}\"\ncmdline = \"{}\"\n",
+            toml_escape(&e.name),
+            toml_escape(&e.title),
+            toml_escape(&spec.kernel_esp_path),
+            toml_escape(&spec.initrd_esp_path),
+            toml_escape(&e.cmdline)
+        ));
+    }
+    out
 }
 fn toml_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")

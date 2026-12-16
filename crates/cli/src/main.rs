@@ -1,4 +1,5 @@
 mod console;
+mod keys;
 
 use std::path::PathBuf;
 
@@ -66,6 +67,10 @@ enum Command {
         /// Test hook: after N seconds, keep injecting absolute pointer events (moves, a click, wheel) through virtio-input.
         #[arg(long, hide = true, value_name = "SECONDS")]
         pointer_demo: Option<u64>,
+        /// Test hook: type keys on the PS/2 keyboard once the VM runs, e.g. `wait:3000,down,enter`.
+        /// Steps: `wait:MS`, `up down left right home end enter esc backspace space tab`, `0`-`9`, `a`-`z`.
+        #[arg(long, hide = true, value_name = "STEPS", value_parser = keys::parse)]
+        inject_keys: Option<Vec<keys::Step>>,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
@@ -124,7 +129,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, hostfwd, pointer_demo } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, hostfwd, pointer_demo, inject_keys } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -176,6 +181,10 @@ fn real_main() -> Result<i32> {
                     },
                 )?;
                 target.attach(machine.serial_input(), machine.control());
+                if let Some(steps) = inject_keys.clone() {
+                    let (ps2, control) = (machine.ps2_input(), machine.control());
+                    std::thread::spawn(move || keys::run(steps, ps2, control));
+                }
                 if let (Some(delay), Some(pointer)) = (pointer_demo, machine.pointer_input()) {
                     let control = machine.control();
                     std::thread::spawn(move || pointer_demo_loop(delay, pointer, control));

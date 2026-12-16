@@ -32,6 +32,9 @@ enum Command {
         esp_mib: u64,
         #[arg(long)]
         no_linux_partition: bool,
+        /// Extra boot menu entry with the same kernel and initrd: `NAME;TITLE;CMDLINE` (repeatable).
+        #[arg(long = "entry", value_parser = parse_entry)]
+        entries: Vec<disk::ExtraEntry>,
     },
     FetchAlpine {
         #[arg(long)]
@@ -55,6 +58,14 @@ enum Command {
         image: PathBuf,
         path: Option<String>,
     },
+}
+
+fn parse_entry(s: &str) -> std::result::Result<disk::ExtraEntry, String> {
+    let mut it = s.splitn(3, ';');
+    match (it.next(), it.next(), it.next()) {
+        (Some(n), Some(t), Some(c)) if !n.is_empty() => Ok(disk::ExtraEntry { name: n.into(), title: t.into(), cmdline: c.into() }),
+        _ => Err(format!("expected NAME;TITLE;CMDLINE, got '{s}'")),
+    }
 }
 
 fn parse_size(input: &str) -> std::result::Result<u64, String> {
@@ -88,6 +99,7 @@ fn main() -> Result<()> {
             cmdline,
             esp_mib,
             no_linux_partition,
+            entries,
         } => {
             let mut spec = BootDiskSpec::new(out, size);
             spec.esp_size_bytes = esp_mib
@@ -97,6 +109,7 @@ fn main() -> Result<()> {
             spec.initrd = initrd;
             spec.cmdline = cmdline;
             spec.linux_partition = !no_linux_partition;
+            spec.extra_entries = entries;
             create_boot_disk(&spec)?;
         }
         Command::FetchAlpine { version } => {
