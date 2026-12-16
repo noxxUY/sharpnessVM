@@ -1,7 +1,15 @@
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 //! Pure-logic parts of the firmware (host-testable with `cargo host-test`).
 extern crate alloc;
+#[cfg(any(test, feature = "std"))]
+extern crate std;
 
 pub mod memmap;
 pub mod block;
 pub mod platform;
+pub mod bootcfg;
+pub mod crc32;
+pub mod fat;
+pub mod gpt;
+#[cfg(any(test, feature = "std"))]
+pub mod mkdisk;

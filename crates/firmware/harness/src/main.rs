@@ -196,6 +196,7 @@ impl VBlk {
 }
 
 struct Dev {
+    start: std::time::Instant,
     blk: VBlk,
     input: Arc<Mutex<VecDeque<u8>>>,
     fw_sel: u16,
@@ -233,6 +234,7 @@ impl Dev {
 
     fn io_in(&mut self, port: u16, size: u8) -> u32 {
         match port {
+            0x608 => (self.start.elapsed().as_secs_f64() * 3_579_545.0) as u64 as u32 & 0xFFFFFF,
             0x3F8 => self.input.lock().unwrap().pop_front().unwrap_or(0) as u32,
             0x3FD => 0x60 | (!self.input.lock().unwrap().is_empty() as u32),
             0x3F9..=0x3FF => 0,
@@ -329,7 +331,7 @@ fn main() {
         disk, ram: ram.0 as *mut u8, ram_size: ram_mb << 20, bar: 0, sizing: false, cmd: 0, cfg_addr: 0, status: 0,
         dfsel: 0, gfsel: 0, qsel: 0, qsize: 16, qenable: 0, desc: 0, avail: 0, used: 0, last_avail: 0, isr: 0,
     };
-    let mut dev = Dev { blk, input, fw_sel: 0, fw_data: vec![], fw_off: 0, ram_mb, cmos_idx: 0, debugcon: vec![] };
+    let mut dev = Dev { start: std::time::Instant::now(), blk, input, fw_sel: 0, fw_data: vec![], fw_off: 0, ram_mb, cmos_idx: 0, debugcon: vec![] };
 
     unsafe {
         let part = WHvCreatePartition().unwrap();

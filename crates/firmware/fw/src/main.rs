@@ -5,13 +5,16 @@ extern crate alloc;
 mod boot;
 mod console;
 mod cpu;
+mod disk;
 mod fwcfg;
 mod heap;
 mod memory;
+mod menu;
 mod mmio;
 mod paging;
 mod pci;
 mod port;
+mod time;
 mod virtio;
 
 use core::panic::PanicInfo;
@@ -54,21 +57,54 @@ pub extern "C" fn fw_main() -> ! {
             println!("    BAR{} {:#x} size {:#x} 64bit={}", b.index, b.addr, b.size, b.is_64);
         }
     }
-    let mut disks = alloc::vec::Vec::new();
-    for d in devs.iter().filter(|d| d.vendor == virtio::VIRTIO_VENDOR && d.device == virtio::VIRTIO_BLK_DEVICE) {
-        match virtio::VirtioBlk::probe(d) {
-            Ok(b) => {
-                println!("virtio-blk at {:02x}:{:02x}.{}: {} sectors", d.bdf.bus, d.bdf.dev, d.bdf.func, fwcore::block::BlockRead::sectors(&b));
-                disks.push(b);
+    let disks = disk::probe_virtio(&devs);
+    let Some(mut esp) = disk::find_esp(&disks) else {
+        panic!("no bootable disk: no virtio-blk with a FAT32 EFI System Partition found");
+    };
+    println!("ESP: disk {} LBA {}+{}", esp.disk_index, esp.first_lba, esp.sectors);
+
+    // Boot configuration.
+    let cfg = esp
+        .fs
+        .lookup("\\sharpnessvm\\boot.toml")
+        .ok()
+        .and_then(|f| esp.fs.read_file(&f).ok())
+        .map(|raw| fwcore::bootcfg::parse(&alloc::string::String::from_utf8_lossy(&raw)));
+    let mut cfg = match cfg {
+        Some(Ok(c)) if !c.entries.is_empty() => c,
+        other => {
+            match other {
+                Some(Err(e)) => println!("boot.toml:{}: {}", e.line, e.msg),
+                Some(Ok(_)) => println!("boot.toml has no entries"),
+                None => println!("no boot.toml"),
             }
-            Err(e) => println!("virtio-blk probe failed: {e}"),
+            fwcore::bootcfg::BootConfig {
+                timeout_ms: Some(0),
+                default: None,
+                entries: alloc::vec![fwcore::bootcfg::Entry {
+                    name: "fallback".into(),
+                    title: "EFI default boot (\\EFI\\BOOT\\BOOTX64.EFI)".into(),
+                    kernel: "\\EFI\\BOOT\\BOOTX64.EFI".into(),
+                    initrd: None,
+                    cmdline: alloc::string::String::new(),
+                }],
+            }
+        }
+    };
+    if let Some(f) = fwcfg::find("opt/sharpnessvm/boot-timeout") {
+        let d = fwcfg::read_file(&f);
+        if d.len() >= 4 {
+            cfg.timeout_ms = Some(u32::from_le_bytes(d[..4].try_into().unwrap()));
         }
     }
-    if let Some(d) = disks.first_mut() {
-        let mut s = [0u8; 512];
-        fwcore::block::BlockRead::read(d, 0, &mut s).expect("read sector 0");
-        println!("sector 0: {:02x?}... sig {:02x}{:02x}", &s[..16], s[510], s[511]);
-    }
+    let items: alloc::vec::Vec<_> = cfg.entries.iter().map(|e| menu::Item { title: e.title.clone() }).collect();
+    let choice = menu::choose(&items, cfg.default_index(), cfg.timeout_ms.unwrap_or(3000));
+    let entry = cfg.entries[choice].clone();
+    println!("boot: {} kernel={} initrd={:?}", entry.title, entry.kernel, entry.initrd);
+    let k = esp.fs.lookup(&entry.kernel).unwrap_or_else(|e| panic!("kernel {} not found: {e:?}", entry.kernel));
+    let mut head = [0u8; 4];
+    esp.fs.read_at(&k, 0, &mut head).expect("read kernel");
+    println!("kernel size {} bytes, header {:02x?}", k.size, head);
 
     println!("firmware: nothing more to do yet, halting");
     port::outb(0x501, 0);

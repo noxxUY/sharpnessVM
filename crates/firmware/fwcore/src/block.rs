@@ -47,3 +47,33 @@ impl<D: BlockRead + ?Sized> BlockRead for Partition<'_, D> {
         self.dev.read(self.start + lba, buf)
     }
 }
+
+/// Owning partition window.
+pub struct SubDevice<D: BlockRead> {
+    pub dev: D,
+    pub start: u64,
+    pub len: u64,
+}
+
+impl<D: BlockRead> BlockRead for SubDevice<D> {
+    fn sectors(&self) -> u64 {
+        self.len
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        let n = (buf.len() / SECTOR) as u64;
+        if lba.checked_add(n).ok_or(IoError)? > self.len {
+            return Err(IoError);
+        }
+        self.dev.read(self.start + lba, buf)
+    }
+}
+
+/// Shared handle so several partitions/filesystems can use one disk.
+impl<D: BlockRead> BlockRead for alloc::rc::Rc<core::cell::RefCell<D>> {
+    fn sectors(&self) -> u64 {
+        self.borrow().sectors()
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.borrow_mut().read(lba, buf)
+    }
+}

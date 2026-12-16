@@ -6,3 +6,6 @@ publish = false
 
 # Standalone host tool (not part of the firmware workspace).
 [workspace]
+
+[dependencies]
+fwcore = { path = "../fwcore", features = ["std"] }
