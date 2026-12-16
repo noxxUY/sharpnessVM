@@ -19,9 +19,10 @@ struct Cli {
 enum Command {
     /// Boot a VM with the given firmware; COM1 is attached to this terminal.
     Run {
-        /// Flat firmware ROM image (e.g. crates/firmware/target/sharpnessvm-fw.bin).
+        /// Flat firmware ROM image. Default: `sharpnessvm-fw.bin` next to this executable,
+        /// else `crates/firmware/target/sharpnessvm-fw.bin` (development checkout).
         #[arg(long)]
-        firmware: PathBuf,
+        firmware: Option<PathBuf>,
         /// Guest RAM, e.g. 512M, 2G.
         #[arg(long, default_value = "1G", value_parser = parse_size)]
         mem: u64,
@@ -93,6 +94,10 @@ fn real_main() -> Result<i32> {
                     Ok(vmm::DiskConfig { backend: std::sync::Arc::new(f), read_only })
                 })
                 .collect::<Result<Vec<_>>>()?;
+            let firmware = match firmware {
+                Some(f) => f,
+                None => default_firmware()?,
+            };
             let rom = std::fs::read(&firmware).with_context(|| format!("reading {}", firmware.display()))?;
             let debugcon_file = match debugcon {
                 Some(p) => Some(std::sync::Arc::new(std::sync::Mutex::new(
@@ -159,4 +164,16 @@ impl std::io::Write for SharedWriter {
     fn flush(&mut self) -> std::io::Result<()> {
         self.0.lock().unwrap().flush()
     }
+}
+
+fn default_firmware() -> Result<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        candidates.push(dir.join("sharpnessvm-fw.bin"));
+    }
+    candidates.push(PathBuf::from("crates/firmware/target/sharpnessvm-fw.bin"));
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .context("firmware not found: pass --firmware, or build it with `cargo xtask` in crates/firmware")
 }
