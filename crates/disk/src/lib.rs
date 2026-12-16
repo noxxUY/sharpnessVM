@@ -137,7 +137,10 @@ impl Iso9660 {
             }
             match pvd[0] {
                 1 => primary_root = Some(pvd[156..190].to_vec()),
-                2 if pvd[88] == b'%' && pvd[89] == b'/' && matches!(pvd[90], b'@'..=b'C') => {
+                2 if pvd[88] == b'%'
+                    && pvd[89] == b'/'
+                    && matches!(pvd[90], b'@'..=b'C' | b'E') =>
+                {
                     joliet_root = Some(pvd[156..190].to_vec())
                 }
                 255 => break,
@@ -192,9 +195,9 @@ impl Iso9660 {
     fn find(&mut self, path: &str) -> anyhow::Result<IsoEntry> {
         let mut dir = parse_iso_record(&self.root_record()?, self.joliet)?;
         for component in path.trim_matches('/').split('/') {
-            let next = self
-                .children(&dir)?
-                .into_iter()
+            let children = self.children(&dir)?;
+            let next = children
+                .iter()
                 .find(|entry| {
                     entry
                         .name
@@ -203,7 +206,17 @@ impl Iso9660 {
                         .unwrap_or(&entry.name)
                         .eq_ignore_ascii_case(component)
                 })
-                .ok_or_else(|| anyhow::anyhow!("ISO path not found: /{path}"))?;
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "ISO path not found: /{path} (missing {component}; entries: {})",
+                        children
+                            .iter()
+                            .map(|entry| entry.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?;
             dir = next;
         }
         Ok(dir)
@@ -219,8 +232,8 @@ impl Iso9660 {
                 let is_joliet = descriptor[0] == 2
                     && descriptor[88] == b'%'
                     && descriptor[89] == b'/'
-                    && matches!(descriptor[90], b'@'..=b'C');
-                if descriptor[0] == 1 || (self.joliet && is_joliet) {
+                    && matches!(descriptor[90], b'@'..=b'C' | b'E');
+                if (self.joliet && is_joliet) || (!self.joliet && descriptor[0] == 1) {
                     return Ok(descriptor[156..190].to_vec());
                 }
                 if descriptor[0] == 255 {
