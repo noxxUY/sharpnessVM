@@ -42,6 +42,9 @@ enum Command {
         size: u64,
         #[arg(long)]
         version: Option<String>,
+        /// Kernel command line (default: Alpine's diskless init with a serial login).
+        #[arg(long)]
+        cmdline: Option<String>,
     },
     Ls {
         image: PathBuf,
@@ -64,6 +67,10 @@ fn parse_size(input: &str) -> std::result::Result<u64, String> {
         .and_then(|n| n.checked_mul(multiplier))
         .ok_or_else(|| format!("invalid size: {input}"))
 }
+
+/// Alpine diskless boot: the initramfs mounts the ESP (vda1), loads the kernel modules
+/// from `modloop-virt` on it and starts OpenRC with a login prompt on the serial console.
+const ALPINE_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,vfat,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
 
 fn main() -> Result<()> {
     match Args::parse().command {
@@ -90,13 +97,13 @@ fn main() -> Result<()> {
             let dir = fetch_alpine("guest/alpine", version.as_deref())?;
             println!("Alpine netboot files cached in {}", dir.display());
         }
-        Command::AlpineImage { out, size, version } => {
+        Command::AlpineImage { out, size, version, cmdline } => {
             let dir = fetch_alpine("guest/alpine", version.as_deref())?;
             let mut spec = BootDiskSpec::new(out, size);
             spec.kernel = Some(dir.join("vmlinuz-virt"));
             spec.initrd = Some(dir.join("initramfs-virt"));
             spec.modloop = Some(dir.join("modloop-virt"));
-            spec.cmdline = "console=ttyS0,115200 rdinit=/bin/sh modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk".into();
+            spec.cmdline = cmdline.unwrap_or_else(|| ALPINE_CMDLINE.into());
             create_boot_disk(&spec)?;
         }
         Command::Ls { image, path } => {

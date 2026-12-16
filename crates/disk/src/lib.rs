@@ -415,6 +415,10 @@ pub fn create_boot_disk(spec: &BootDiskSpec) -> anyhow::Result<()> {
     }
     if let Some(modloop) = &spec.modloop {
         copy_host_file(&root, "\\alpine\\modloop-virt", modloop)?;
+        // Alpine's initramfs (nlplug-findfs) only accepts a device as boot media if it
+        // finds a `.boot_repository` marker; an empty `apks` repository satisfies it.
+        let apks = ensure_dir(&root, "apks")?;
+        apks.create_file(".boot_repository")?;
     }
     drop(cfg_dir);
     drop(root);
