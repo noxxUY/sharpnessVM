@@ -74,7 +74,7 @@ fn parse_size(input: &str) -> std::result::Result<u64, String> {
 }
 
 /// ISO boot modules plus the ESP boot media and serial console used by SharpnessVM.
-const ALPINE_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
+const ALPINE_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
 const NETBOOT_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,vfat,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
 
 fn main() -> Result<()> {
