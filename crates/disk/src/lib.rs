@@ -12,6 +12,337 @@ struct ReleaseRecord {
     sha256: String,
 }
 
+#[derive(serde::Deserialize)]
+struct IsoReleaseRecord {
+    flavor: String,
+    version: String,
+    file: String,
+    sha256: String,
+}
+
+/// Downloads and verifies the official Alpine virt ISO, caching it by full version.
+pub fn fetch_alpine_iso(
+    dest_dir: impl AsRef<Path>,
+    version: Option<&str>,
+) -> anyhow::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    const ROOT: &str = "https://dl-cdn.alpinelinux.org/alpine";
+    let yaml = ureq::get(&format!(
+        "{ROOT}/latest-stable/releases/x86_64/latest-releases.yaml"
+    ))
+    .call()?
+    .body_mut()
+    .read_to_string()?;
+    let releases: Vec<IsoReleaseRecord> = serde_yaml::from_str(&yaml)?;
+    let latest = releases
+        .iter()
+        .find(|r| r.flavor == "alpine-virt")
+        .ok_or_else(|| anyhow::anyhow!("latest-releases.yaml has no Alpine virt record"))?;
+    let requested = version.unwrap_or(&latest.version);
+    anyhow::ensure!(
+        requested.split('.').count() == 3 && requested.split('.').all(|n| n.parse::<u32>().is_ok()),
+        "version must be a full release version such as 3.25.1"
+    );
+    let rec = releases
+        .iter()
+        .find(|r| r.flavor == "alpine-virt" && requested == r.version);
+    let file_name = rec
+        .map(|r| r.file.clone())
+        .unwrap_or_else(|| format!("alpine-virt-{requested}-x86_64.iso"));
+    let branch = requested.split('.').take(2).collect::<Vec<_>>().join(".");
+    let url = format!("{ROOT}/v{branch}/releases/x86_64/{file_name}");
+    let expected_sha = if let Some(r) = rec {
+        r.sha256.clone()
+    } else {
+        let mut reader = ureq::get(&format!("{url}.sha256"))
+            .call()?
+            .into_parts()
+            .1
+            .into_reader();
+        let mut contents = String::new();
+        reader.read_to_string(&mut contents)?;
+        contents
+            .split_whitespace()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("empty SHA-256 sidecar for {file_name}"))?
+            .to_owned()
+    };
+    let out_dir = dest_dir.as_ref().join(requested);
+    let out = out_dir.join(&file_name);
+    if out.is_file()
+        && std::fs::read_to_string(out_dir.join(".verified-iso-sha256"))
+            .is_ok_and(|sha| sha.trim().eq_ignore_ascii_case(&expected_sha))
+    {
+        return Ok(out);
+    }
+    std::fs::create_dir_all(&out_dir)?;
+    let _ = std::fs::remove_file(out_dir.join(".verified-iso-sha256"));
+    let mut response = ureq::get(&url).call()?.into_parts().1.into_reader();
+    let tmp = out.with_extension("iso.download");
+    let result = (|| -> anyhow::Result<()> {
+        let mut file = File::create(&tmp)?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 128 * 1024];
+        loop {
+            let n = response.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            file.write_all(&buf[..n])?;
+        }
+        file.sync_all()?;
+        anyhow::ensure!(
+            format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(&expected_sha),
+            "Alpine virt ISO SHA-256 mismatch"
+        );
+        std::fs::rename(&tmp, &out)?;
+        std::fs::write(out_dir.join(".verified-iso-sha256"), &expected_sha)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result?;
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+struct IsoEntry {
+    name: String,
+    extent: u32,
+    size: u32,
+    directory: bool,
+}
+
+/// Small ISO9660 reader for the plain ISO9660/Joliet directory structures used by Alpine.
+struct Iso9660 {
+    file: File,
+    joliet: bool,
+}
+
+impl Iso9660 {
+    fn open(path: &Path) -> anyhow::Result<Self> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = File::open(path)?;
+        let mut primary_root = None;
+        let mut joliet_root = None;
+        for sector in 16..=64u64 {
+            file.seek(SeekFrom::Start(sector * 2048))?;
+            let mut pvd = [0u8; 2048];
+            file.read_exact(&mut pvd)?;
+            if &pvd[1..6] != b"CD001" {
+                continue;
+            }
+            match pvd[0] {
+                1 => primary_root = Some(pvd[156..190].to_vec()),
+                2 if pvd[88] == b'%'
+                    && pvd[89] == b'/'
+                    && matches!(pvd[90], b'@'..=b'C' | b'E') =>
+                {
+                    joliet_root = Some(pvd[156..190].to_vec())
+                }
+                255 => break,
+                _ => {}
+            }
+        }
+        let (root, use_joliet) = if let Some(root) = joliet_root {
+            (root, true)
+        } else {
+            (
+                primary_root
+                    .ok_or_else(|| anyhow::anyhow!("ISO has no primary volume descriptor"))?,
+                false,
+            )
+        };
+        let root = parse_iso_record(&root, use_joliet)?;
+        anyhow::ensure!(root.directory, "ISO root record is not a directory");
+        Ok(Self {
+            file,
+            joliet: use_joliet,
+        })
+    }
+
+    fn children(&mut self, dir: &IsoEntry) -> anyhow::Result<Vec<IsoEntry>> {
+        use std::io::{Read, Seek, SeekFrom};
+        anyhow::ensure!(dir.directory, "ISO path component is not a directory");
+        self.file
+            .seek(SeekFrom::Start(u64::from(dir.extent) * 2048))?;
+        let mut data = vec![0; dir.size as usize];
+        self.file.read_exact(&mut data)?;
+        let mut entries = Vec::new();
+        let mut offset = 0;
+        while offset < data.len() {
+            let length = data[offset] as usize;
+            if length == 0 {
+                offset = ((offset / 2048) + 1) * 2048;
+                continue;
+            }
+            anyhow::ensure!(
+                length >= 34 && offset + length <= data.len(),
+                "invalid ISO directory record"
+            );
+            let entry = parse_iso_record(&data[offset..offset + length], self.joliet)?;
+            if entry.name != "." && entry.name != ".." {
+                entries.push(entry);
+            }
+            offset += length;
+        }
+        Ok(entries)
+    }
+
+    fn find(&mut self, path: &str) -> anyhow::Result<IsoEntry> {
+        let mut dir = parse_iso_record(&self.root_record()?, self.joliet)?;
+        for component in path.trim_matches('/').split('/') {
+            let children = self.children(&dir)?;
+            let next = children
+                .iter()
+                .find(|entry| {
+                    entry
+                        .name
+                        .split(';')
+                        .next()
+                        .unwrap_or(&entry.name)
+                        .eq_ignore_ascii_case(component)
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "ISO path not found: /{path} (missing {component}; entries: {})",
+                        children
+                            .iter()
+                            .map(|entry| entry.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?;
+            dir = next;
+        }
+        Ok(dir)
+    }
+
+    fn root_record(&mut self) -> anyhow::Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        for sector in 16..=64u64 {
+            self.file.seek(SeekFrom::Start(sector * 2048))?;
+            let mut descriptor = [0u8; 2048];
+            self.file.read_exact(&mut descriptor)?;
+            if &descriptor[1..6] == b"CD001" {
+                let is_joliet = descriptor[0] == 2
+                    && descriptor[88] == b'%'
+                    && descriptor[89] == b'/'
+                    && matches!(descriptor[90], b'@'..=b'C' | b'E');
+                if (self.joliet && is_joliet) || (!self.joliet && descriptor[0] == 1) {
+                    return Ok(descriptor[156..190].to_vec());
+                }
+                if descriptor[0] == 255 {
+                    break;
+                }
+            }
+        }
+        anyhow::bail!("ISO root directory descriptor is missing")
+    }
+
+    fn copy_file(&mut self, entry: &IsoEntry, dest: &Path) -> anyhow::Result<()> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        anyhow::ensure!(!entry.directory, "ISO source is a directory");
+        self.file
+            .seek(SeekFrom::Start(u64::from(entry.extent) * 2048))?;
+        let mut out = File::create(dest)?;
+        let mut remaining = entry.size as u64;
+        let mut buf = [0u8; 128 * 1024];
+        while remaining > 0 {
+            let count = remaining.min(buf.len() as u64) as usize;
+            let n = self.file.read(&mut buf[..count])?;
+            anyhow::ensure!(n > 0, "unexpected end of ISO file");
+            out.write_all(&buf[..n])?;
+            remaining -= n as u64;
+        }
+        out.sync_all()?;
+        Ok(())
+    }
+
+    fn extract_tree(&mut self, entry: &IsoEntry, host: &Path) -> anyhow::Result<()> {
+        if entry.directory {
+            std::fs::create_dir_all(host)?;
+            for child in self.children(entry)? {
+                let name = child.name.split(';').next().unwrap_or(&child.name);
+                self.extract_tree(&child, &host.join(name))?;
+            }
+        } else {
+            if let Some(parent) = host.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            self.copy_file(entry, host)?;
+        }
+        Ok(())
+    }
+}
+
+/// Extracts the boot payload, APK repository, and release metadata from an Alpine ISO.
+pub fn extract_alpine_iso(
+    iso_path: impl AsRef<Path>,
+    dest_dir: impl AsRef<Path>,
+) -> anyhow::Result<PathBuf> {
+    let dest = dest_dir.as_ref();
+    if dest.join("apks/x86_64/APKINDEX.tar.gz").is_file()
+        && dest.join("boot/vmlinuz-virt").is_file()
+        && dest.join("boot/initramfs-virt").is_file()
+        && dest.join("boot/modloop-virt").is_file()
+    {
+        return Ok(dest.to_path_buf());
+    }
+    std::fs::create_dir_all(dest)?;
+    let mut iso = Iso9660::open(iso_path.as_ref())?;
+    for path in [
+        "boot/vmlinuz-virt",
+        "boot/initramfs-virt",
+        "boot/modloop-virt",
+        "apks",
+    ] {
+        let entry = iso.find(path)?;
+        iso.extract_tree(&entry, &dest.join(path))?;
+    }
+    if let Ok(release) = iso.find(".alpine-release") {
+        iso.copy_file(&release, &dest.join(".alpine-release"))?;
+    }
+    anyhow::ensure!(
+        dest.join("apks/x86_64/APKINDEX.tar.gz").is_file(),
+        "Alpine ISO APK repository index is missing"
+    );
+    Ok(dest.to_path_buf())
+}
+
+fn parse_iso_record(record: &[u8], joliet: bool) -> anyhow::Result<IsoEntry> {
+    anyhow::ensure!(
+        record.len() >= 34 && record[0] as usize <= record.len(),
+        "invalid ISO record"
+    );
+    let name_len = record[32] as usize;
+    anyhow::ensure!(33 + name_len <= record.len(), "invalid ISO filename record");
+    let raw = &record[33..33 + name_len];
+    let name = if raw == [0] {
+        ".".to_owned()
+    } else if raw == [1] {
+        "..".to_owned()
+    } else if joliet {
+        String::from_utf16(
+            &raw.chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>(),
+        )?
+    } else {
+        String::from_utf8_lossy(raw).into_owned()
+    };
+    Ok(IsoEntry {
+        name,
+        extent: u32::from_le_bytes(record[2..6].try_into().unwrap()),
+        size: u32::from_le_bytes(record[10..14].try_into().unwrap()),
+        directory: record[25] & 2 != 0,
+    })
+}
+
 /// Downloads and verifies the official Alpine netboot release archive, caching its boot files.
 pub fn fetch_alpine(dest_dir: impl AsRef<Path>, version: Option<&str>) -> anyhow::Result<PathBuf> {
     use sha2::{Digest, Sha256};
@@ -285,6 +616,8 @@ pub struct BootDiskSpec {
     pub kernel: Option<PathBuf>,
     pub initrd: Option<PathBuf>,
     pub modloop: Option<PathBuf>,
+    /// A directory containing an `apks` tree and optional `.alpine-release`.
+    pub alpine_root: Option<PathBuf>,
     pub kernel_esp_path: String,
     pub initrd_esp_path: String,
     pub cmdline: String,
@@ -302,6 +635,7 @@ impl BootDiskSpec {
             kernel_esp_path: "\\alpine\\vmlinuz-virt".into(),
             initrd_esp_path: "\\alpine\\initramfs-virt".into(),
             modloop: None,
+            alpine_root: None,
             cmdline: String::new(),
             linux_partition: true,
         }
@@ -350,6 +684,13 @@ pub fn create_boot_disk(spec: &BootDiskSpec) -> anyhow::Result<()> {
     }
     if let Some(p) = &spec.modloop {
         anyhow::ensure!(p.is_file(), "modloop does not exist: {}", p.display());
+    }
+    if let Some(root) = &spec.alpine_root {
+        anyhow::ensure!(
+            root.join("apks/x86_64/APKINDEX.tar.gz").is_file(),
+            "Alpine APK repository index missing from {}",
+            root.display()
+        );
     }
     if let Some(parent) = spec.path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -420,6 +761,14 @@ pub fn create_boot_disk(spec: &BootDiskSpec) -> anyhow::Result<()> {
         let apks = ensure_dir(&root, "apks")?;
         apks.create_file(".boot_repository")?;
     }
+    if let Some(alpine_root) = &spec.alpine_root {
+        let apks = alpine_root.join("apks");
+        copy_host_tree(&root, "\\apks", &apks)?;
+        let release = alpine_root.join(".alpine-release");
+        if release.is_file() {
+            copy_host_file(&root, "\\.alpine-release", &release)?;
+        }
+    }
     drop(cfg_dir);
     drop(root);
     drop(fs);
@@ -483,6 +832,33 @@ fn copy_host_file<T: fatfs::ReadWriteSeek>(
     let mut output = dir.create_file(name)?;
     io::copy(&mut input, &mut output)?;
     output.flush()?;
+    Ok(())
+}
+
+fn copy_host_tree<T: fatfs::ReadWriteSeek>(
+    root: &fatfs::Dir<'_, T>,
+    dest: &str,
+    source: &Path,
+) -> anyhow::Result<()> {
+    let target = ensure_dir(root, dest)?;
+    for item in std::fs::read_dir(source)? {
+        let item = item?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        let path = item.path();
+        if path.is_dir() {
+            copy_host_tree(
+                root,
+                &format!("{}\\{}", dest.trim_end_matches('\\'), name),
+                &path,
+            )?;
+        } else {
+            let mut input = File::open(path)?;
+            let mut output = target.create_file(&name)?;
+            io::copy(&mut input, &mut output)?;
+            use std::io::Write;
+            output.flush()?;
+        }
+    }
     Ok(())
 }
 
@@ -655,6 +1031,62 @@ fn set_sparse(file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn iso_record(name: &[u8], extent: u32, size: u32, directory: bool) -> Vec<u8> {
+        let len = 33 + name.len() + usize::from(name.len() % 2 == 0);
+        let mut record = vec![0; len];
+        record[0] = len as u8;
+        record[2..6].copy_from_slice(&extent.to_le_bytes());
+        record[6..10].copy_from_slice(&extent.to_be_bytes());
+        record[10..14].copy_from_slice(&size.to_le_bytes());
+        record[14..18].copy_from_slice(&size.to_be_bytes());
+        record[25] = if directory { 2 } else { 0 };
+        record[28..30].copy_from_slice(&1u16.to_le_bytes());
+        record[30..32].copy_from_slice(&1u16.to_be_bytes());
+        record[32] = name.len() as u8;
+        record[33..33 + name.len()].copy_from_slice(name);
+        record
+    }
+
+    #[test]
+    fn reads_directory_and_file_from_minimal_iso9660_image() {
+        use std::io::{Seek, SeekFrom, Write};
+        let path = std::env::temp_dir().join(format!("sharpnessvm-iso-{}.iso", std::process::id()));
+        let mut bytes = vec![0; 21 * 2048];
+        let pvd = &mut bytes[16 * 2048..17 * 2048];
+        pvd[0] = 1;
+        pvd[1..6].copy_from_slice(b"CD001");
+        pvd[6] = 1;
+        let root = iso_record(&[0], 19, 2048, true);
+        pvd[156..156 + root.len()].copy_from_slice(&root);
+        let term = &mut bytes[17 * 2048..18 * 2048];
+        term[0] = 255;
+        term[1..6].copy_from_slice(b"CD001");
+        term[6] = 1;
+        let directory = &mut bytes[19 * 2048..20 * 2048];
+        let dot = iso_record(&[0], 19, 2048, true);
+        let dotdot = iso_record(&[1], 19, 2048, true);
+        let file = iso_record(b"HELLO.TXT;1", 20, 5, false);
+        let mut offset = 0;
+        for record in [&dot, &dotdot, &file] {
+            directory[offset..offset + record.len()].copy_from_slice(record);
+            offset += record.len();
+        }
+        bytes[20 * 2048..20 * 2048 + 5].copy_from_slice(b"hello");
+        {
+            let mut out = File::create(&path).unwrap();
+            out.write_all(&bytes).unwrap();
+            out.seek(SeekFrom::Start(0)).unwrap();
+        }
+        let mut iso = Iso9660::open(&path).unwrap();
+        let entry = iso.find("hello.txt").unwrap();
+        let extracted = path.with_extension("txt");
+        iso.copy_file(&entry, &extracted).unwrap();
+        assert_eq!(std::fs::read(&extracted).unwrap(), b"hello");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(extracted).unwrap();
+    }
+
     #[test]
     fn positioned_io_and_read_only() {
         let path = std::env::temp_dir().join(format!("sharpnessvm-raw-{}.img", std::process::id()));

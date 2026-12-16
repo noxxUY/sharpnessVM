@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use disk::{BootDiskSpec, create_boot_disk, fetch_alpine, list_esp};
+use disk::{
+    BootDiskSpec, create_boot_disk, extract_alpine_iso, fetch_alpine, fetch_alpine_iso, list_esp,
+};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -45,6 +47,9 @@ enum Command {
         /// Kernel command line (default: Alpine's diskless init with a serial login).
         #[arg(long)]
         cmdline: Option<String>,
+        /// Use the smaller Alpine netboot payload instead of the offline virt ISO.
+        #[arg(long)]
+        netboot: bool,
     },
     Ls {
         image: PathBuf,
@@ -68,9 +73,9 @@ fn parse_size(input: &str) -> std::result::Result<u64, String> {
         .ok_or_else(|| format!("invalid size: {input}"))
 }
 
-/// Alpine diskless boot: the initramfs mounts the ESP (vda1), loads the kernel modules
-/// from `modloop-virt` on it and starts OpenRC with a login prompt on the serial console.
-const ALPINE_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,vfat,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
+/// ISO boot modules plus the ESP boot media and serial console used by SharpnessVM.
+const ALPINE_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
+const NETBOOT_CMDLINE: &str = "console=ttyS0,115200 modules=loop,squashfs,sd-mod,vfat,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
 
 fn main() -> Result<()> {
     match Args::parse().command {
@@ -97,13 +102,32 @@ fn main() -> Result<()> {
             let dir = fetch_alpine("guest/alpine", version.as_deref())?;
             println!("Alpine netboot files cached in {}", dir.display());
         }
-        Command::AlpineImage { out, size, version, cmdline } => {
-            let dir = fetch_alpine("guest/alpine", version.as_deref())?;
+        Command::AlpineImage {
+            out,
+            size,
+            version,
+            cmdline,
+            netboot,
+        } => {
             let mut spec = BootDiskSpec::new(out, size);
-            spec.kernel = Some(dir.join("vmlinuz-virt"));
-            spec.initrd = Some(dir.join("initramfs-virt"));
-            spec.modloop = Some(dir.join("modloop-virt"));
-            spec.cmdline = cmdline.unwrap_or_else(|| ALPINE_CMDLINE.into());
+            if netboot {
+                let dir = fetch_alpine("guest/alpine", version.as_deref())?;
+                spec.kernel = Some(dir.join("vmlinuz-virt"));
+                spec.initrd = Some(dir.join("initramfs-virt"));
+                spec.modloop = Some(dir.join("modloop-virt"));
+                spec.cmdline = cmdline.unwrap_or_else(|| NETBOOT_CMDLINE.into());
+            } else {
+                let iso = fetch_alpine_iso("guest/alpine", version.as_deref())?;
+                let version_dir = iso.parent().context("ISO cache has no version directory")?;
+                let root = extract_alpine_iso(&iso, version_dir.join("iso-root"))?;
+                spec.kernel = Some(root.join("boot/vmlinuz-virt"));
+                spec.initrd = Some(root.join("boot/initramfs-virt"));
+                spec.modloop = Some(root.join("boot/modloop-virt"));
+                spec.alpine_root = Some(root);
+                spec.kernel_esp_path = "\\alpine\\vmlinuz-virt".into();
+                spec.initrd_esp_path = "\\alpine\\initramfs-virt".into();
+                spec.cmdline = cmdline.unwrap_or_else(|| ALPINE_CMDLINE.into());
+            }
             create_boot_disk(&spec)?;
         }
         Command::Ls { image, path } => {
