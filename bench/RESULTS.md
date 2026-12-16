@@ -13,7 +13,7 @@ Cómo repetirlo: [`README.md`](README.md). Números crudos: [`results/2026-12-16
 | **Memoria** | Empate | Cada una gana algunas pruebas; diferencias chicas |
 | **Disco** | SharpnessVM, por mucho | Entre 1,6 y 45 veces más rápido según la prueba |
 | **Red (descarga de internet)** | Empate | 5,90 s vs 5,86 s; la conexión es el límite |
-| **Compilar un programa** | VirtualBox | 9,1 s contra 12,6 s: VirtualBox **28 % más rápido** |
+| **Compilar un programa** | SharpnessVM | 9,0 s contra 11,1 s con las dos recién arrancadas: **19 % más rápido** (ver nota) |
 | **Estabilidad** | SharpnessVM | VirtualBox se congeló varias veces durante las pruebas; SharpnessVM nunca |
 
 ## Qué se comparó
@@ -110,12 +110,21 @@ Empate: el límite es la conexión a internet, no la VM. La red interna de Sharp
 
 | | SharpnessVM | VirtualBox |
 |---|---|---|
-| Compilación | 12,6 (12,5–12,9) | **9,1** (9,0–11,9) |
+| Compilación, VM recién arrancada (9 mediciones cada una, alternadas) | **9,0** (8,7–9,3) | 11,1 (9,9–13,4) |
+| Corrida principal (ver abajo por qué no sirve para comparar) | 12,6 (12,5–12,9) | 9,1 (9,0–11,9) |
 
-**Acá perdemos.** Todavía no sabemos por qué. Compilar crea cientos de procesos cortos que piden y sueltan memoria, y
-las CPUs se avisan entre sí todo el tiempo. Sospechamos que eso hace "salir" a la CPU virtual hacia nuestro programa
-más seguido que en las otras pruebas, y que en ese camino VirtualBox es más eficiente. Es lo próximo a investigar (ver
-abajo).
+**Ganamos por 19 %, y con resultados mucho más parejos.** La primera versión de este informe decía lo contrario, y
+estaba mal medido. En la corrida principal VirtualBox hizo cada parte en una VM recién arrancada (porque se colgaba en
+las sesiones largas), mientras que SharpnessVM hizo todo seguido y compiló al final, después de 15 minutos de pruebas.
+Repetimos la compilación con el mismo método para las dos, alternando entre una y otra. Detalle y datos crudos:
+[`results/2026-12-16/compile-recheck/`](results/2026-12-16/compile-recheck/).
+
+Lo que también vimos:
+- Mientras compila, la CPU virtual casi no "sale" hacia nuestro programa (unas 550 veces por segundo, casi todas por la
+  consola). No hay costo escondido ahí.
+- **Queda una cosa abierta:** en una sesión larga, después de las pruebas de CPU y memoria, SharpnessVM compila más
+  lento (10–12,6 s). Descartamos el calor del procesador y las "páginas grandes" de Linux. No sabemos si a VirtualBox le
+  pasaría lo mismo, porque en sesiones largas se colgaba.
 
 ## Mejora encontrada durante el benchmark
 
@@ -151,6 +160,9 @@ reparte por su cuenta y pueden caer en los mismos núcleos.
 
 - **Gráficos:** nada. Ninguna de las dos tiene aceleración 3D en esta prueba.
 - **Windows como invitado:** solo Linux.
+- **Sesiones distintas:** VirtualBox hizo cada parte en una VM recién arrancada y SharpnessVM todo en una sesión. Para
+  la compilación eso cambiaba el resultado y la volvimos a medir (arriba). Para CPU y memoria no influye, porque son
+  las primeras pruebas de la sesión. Para disco y red tampoco: lo probamos midiendo la compilación después de cada una.
 - **Una sola PC y un solo día.** Otra PC (sobre todo Intel) puede dar otros números.
 - **El disco usa la caché de Windows en las dos VMs.** Sin caché, los números absolutos bajarían en las dos.
 - **Latencia del disco:** mostramos solo la media. El percentil 99 que guarda `fio` mide una parte del camino que en
@@ -158,7 +170,7 @@ reparte por su cuenta y pueden caer en los mismos núcleos.
 
 ## Próximos pasos sugeridos
 
-1. Investigar por qué compilar es 28 % más lento que en VirtualBox: contar las salidas de la CPU virtual durante la
-   compilación (`SHARPNESSVM_STATS=1`) y atacar la más frecuente.
+1. Averiguar por qué SharpnessVM compila más lento al final de una sesión larga (después de las pruebas de CPU y
+   memoria) que recién arrancada.
 2. Que varias SharpnessVM en procesos distintos no compitan por los mismos núcleos.
 3. Medir sin caché de Windows (`FILE_FLAG_NO_BUFFERING`) para ver el SSD real.
