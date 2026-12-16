@@ -2,6 +2,7 @@
 #![no_main]
 extern crate alloc;
 
+mod acpi_setup;
 mod boot;
 mod console;
 mod cpu;
@@ -105,6 +106,9 @@ pub extern "C" fn fw_main() -> ! {
     let mut head = [0u8; 4];
     esp.fs.read_at(&k, 0, &mut head).expect("read kernel");
     println!("kernel size {} bytes, header {:02x?}", k.size, head);
+
+    let rsdp = acpi_setup::install(&plat);
+    println!("ACPI: RSDP at {rsdp:#x}");
 
     println!("firmware: nothing more to do yet, halting");
     port::outb(0x501, 0);
