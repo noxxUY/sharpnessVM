@@ -1,13 +1,13 @@
 # `disk` crate
 
-`sharpnessvm-disk` creates raw GPT images with a FAT32 EFI System Partition and fetches Alpine's x86_64 virt netboot payload.
+`sharpnessvm-disk` creates raw GPT images with a FAT32 EFI System Partition. `alpine-image` downloads Alpine's x86_64 virt ISO, verifies its SHA-256 against `latest-releases.yaml` (or the versioned `.sha256` sidecar), and caches it in `guest/alpine/<version>/`.
 
-Alpine's `latest-releases.yaml` publishes a SHA-256 for the `alpine-netboot` archive. Fetching the latest stable version verifies that complete archive before extracting `vmlinuz-virt`, `initramfs-virt`, and `modloop-virt`. For an explicitly requested older version absent from that YAML, the tool reads and verifies the versioned archive's `.sha256` sidecar. Both checksums are fetched over HTTPS from the official Alpine mirror; they are integrity checks, not independent signature verification. Alpine publishes no checksum sidecars for the individual files inside the versioned netboot directory.
+The ISO reader supports ISO9660 and Joliet directory names. The image includes the ISO's kernel, initramfs, modloop, full `apks/` repository, and `.alpine-release` when present. `--netboot` retains the smaller netboot archive path, which does not include the offline package repository.
 
-The Alpine image cmdline uses `console=ttyS0,115200 rdinit=/bin/sh` to open a shell directly from the initramfs without requiring guest networking or an APK repository. It also passes the virtio and storage module list used by Alpine's netboot setup. The modloop is stored on the ESP for later normal diskless boot configuration.
+The default Alpine ISO cmdline is `console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt`. It follows the ISO's `boot/grub/grub.cfg` module list and adds virtio storage modules, the ESP boot-media location, and SharpnessVM's serial console. Alpine's initramfs finds the offline APK repository on the ESP and starts OpenRC with a root `login:` prompt.
 
 ```powershell
-cargo run -p disk -- fetch-alpine
 cargo run -p disk -- alpine-image --out vms/alpine.img
+cargo run -p disk -- alpine-image --out vms/alpine-netboot.img --netboot
 cargo run -p disk -- ls vms/alpine.img '\alpine'
 ```
