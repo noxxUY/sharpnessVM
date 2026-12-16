@@ -369,6 +369,15 @@ impl<H: Hypervisor> Machine<H> {
         let vcpus = (0..cfg.cpus).map(|i| vm.create_vcpu(i)).collect::<hv::Result<Vec<_>>>()?;
         let kickers: Vec<_> = vcpus.iter().map(|v| v.kicker()).collect();
         control.set_on_stop(move || kickers.iter().for_each(|k| k.kick()));
+        {
+            // A paused guest should not see the pause as lost time.
+            let vm = vm.clone();
+            control.set_on_pause(move |paused| {
+                if let Err(e) = vm.set_time_frozen(paused) {
+                    log::warn!("could not {} the guest clock: {e}", if paused { "freeze" } else { "restart" });
+                }
+            });
+        }
 
         Ok(Self {
             vm,
@@ -427,6 +436,8 @@ impl<H: Hypervisor> Machine<H> {
             .enumerate()
             .map(|(i, vcpu)| {
                 let (pio, mmio, fast, control) = (self.pio.clone(), self.mmio.clone(), self.fast_mmio.clone(), self.control.clone());
+                // counted before the thread starts, so a pause right away waits for it too
+                control.vcpu_started();
                 thread::Builder::new()
                     .name(format!("vcpu{i}"))
                     .spawn(move || {
@@ -434,6 +445,7 @@ impl<H: Hypervisor> Machine<H> {
                         if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control) {
                             control.request_stop(StopReason::Error(format!("vcpu{i}: {e:#}")));
                         }
+                        control.vcpu_exited();
                     })
                     .expect("spawn vcpu thread")
             })
@@ -483,6 +495,10 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &F
     let started = std::time::Instant::now();
     let result = (|| -> Result<()> {
     while !control.is_stopped() {
+        control.park_if_paused();
+        if control.is_stopped() {
+            break;
+        }
         let exit = vcpu.run().with_context(|| format!("vcpu{index} run"))?;
         let t0 = stats_on.then(std::time::Instant::now);
         let key = stats_on.then(|| ExitStats::key(&exit));
@@ -540,6 +556,9 @@ fn pit_loop(pit: &Mutex<devices::pit::Pit>, irq: &dyn InterruptSink, control: &V
     // 1 ms scheduler granularity so periodic PIT interrupts are not 15.6 ms apart.
     unsafe { windows::Win32::Media::timeBeginPeriod(1) };
     while !control.is_stopped() {
+        if control.wait_while_paused(Duration::from_millis(100)) {
+            continue;
+        }
         let now = Instant::now();
         let fire = pit.lock().unwrap().tick(now);
         if fire {

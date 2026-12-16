@@ -2581,6 +2581,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "chrono",
  "devices",
  "disk",
  "env_logger",
@@ -3485,6 +3486,7 @@ name = "library"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "devices",
  "disk",
  "serde",
