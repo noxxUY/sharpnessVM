@@ -4,6 +4,8 @@
 pub mod memory;
 pub mod output;
 
+pub use net::{HostFwd, UserNetConfig};
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -46,6 +48,8 @@ pub struct MachineConfig {
     pub doorbells: bool,
     /// Paravirtual clock/timer interfaces for the guest (see `hv::VmConfig`).
     pub enlightenments: bool,
+    /// Virtio-net NIC with user-mode NAT networking; `None` leaves the VM without a NIC.
+    pub net: Option<net::UserNetConfig>,
 }
 
 /// Doorbells backed by the hypervisor: one waiting host thread per armed address.
@@ -127,6 +131,8 @@ pub struct Machine<H: Hypervisor> {
     pit: Arc<Mutex<devices::pit::Pit>>,
     irq: Arc<dyn InterruptSink>,
     _memory: Arc<GuestMemory>,
+    /// Stops and joins the network worker when the machine is dropped.
+    _net: Option<net::NetHandle>,
 }
 
 fn shared(d: impl devices::Device + 'static) -> SharedDevice {
@@ -227,6 +233,16 @@ impl<H: Hypervisor> Machine<H> {
             }
             pci.lock().unwrap().add(Box::new(VirtioHandle::new(dev)));
         }
+        let net_handle = match cfg.net {
+            Some(net_cfg) => {
+                let mac = net_cfg.mac;
+                let (function, handle) = net::attach(mac, net_cfg, mem_access.clone(), irq.clone())
+                    .context("starting user-mode networking")?;
+                pci.lock().unwrap().add(Box::new(function));
+                Some(handle)
+            }
+            None => None,
+        };
         // 0xCF8 is a dword register but 0xCF9 is the reset port: claim 0xCF8 alone and 0xCFC..0xCFF.
         pio.insert(0xCF8, 1, shared(PciConfigIo(pci.clone())));
         pio.insert(0xCFC, 4, Arc::new(Mutex::new(PciConfigIoData(pci.clone()))));
@@ -256,6 +272,7 @@ impl<H: Hypervisor> Machine<H> {
             pit,
             irq,
             _memory: memory,
+            _net: net_handle,
         })
     }
 

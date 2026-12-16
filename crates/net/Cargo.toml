@@ -7,5 +7,7 @@ publish.workspace = true
 [dependencies]
 devices = { path = "../devices" }
 smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-dhcpv4"] }
+mio = { version = "1", features = ["os-poll", "net"] }
 thiserror = "2.0.21"
 log = "0.4.35"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper"] }

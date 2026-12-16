@@ -47,9 +47,35 @@ enum Command {
         /// Hide the Hyper-V enlightenments (paravirtual clock and timers) from the guest.
         #[arg(long)]
         no_enlightenments: bool,
+        /// Network backend: `user` (NAT in user mode, no admin rights, the default).
+        #[arg(long, default_value = "user", value_parser = ["user"])]
+        net: String,
+        /// Start the VM without a network card.
+        #[arg(long)]
+        no_net: bool,
+        /// Forward a host port to the guest: `tcp:127.0.0.1:2222-:22` (repeatable).
+        #[arg(long = "hostfwd", value_parser = parse_hostfwd)]
+        hostfwd: Vec<vmm::HostFwd>,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
+}
+
+/// `tcp:[hostaddr]:hostport-[guestaddr]:guestport`; the host address defaults to 127.0.0.1.
+fn parse_hostfwd(s: &str) -> Result<vmm::HostFwd, String> {
+    let bad = || format!("expected tcp:[hostaddr]:hostport-[guestaddr]:guestport, got '{s}'");
+    let rest = s.strip_prefix("tcp:").ok_or_else(|| format!("only tcp forwards are supported: '{s}'"))?;
+    let (host, guest) = rest.split_once('-').ok_or_else(bad)?;
+    let (haddr, hport) = host.rsplit_once(':').ok_or_else(bad)?;
+    let (gaddr, gport) = guest.rsplit_once(':').ok_or_else(bad)?;
+    let haddr: std::net::IpAddr = if haddr.is_empty() { [127, 0, 0, 1].into() } else { haddr.parse().map_err(|_| bad())? };
+    if !gaddr.is_empty() && gaddr != "10.0.2.15" {
+        return Err(format!("the guest address must be empty or 10.0.2.15: '{s}'"));
+    }
+    Ok(vmm::HostFwd {
+        host: std::net::SocketAddr::new(haddr, hport.parse().map_err(|_| bad())?),
+        guest_port: gport.parse().map_err(|_| bad())?,
+    })
 }
 
 fn parse_size(s: &str) -> Result<u64, String> {
@@ -82,7 +108,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, hostfwd } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -131,6 +157,7 @@ fn real_main() -> Result<i32> {
                             .collect(),
                         doorbells,
                         enlightenments: !no_enlightenments,
+                        net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
                     },
                 )?;
                 target.attach(machine.serial_input(), machine.control());

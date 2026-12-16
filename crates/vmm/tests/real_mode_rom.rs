@@ -62,6 +62,7 @@ fn real_mode_rom_prints_and_exits() {
             disks: vec![],
             doorbells: false,
             enlightenments: false,
+            net: None,
         },
     )
     .unwrap();

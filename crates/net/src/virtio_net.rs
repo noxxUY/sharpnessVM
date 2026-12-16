@@ -90,6 +90,8 @@ pub struct RxInjector(Arc<Mutex<VecDeque<Vec<u8>>>>);
 
 impl RxInjector {
     pub fn inject(&self, frame: Vec<u8>) { self.0.lock().unwrap().push_back(frame); }
+    /// Frames waiting for a free guest RX buffer.
+    pub fn pending(&self) -> usize { self.0.lock().unwrap().len() }
 }
 
 impl VirtioDevice for VirtioNet {
@@ -105,9 +107,11 @@ impl VirtioDevice for VirtioNet {
     }
 
     fn process_queue(&mut self, index: usize, queue: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
-        let rx_changed = self.rx(queue, mem);
-        let q_changed = if index == 1 { self.tx(queue, mem) } else { false };
-        rx_changed || q_changed
+        match index {
+            0 => self.rx(queue, mem),
+            1 => self.tx(queue, mem),
+            _ => false,
+        }
     }
 }
 
