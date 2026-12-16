@@ -467,14 +467,19 @@ impl Manager {
                 }
             }
             32 => {
+                // The kernel logs its command line right at the start; look for it in the whole history.
                 if let Some(rt) = rt {
-                    let text = rt.terminal.read(cx).screen_text();
-                    if text.contains("Kernel command line") && text.contains("entry=two") {
-                        println!("selftest: MENU_OK the second entry booted (kernel command line has entry=two)");
-                        self.stop(cx);
-                        st.stage = 3;
-                    } else if text.contains("Kernel command line") {
-                        fail("the kernel booted, but not the second entry", cx);
+                    let flat = rt.terminal.read(cx).full_text().replace('\n', "");
+                    if let Some(i) = flat.find("Kernel command line") {
+                        let line = flat.get(i..(i + 200).min(flat.len())).unwrap_or("");
+                        println!("selftest: {}", line.split("rdinit").next().unwrap_or(line).trim_end());
+                        if line.contains("entry=two") {
+                            println!("selftest: MENU_OK the second entry booted (the kernel command line has entry=two)");
+                            self.stop(cx);
+                            st.stage = 3;
+                        } else {
+                            fail("the kernel booted, but not the second entry", cx);
+                        }
                     } else if elapsed > Duration::from_secs(40) {
                         fail("the second entry did not boot", cx);
                     }

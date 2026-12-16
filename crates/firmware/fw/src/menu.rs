@@ -44,7 +44,12 @@ impl Screen {
 
     /// Number of text columns and rows.
     fn grid(&self) -> (usize, usize) {
-        (self.width / self.cell(), self.height / self.cell())
+        (self.width / self.cell(), self.height / self.row_height())
+    }
+
+    /// Text rows are 12 pixels (times the scale) apart: the 8x8 glyphs get breathing room.
+    fn row_height(&self) -> usize {
+        12 * self.scale
     }
 
     fn fill(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -57,7 +62,7 @@ impl Screen {
 
     fn glyph(&self, col: usize, row: usize, ch: u8, fg: u32, bg: u32) {
         let g = font8x8::legacy::BASIC_LEGACY[if ch < 0x80 { ch as usize } else { b'?' as usize }];
-        let (x0, y0, s) = (col * self.cell(), row * self.cell(), self.scale);
+        let (x0, y0, s) = (col * self.cell(), row * self.row_height() + 2 * self.scale, self.scale);
         for (gy, bits) in g.iter().enumerate() {
             for gx in 0..8 {
                 let color = if bits >> gx & 1 != 0 { fg } else { bg };
@@ -72,11 +77,11 @@ impl Screen {
         if row >= rows {
             return;
         }
-        self.fill(0, row * self.cell(), self.width, self.cell(), BG);
+        self.fill(0, row * self.row_height(), self.width, self.row_height(), BG);
         // The highlight bar spans the menu width, with a one-cell margin.
         let bar = bg != BG;
         if bar {
-            self.fill(2 * self.cell(), row * self.cell(), self.width.saturating_sub(4 * self.cell()), self.cell(), bg);
+            self.fill(2 * self.cell(), row * self.row_height(), self.width.saturating_sub(4 * self.cell()), self.row_height(), bg);
         }
         for (i, b) in text.bytes().enumerate() {
             if col + i >= cols {
@@ -109,7 +114,7 @@ fn draw_footer(scr: &Screen, count: usize, st: &MenuState, remaining_ms: Option<
     let row = 6 + count;
     scr.line(row, 3, "Up/Down or a number to choose, Enter to boot.", MUTED, BG);
     let text = match remaining_ms {
-        Some(ms) => format!("Booting entry {} in {} s... (any key stops the countdown)", st.sel + 1, ms.div_ceil(1000)),
+        Some(ms) => format!("Booting entry {} in {} s (any key stops)", st.sel + 1, ms.div_ceil(1000)),
         None => match st.typed {
             Some(n) => format!("Entry number: {n}_"),
             None => String::new(),
@@ -163,7 +168,7 @@ pub fn choose(items: &[Item], default: usize, timeout_ms: u32) -> usize {
                     crate::println!("  {} s...", secs);
                 }
                 if let Some(s) = &scr {
-                    draw_footer(s, items.len(), &st, Some((d - now).max(1)));
+                    draw_footer(s, items.len(), &st, Some(((d - now) / 1000).max(1)));
                 }
             }
             last_sec = secs;

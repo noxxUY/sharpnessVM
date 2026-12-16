@@ -165,8 +165,20 @@ impl TerminalView {
                 line.trim_end().to_string()
             })
             .collect::<Vec<_>>()
-            .join("
-")
+            .join("\n")
+    }
+
+    /// Scrollback plus the visible screen as text, oldest line first (for the self-test).
+    pub fn full_text(&self) -> String {
+        let grid = self.term.grid();
+        let top = -(grid.history_size() as i32);
+        (top..self.rows as i32)
+            .map(|r| {
+                let line: String = (0..self.cols).map(|c| grid[Line(r)][Column(c)].c).collect();
+                line.trim_end().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn focus_handle_pub(&self) -> FocusHandle {
