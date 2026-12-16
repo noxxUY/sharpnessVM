@@ -8,6 +8,7 @@
 //! (one per vCPU) without taking the device lock. Lock order: device → queue → MSI-X.
 
 pub mod blk;
+pub mod input;
 pub mod queue;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -370,6 +371,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
         let class = match ty {
             1 => 0x02_00_00, // network
             2 => 0x01_80_00, // mass storage (other)
+            18 => 0x09_80_00, // input device (other)
             _ => 0xFF_00_00,
         };
         PciIds { vendor: 0x1AF4, device: 0x1040 + ty, class, revision: 1, subsystem_vendor: 0x1AF4, subsystem: 0x1100 }
