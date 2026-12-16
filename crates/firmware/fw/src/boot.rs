@@ -22,8 +22,9 @@ core::arch::global_asm!(r#"
 _reset16:
     cli
     cld
-    // lgdt cs:[gdt_ptr]  (CS base is 0xFFFF0000 at reset, so the offset is the low 16 bits)
-    .byte 0x2e, 0x0f, 0x01, 0x16
+    // lgdt cs:[gdt_ptr] with a 32-bit operand size (0x66) so the full 32-bit base is loaded.
+    // CS base is 0xFFFF0000 at reset, so the offset is the low 16 bits.
+    .byte 0x66, 0x2e, 0x0f, 0x01, 0x16
     .word gdt_ptr - 0xFFFF0000
     mov eax, cr0
     or eax, 1

@@ -1,0 +1,11 @@
+[package]
+name = "fw-harness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Tiny WHP runner used only to test the firmware before the real VMM is available.
+[workspace]
+
+[dependencies]
+windows = { version = "0.62", features = ["Win32_System_Hypervisor", "Win32_System_Memory", "Win32_Foundation"] }

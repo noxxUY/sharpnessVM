@@ -33,6 +33,10 @@ pub extern "C" fn fw_main() -> ! {
         println!("  {:#012x} - {:#012x}", r.start, r.start + r.len);
     }
 
+    memory::init_map(&ram);
+    println!("memory map:");
+    memory::dump_map();
+
     println!("firmware: nothing more to do yet, halting");
     port::outb(0x501, 0);
     port::halt_forever()

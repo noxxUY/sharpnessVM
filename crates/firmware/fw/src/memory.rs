@@ -39,3 +39,45 @@ pub fn detect_ram() -> Vec<Range> {
     }
     ram
 }
+
+use crate::port::Global;
+use fwcore::memmap::*;
+
+pub static MAP: Global<Option<MemMap>> = Global::new(None);
+
+/// The global physical memory map (valid after `init_map`).
+pub fn map() -> &'static mut MemMap {
+    MAP.get().as_mut().expect("memory map not initialised")
+}
+
+/// Fixed firmware-owned RAM, see `boot.rs`: page tables/stack, image + bss, heap.
+pub const FW_REGIONS: [(u64, u64); 3] = [
+    (0x1_0000, 0x7_0000),                                   // tables + boot stack
+    (0x10_0000, 0x20_0000),                                 // firmware image (.text .. .bss)
+    (crate::heap::HEAP_BASE, crate::heap::HEAP_SIZE),       // heap
+];
+
+pub fn init_map(ram: &[Range]) {
+    let mut m = MemMap::new();
+    for r in ram {
+        m.add_ram(r.start, r.len);
+    }
+    m.set(0, 16, T_RESERVED, 0); // 0..64 KiB: real-mode leftovers
+    m.set(0xA_0000, 0x60, T_RESERVED, 0); // legacy VGA/option ROM/BIOS area
+    for &(start, len) in &FW_REGIONS {
+        m.set(start, len / PAGE, T_BS_DATA, ATTR_WB);
+    }
+    *MAP.get() = Some(m);
+}
+
+pub fn dump_map() {
+    for d in map().descs() {
+        crate::println!(
+            "  {:#012x}-{:#012x} {:>6} pages type={}",
+            d.start,
+            d.end() - 1,
+            d.pages,
+            d.ty
+        );
+    }
+}
