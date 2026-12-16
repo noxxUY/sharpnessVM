@@ -544,6 +544,42 @@ pub fn read_esp_file(image_path: impl AsRef<Path>, path: &str) -> anyhow::Result
     Ok(bytes)
 }
 
+/// Writes (or replaces) one file on the ESP of an existing image, creating the parent directories.
+pub fn put_esp_file(image_path: impl AsRef<Path>, dest: &str, data: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let img = RawImage::open(image_path, false)?;
+    let mut header = [0; 512];
+    img.read_at(&mut header, SECTOR)?;
+    anyhow::ensure!(
+        &header[..8] == b"EFI PART",
+        "image has no primary GPT header"
+    );
+    let entries_lba = u64::from_le_bytes(header[72..80].try_into().unwrap());
+    let mut entries = vec![0u8; 128 * 128];
+    img.read_at(&mut entries, entries_lba * SECTOR)?;
+    let entry = entries
+        .chunks_exact(128)
+        .find(|e| e[..16] == ESP_GUID)
+        .ok_or_else(|| anyhow::anyhow!("image has no EFI System Partition"))?;
+    let start = u64::from_le_bytes(entry[32..40].try_into().unwrap()) * SECTOR;
+    let end = u64::from_le_bytes(entry[40..48].try_into().unwrap()) * SECTOR;
+    let range = ImageRange {
+        file: img.file.try_clone()?,
+        start,
+        len: end - start + SECTOR,
+        pos: 0,
+    };
+    let fs = fatfs::FileSystem::new(range, fatfs::FsOptions::new())?;
+    let normalized = dest.trim_matches('\\');
+    let (parent, name) = normalized.rsplit_once('\\').unwrap_or(("", normalized));
+    let dir = ensure_dir(&fs.root_dir(), parent)?;
+    let mut file = dir.create_file(name)?;
+    file.truncate()?;
+    file.write_all(data)?;
+    file.flush()?;
+    Ok(())
+}
+
 /// A raw image backed by a file. Positioned I/O makes concurrent worker access safe.
 pub struct RawImage {
     file: File,
@@ -1160,6 +1196,16 @@ mod tests {
                 .unwrap();
         assert!(config.contains("kernel = \"\\\\alpine\\\\vmlinuz-virt\""));
         assert!(config.contains("cmdline = \"console=ttyS0,115200 rdinit=/bin/sh\""));
+        put_esp_file(&image_path, "\\tools\\startup.nsh", b"echo first").unwrap();
+        put_esp_file(&image_path, "\\tools\\startup.nsh", b"echo second, longer").unwrap();
+        assert_eq!(
+            read_esp_file(&image_path, "\\tools\\startup.nsh").unwrap(),
+            b"echo second, longer"
+        );
+        assert_eq!(
+            read_esp_file(&image_path, "\\alpine\\vmlinuz-virt").unwrap(),
+            b"kernel fixture"
+        );
         let img = RawImage::open(&image_path, true).unwrap();
         let mut mbr = [0u8; 512];
         img.read_at(&mut mbr, 0).unwrap();
