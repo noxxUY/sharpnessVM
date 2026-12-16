@@ -5,6 +5,9 @@ mod manager;
 mod runner;
 mod scancodes;
 mod screen;
+#[cfg(windows)]
+mod hook;
+mod hostkeys;
 mod terminal;
 
 use gpui::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
@@ -12,6 +15,15 @@ use gpui_component::Root;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // A panic must not leave the keyboard hook installed (the hook thread would outlive the UI).
+    #[cfg(windows)]
+    {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            hook::emergency_unhook();
+            previous(info);
+        }));
+    }
     let args: Vec<String> = std::env::args().collect();
     let fb_demo = args.iter().any(|a| a == "--fb-demo");
     let selftest = args.iter().position(|a| a == "--selftest").and_then(|i| args.get(i + 1)).cloned();

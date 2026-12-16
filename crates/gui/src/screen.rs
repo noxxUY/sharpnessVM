@@ -42,6 +42,15 @@ pub struct ScreenView {
     mouse_buttons: u8,
     wheel_acc: f32,
     focus: FocusHandle,
+    /// Whether the screen had keyboard focus the last time it rendered.
+    focused: bool,
+    /// Low-level keyboard hook while the keyboard is captured (see `hook.rs`).
+    #[cfg(windows)]
+    hook: Option<crate::hook::KeyboardHook>,
+    /// Why the hook could not be installed for the current focus.
+    hook_error: Option<String>,
+    /// The host key released the capture: drop keyboard focus on the next render.
+    pending_blur: bool,
     mode: Option<DisplayMode>,
     /// Last picture shown, tightly packed BGRX rows.
     raw: Vec<u8>,
@@ -93,6 +102,11 @@ impl ScreenView {
             mouse_buttons: 0,
             wheel_acc: 0.0,
             focus: cx.focus_handle(),
+            focused: false,
+            #[cfg(windows)]
+            hook: None,
+            hook_error: None,
+            pending_blur: false,
             mode: None,
             raw: Vec::new(),
             image: None,
@@ -166,6 +180,10 @@ impl ScreenView {
     }
 
     fn reset_input(&mut self) {
+        #[cfg(windows)]
+        {
+            self.hook = None; // its Drop releases whatever the old machine held
+        }
         self.pressed.clear();
         self.sent_shift = false;
         self.sent_ctrl = false;
@@ -317,8 +335,68 @@ impl ScreenView {
         true
     }
 
+    /// True while the low-level hook gives the guest the system key combinations too.
+    pub fn capturing(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.hook.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Installs or removes the keyboard hook to match the state: it is wanted exactly while the screen
+    /// has keyboard focus, its tab is showing, this program's window is in the foreground and a machine
+    /// is attached. Returns true if the state shown to the user changed.
+    #[cfg(windows)]
+    fn update_capture(&mut self) -> bool {
+        let want = self.focused && self.visible && self.ps2.is_some() && crate::hook::foreground_is_ours();
+        if !self.focused {
+            self.hook_error = None;
+        }
+        if !want {
+            return self.hook.take().is_some();
+        }
+        if self.hook.is_none() && self.hook_error.is_none() {
+            self.release_all(); // the name-based path must not leave keys down behind the hook's back
+            let Some(ps2) = self.ps2.clone() else { return false };
+            let send: crate::hook::SendKey = Arc::new(move |code, extended, down| ps2.key(code, extended, down));
+            match crate::hook::KeyboardHook::install(send) {
+                Ok(h) => self.hook = Some(h),
+                Err(e) => {
+                    log::warn!("keyboard capture unavailable: {e:#}");
+                    self.hook_error = Some(format!("{e:#}"));
+                }
+            }
+            return true;
+        }
+        let Some(h) = &self.hook else { return false };
+        if h.take_release_request() {
+            self.hook = None;
+            self.pending_blur = true;
+            return true;
+        }
+        if h.lost() {
+            self.hook = None; // comes back by itself when the window returns to the foreground
+            return true;
+        }
+        false
+    }
+
+    #[cfg(not(windows))]
+    fn update_capture(&mut self) -> bool {
+        false
+    }
+
     /// Timer step: types queued text, then refreshes the picture. Returns true if the view changed.
     fn tick(&mut self) -> bool {
+        let capture_changed = self.update_capture();
+        self.tick_picture() || capture_changed
+    }
+
+    fn tick_picture(&mut self) -> bool {
         if let Some(Action::Press(t)) = self.queue.pop_front() {
             self.set_shift(t.force_shift.unwrap_or(false));
             self.send(t.code, true);
@@ -414,7 +492,11 @@ impl Focusable for ScreenView {
 
 impl Render for ScreenView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending_blur) {
+            window.blur(cx);
+        }
         let focused = self.focus.is_focused(window);
+        self.focused = focused;
         if !focused && (!self.pressed.is_empty() || self.sent_shift || self.sent_ctrl || self.sent_alt) {
             self.release_all();
         }
@@ -475,7 +557,15 @@ impl Render for ScreenView {
 impl ScreenView {
     /// One line for the tab header.
     pub fn status(&self, focused: bool) -> String {
-        let hint = if focused { "teclado capturado · el mouse sigue al cursor" } else { "clic en la pantalla para usar el teclado · el mouse funciona sin capturar" };
+        let hint = if self.capturing() {
+            "teclado y teclas del sistema capturados · Ctrl derecho para soltar"
+        } else if focused && self.hook_error.is_some() {
+            "teclado capturado (sin Alt+Tab ni tecla Windows: no se pudo instalar el gancho) · el mouse sigue al cursor"
+        } else if focused {
+            "teclado capturado · el mouse sigue al cursor"
+        } else {
+            "clic en la pantalla para capturar el teclado (con Alt+Tab y la tecla Windows) · el mouse funciona sin capturar"
+        };
         match self.mode {
             Some(m) => format!("{}×{} · {:.0} fps · {hint}", m.width, m.height, self.fps),
             None => hint.to_string(),
