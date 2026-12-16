@@ -112,10 +112,7 @@ fn real_main() -> Result<i32> {
             let disks = disks
                 .iter()
                 .map(|p| {
-                    let f = std::fs::OpenOptions::new()
-                        .read(true)
-                        .write(!read_only)
-                        .open(p)
+                    let f = devices::virtio::blk::FileBackend::open(p, read_only, cpus as usize)
                         .with_context(|| format!("opening disk {}", p.display()))?;
                     Ok(vmm::DiskConfig { backend: std::sync::Arc::new(f), read_only })
                 })

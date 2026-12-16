@@ -2,14 +2,19 @@
 //!
 //! BAR4 (64-bit, 32 KiB) layout:
 //! `0x0000` common cfg · `0x1000` ISR · `0x2000` device cfg · `0x3000` notify · `0x4000` MSI-X table · `0x5000` PBA
+//!
+//! Locking: each queue has its own lock, and the MSI-X state another, so devices that
+//! provide a [`QueueProcessor`] handle notifications for different queues in parallel
+//! (one per vCPU) without taking the device lock. Lock order: device → queue → MSI-X.
 
 pub mod blk;
 pub mod queue;
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::bus::{from_u64, to_u64};
-use crate::irq::{DoorbellProvider, InterruptSink};
+use crate::irq::{DoorbellProvider, InterruptSink, MmioFastPath};
 use crate::mem::GuestMemoryAccess;
 use crate::pci::{BarSpec, PciFunction, PciIds};
 use queue::Queue;
@@ -46,7 +51,17 @@ pub trait VirtioDevice: Send + 'static {
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
     /// Processes available buffers on queue `index`. Returns true if the used ring changed.
     fn process_queue(&mut self, index: usize, queue: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool;
+    /// Optional thread-safe processor for queue `index`. When present, guest notifications
+    /// for that queue run without the device lock (called once, at construction).
+    fn queue_processor(&self, _index: usize) -> Option<Arc<dyn QueueProcessor>> {
+        None
+    }
     fn reset(&mut self) {}
+}
+
+/// Processes one queue's available buffers from any thread. Returns true if the used ring changed.
+pub trait QueueProcessor: Send + Sync {
+    fn process(&self, queue: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool;
 }
 
 #[derive(Clone, Copy, Default)]
@@ -56,12 +71,85 @@ struct MsixEntry {
     masked: bool,
 }
 
-pub struct VirtioPci<D: VirtioDevice> {
-    dev: D,
+struct Msix {
+    entries: Vec<MsixEntry>,
+    enabled: bool,
+    function_mask: bool,
+    isr: u8,
+}
+
+/// State reachable without the device lock (fast notify path).
+struct Shared {
     mem: Arc<dyn GuestMemoryAccess>,
     irq: Arc<dyn InterruptSink>,
+    queues: Vec<Mutex<Queue>>,
+    processors: Vec<Option<Arc<dyn QueueProcessor>>>,
+    msix: Mutex<Msix>,
+    driver_ok: AtomicBool,
+}
+
+impl Shared {
+    fn signal(&self, vector: u16) {
+        let mut m = self.msix.lock().unwrap();
+        m.isr |= 1;
+        if !m.enabled || m.function_mask || vector == 0xFFFF {
+            // INTx is not wired on this machine; drivers without MSI-X poll the used ring.
+            return;
+        }
+        if let Some(e) = m.entries.get(vector as usize).copied() {
+            drop(m);
+            if !e.masked {
+                self.irq.msi(e.addr, e.data);
+            }
+        }
+    }
+
+    /// Runs `process` on queue `index`, publishes avail_event, and interrupts the guest if needed.
+    fn run_queue(&self, index: usize, mut process: impl FnMut(&mut Queue, &dyn GuestMemoryAccess)) {
+        let Some(q) = self.queues.get(index) else { return };
+        let mem = self.mem.as_ref();
+        let mut q = q.lock().unwrap();
+        let old_used = q.used_index();
+        process(&mut q, mem);
+        q.publish_avail_event(mem);
+        // Buffers may have arrived between the last pop and publishing avail_event; the
+        // driver won't notify for those, so drain them now.
+        if q.event_idx {
+            process(&mut q, mem);
+            q.publish_avail_event(mem);
+        }
+        if q.needs_interrupt(mem, old_used) {
+            let v = q.msix_vector;
+            drop(q);
+            self.signal(v);
+        }
+    }
+
+    /// Lock-free (device-wise) notify. Returns false if the queue has no processor.
+    fn fast_notify(&self, index: usize) -> bool {
+        let Some(Some(p)) = self.processors.get(index) else { return false };
+        if self.driver_ok.load(Ordering::Acquire) {
+            self.run_queue(index, |q, m| {
+                p.process(q, m);
+            });
+        }
+        true
+    }
+}
+
+/// Queue notification from a host thread or the MMIO fast path.
+fn notify_from_host<D: VirtioDevice>(shared: &Shared, this: &Weak<Mutex<VirtioPci<D>>>, index: usize) {
+    if !shared.fast_notify(index) {
+        if let Some(dev) = this.upgrade() {
+            dev.lock().unwrap().notify(index);
+        }
+    }
+}
+
+pub struct VirtioPci<D: VirtioDevice> {
+    dev: D,
+    shared: Arc<Shared>,
     caps: [u8; 0xC0], // config space 0x40..0x100
-    queues: Vec<Queue>,
     device_feature_select: u32,
     driver_feature_select: u32,
     driver_features: u64,
@@ -69,13 +157,10 @@ pub struct VirtioPci<D: VirtioDevice> {
     config_generation: u8,
     queue_select: u16,
     msix_config: u16,
-    msix: Vec<MsixEntry>,
-    msix_enabled: bool,
-    msix_function_mask: bool,
-    isr: u8,
     doorbells: Option<Arc<dyn DoorbellProvider>>,
-    /// Weak self-reference so doorbell threads can reach the device (set by VirtioHandle).
-    this: Option<std::sync::Weak<std::sync::Mutex<VirtioPci<D>>>>,
+    fast_mmio: Option<Arc<dyn MmioFastPath>>,
+    /// Weak self-reference so host threads can reach the device (set by VirtioHandle).
+    this: Option<Weak<Mutex<VirtioPci<D>>>>,
     armed: Vec<Box<dyn Send>>,
 }
 
@@ -86,9 +171,15 @@ impl<D: VirtioDevice> VirtioPci<D> {
         self
     }
 
+    /// Takes queue notifications on the vCPU thread without the bus/PCI locks (needs [`VirtioHandle`]).
+    pub fn with_fast_mmio(mut self, provider: Arc<dyn MmioFastPath>) -> Self {
+        self.fast_mmio = Some(provider);
+        self
+    }
+
     pub fn new(dev: D, mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>) -> Self {
-        let queues: Vec<Queue> = (0..dev.queue_count()).map(|_| Queue::new(dev.queue_max_size())).collect();
-        let vectors = queues.len() + 1;
+        let n = dev.queue_count();
+        let vectors = n + 1;
         let mut caps = [0u8; 0xC0];
         let mut put = |off: u16, bytes: &[u8]| {
             let o = (off - 0x40) as usize;
@@ -110,12 +201,23 @@ impl<D: VirtioDevice> VirtioPci<D> {
                 put(off + 16, &NOTIFY_MULTIPLIER.to_le_bytes());
             }
         }
-        Self {
-            dev,
+        let shared = Arc::new(Shared {
             mem,
             irq,
+            queues: (0..n).map(|_| Mutex::new(Queue::new(dev.queue_max_size()))).collect(),
+            processors: (0..n).map(|i| dev.queue_processor(i)).collect(),
+            msix: Mutex::new(Msix {
+                entries: vec![MsixEntry { masked: true, ..Default::default() }; vectors],
+                enabled: false,
+                function_mask: false,
+                isr: 0,
+            }),
+            driver_ok: AtomicBool::new(false),
+        });
+        Self {
+            dev,
+            shared,
             caps,
-            queues,
             device_feature_select: 0,
             driver_feature_select: 0,
             driver_features: 0,
@@ -123,59 +225,36 @@ impl<D: VirtioDevice> VirtioPci<D> {
             config_generation: 0,
             queue_select: 0,
             msix_config: 0xFFFF,
-            msix: vec![MsixEntry { masked: true, ..Default::default() }; vectors],
-            msix_enabled: false,
-            msix_function_mask: false,
-            isr: 0,
             doorbells: None,
+            fast_mmio: None,
             this: None,
             armed: Vec::new(),
         }
     }
 
     fn reset(&mut self) {
+        self.shared.driver_ok.store(false, Ordering::Release);
         self.dev.reset();
-        self.queues.iter_mut().for_each(Queue::reset);
+        self.shared.queues.iter().for_each(|q| q.lock().unwrap().reset());
         self.driver_features = 0;
         self.status = 0;
-        self.isr = 0;
+        self.shared.msix.lock().unwrap().isr = 0;
         self.msix_config = 0xFFFF;
-    }
-
-    fn signal(&mut self, vector: u16) {
-        self.isr |= 1;
-        if !self.msix_enabled || self.msix_function_mask || vector == 0xFFFF {
-            // INTx is not wired on this machine; drivers without MSI-X poll the used ring.
-            return;
-        }
-        if let Some(e) = self.msix.get(vector as usize).copied() {
-            if !e.masked {
-                self.irq.msi(e.addr, e.data);
-            }
-        }
     }
 
     /// Processes queue `index` as if the guest had notified it, and interrupts the guest
     /// if the used ring changed. Host threads use this (via [`VirtioHandle`]) to deliver
     /// asynchronous completions such as received network frames.
     pub fn notify(&mut self, index: usize) {
-        if self.status & STATUS_DRIVER_OK == 0 || index >= self.queues.len() {
+        if self.status & STATUS_DRIVER_OK == 0 {
             return;
         }
-        let mem = self.mem.clone();
-        let q = &mut self.queues[index];
-        let old_used = q.used_index();
-        self.dev.process_queue(index, q, mem.as_ref());
-        q.publish_avail_event(mem.as_ref());
-        // Buffers may have arrived between the last pop and publishing avail_event; the
-        // driver won't notify for those, so drain them now.
-        if q.event_idx {
-            self.dev.process_queue(index, q, mem.as_ref());
-            q.publish_avail_event(mem.as_ref());
-        }
-        if q.needs_interrupt(mem.as_ref(), old_used) {
-            let v = q.msix_vector;
-            self.signal(v);
+        let shared = self.shared.clone();
+        if !shared.fast_notify(index) {
+            let dev = &mut self.dev;
+            shared.run_queue(index, |q, m| {
+                dev.process_queue(index, q, m);
+            });
         }
     }
 
@@ -192,12 +271,15 @@ impl<D: VirtioDevice> VirtioPci<D> {
         self.status & STATUS_DRIVER_OK != 0
     }
 
-    fn selected(&mut self) -> Option<&mut Queue> {
-        self.queues.get_mut(self.queue_select as usize)
+    fn with_selected(&self, f: impl FnOnce(&mut Queue)) {
+        if let Some(q) = self.shared.queues.get(self.queue_select as usize) {
+            f(&mut q.lock().unwrap());
+        }
     }
 
     fn common_read(&mut self, offset: u64) -> u64 {
-        let q = self.queues.get(self.queue_select as usize);
+        let q = self.shared.queues.get(self.queue_select as usize).map(|q| q.lock().unwrap().clone());
+        let q = q.as_ref();
         match offset {
             0x00 => self.device_feature_select as u64,
             0x04 => match self.device_feature_select {
@@ -212,7 +294,7 @@ impl<D: VirtioDevice> VirtioPci<D> {
                 _ => 0,
             },
             0x10 => self.msix_config as u64,
-            0x12 => self.queues.len() as u64,
+            0x12 => self.shared.queues.len() as u64,
             0x14 => self.status as u64,
             0x15 => self.config_generation as u64,
             0x16 => self.queue_select as u64,
@@ -258,34 +340,25 @@ impl<D: VirtioDevice> VirtioPci<D> {
                     };
                     if s & STATUS_DRIVER_OK != 0 && self.status & STATUS_DRIVER_OK == 0 {
                         let event_idx = self.driver_features & VIRTIO_F_RING_EVENT_IDX != 0;
-                        self.queues.iter_mut().for_each(|q| q.event_idx = event_idx);
+                        self.shared.queues.iter().for_each(|q| q.lock().unwrap().event_idx = event_idx);
                     }
                     self.status = s;
+                    self.shared.driver_ok.store(s & STATUS_DRIVER_OK != 0, Ordering::Release);
                 }
             }
             0x16 => self.queue_select = v as u16,
-            0x18 => {
-                if let Some(q) = self.selected() {
-                    let n = (v as u16).min(q.max_size);
-                    q.size = if n.is_power_of_two() { n } else { q.max_size };
-                }
-            }
-            0x1A => {
-                if let Some(q) = self.selected() {
-                    q.msix_vector = v as u16;
-                }
-            }
-            0x1C => {
-                if let Some(q) = self.selected() {
-                    q.ready = v & 1 != 0;
-                }
-            }
-            0x20 => self.selected().into_iter().for_each(|q| q.desc_table = set_lo(q.desc_table)),
-            0x24 => self.selected().into_iter().for_each(|q| q.desc_table = set_hi(q.desc_table)),
-            0x28 => self.selected().into_iter().for_each(|q| q.avail_ring = set_lo(q.avail_ring)),
-            0x2C => self.selected().into_iter().for_each(|q| q.avail_ring = set_hi(q.avail_ring)),
-            0x30 => self.selected().into_iter().for_each(|q| q.used_ring = set_lo(q.used_ring)),
-            0x34 => self.selected().into_iter().for_each(|q| q.used_ring = set_hi(q.used_ring)),
+            0x18 => self.with_selected(|q| {
+                let n = (v as u16).min(q.max_size);
+                q.size = if n.is_power_of_two() { n } else { q.max_size };
+            }),
+            0x1A => self.with_selected(|q| q.msix_vector = v as u16),
+            0x1C => self.with_selected(|q| q.ready = v & 1 != 0),
+            0x20 => self.with_selected(|q| q.desc_table = set_lo(q.desc_table)),
+            0x24 => self.with_selected(|q| q.desc_table = set_hi(q.desc_table)),
+            0x28 => self.with_selected(|q| q.avail_ring = set_lo(q.avail_ring)),
+            0x2C => self.with_selected(|q| q.avail_ring = set_hi(q.avail_ring)),
+            0x30 => self.with_selected(|q| q.used_ring = set_lo(q.used_ring)),
+            0x34 => self.with_selected(|q| q.used_ring = set_hi(q.used_ring)),
             _ => {}
         }
     }
@@ -323,8 +396,9 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
             if offset as usize + i == CAP_MSIX as usize + 3 {
                 let b = b & 0xC0;
                 self.caps[(CAP_MSIX - 0x40) as usize + 3] = (self.caps[(CAP_MSIX - 0x40) as usize + 3] & 0x3F) | b;
-                self.msix_enabled = b & 0x80 != 0;
-                self.msix_function_mask = b & 0x40 != 0;
+                let mut m = self.shared.msix.lock().unwrap();
+                m.enabled = b & 0x80 != 0;
+                m.function_mask = b & 0x40 != 0;
             }
         }
     }
@@ -333,8 +407,9 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
         let v = match offset {
             o if o < ISR => self.common_read(o - COMMON),
             o if o < DEVICE_CFG => {
-                let v = self.isr as u64;
-                self.isr = 0; // read-to-clear
+                let mut m = self.shared.msix.lock().unwrap();
+                let v = m.isr as u64;
+                m.isr = 0; // read-to-clear
                 if o == ISR { v } else { 0 }
             }
             o if o < NOTIFY => {
@@ -344,7 +419,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
             o if o < MSIX_TABLE => 0,
             o if o < MSIX_PBA => {
                 let (i, field) = (((o - MSIX_TABLE) / 16) as usize, (o - MSIX_TABLE) % 16);
-                self.msix.get(i).map_or(0, |e| match field {
+                self.shared.msix.lock().unwrap().entries.get(i).map_or(0, |e| match field {
                     0 => e.addr & 0xFFFF_FFFF,
                     4 => e.addr >> 32,
                     8 => e.data as u64,
@@ -359,24 +434,34 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
 
     fn bar_moved(&mut self, _bar: u8, addr: Option<u64>) {
         self.armed.clear();
-        let (Some(addr), Some(provider), Some(this)) = (addr, self.doorbells.clone(), self.this.clone()) else { return };
-        for q in 0..self.queues.len() {
-            let gpa = addr + NOTIFY + q as u64 * NOTIFY_MULTIPLIER as u64;
-            let this = this.clone();
-            let ring = Box::new(move || {
-                if let Some(dev) = this.upgrade() {
-                    dev.lock().unwrap().notify(q);
-                }
-            });
-            match provider.arm(gpa, 2, ring) {
-                Some(guard) => self.armed.push(guard),
-                None => {
-                    self.armed.clear();
-                    return;
+        let (Some(addr), Some(this)) = (addr, self.this.clone()) else { return };
+        let queues = self.shared.queues.len();
+        if let Some(provider) = self.doorbells.clone() {
+            for q in 0..queues {
+                let gpa = addr + NOTIFY + q as u64 * NOTIFY_MULTIPLIER as u64;
+                let (shared, this) = (self.shared.clone(), this.clone());
+                let ring = Box::new(move || notify_from_host(&shared, &this, q));
+                match provider.arm(gpa, 2, ring) {
+                    Some(guard) => self.armed.push(guard),
+                    None => {
+                        self.armed.clear();
+                        break;
+                    }
                 }
             }
+            if !self.armed.is_empty() {
+                log::debug!("virtio: {} queue doorbell(s) armed at {addr:#x}", self.armed.len());
+                return;
+            }
         }
-        log::debug!("virtio: {} queue doorbell(s) armed at {addr:#x}", self.armed.len());
+        if let Some(provider) = self.fast_mmio.clone() {
+            let shared = self.shared.clone();
+            let handler = Arc::new(move |offset: u64, _data: &[u8]| {
+                notify_from_host(&shared, &this, (offset / NOTIFY_MULTIPLIER as u64) as usize);
+            });
+            let len = queues as u64 * NOTIFY_MULTIPLIER as u64;
+            self.armed.push(provider.register_write(addr + NOTIFY, len, handler));
+        }
     }
 
     fn bar_write(&mut self, _bar: u8, offset: u64, data: &[u8]) {
@@ -388,7 +473,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
             o if o < MSIX_TABLE => self.notify(((o - NOTIFY) / NOTIFY_MULTIPLIER as u64) as usize),
             o if o < MSIX_PBA => {
                 let (i, field) = (((o - MSIX_TABLE) / 16) as usize, (o - MSIX_TABLE) % 16);
-                if let Some(e) = self.msix.get_mut(i) {
+                if let Some(e) = self.shared.msix.lock().unwrap().entries.get_mut(i) {
                     match (field, data.len()) {
                         (0, 8) => e.addr = v,
                         (0, _) => e.addr = (e.addr & !0xFFFF_FFFF) | (v & 0xFFFF_FFFF),
@@ -406,7 +491,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
 
 /// Shared handle to a virtio PCI function: one clone goes on the PCI bus, others can be
 /// kept by host threads to call [`VirtioPci::notify`] asynchronously.
-pub struct VirtioHandle<D: VirtioDevice>(pub Arc<std::sync::Mutex<VirtioPci<D>>>);
+pub struct VirtioHandle<D: VirtioDevice>(pub Arc<Mutex<VirtioPci<D>>>);
 
 impl<D: VirtioDevice> Clone for VirtioHandle<D> {
     fn clone(&self) -> Self {
@@ -416,7 +501,7 @@ impl<D: VirtioDevice> Clone for VirtioHandle<D> {
 
 impl<D: VirtioDevice> VirtioHandle<D> {
     pub fn new(dev: VirtioPci<D>) -> Self {
-        let h = Self(Arc::new(std::sync::Mutex::new(dev)));
+        let h = Self(Arc::new(Mutex::new(dev)));
         h.0.lock().unwrap().this = Some(Arc::downgrade(&h.0));
         h
     }

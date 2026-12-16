@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::queue::{DescChain, Queue};
-use super::{VIRTIO_F_RING_INDIRECT_DESC, VIRTIO_F_VERSION_1, VirtioDevice};
+use super::{QueueProcessor, VIRTIO_F_RING_INDIRECT_DESC, VIRTIO_F_VERSION_1, VirtioDevice};
 use crate::bus::from_u64;
 use crate::mem::{GuestMemoryAccess, GuestMemoryExt};
 
@@ -13,6 +13,7 @@ const F_SEG_MAX: u64 = 1 << 2;
 const F_RO: u64 = 1 << 5;
 const F_BLK_SIZE: u64 = 1 << 6;
 const F_FLUSH: u64 = 1 << 9;
+const F_MQ: u64 = 1 << 12;
 
 const T_IN: u32 = 0;
 const T_OUT: u32 = 1;
@@ -66,11 +67,68 @@ impl BlockBackend for std::fs::File {
     }
 }
 
+/// A disk image opened through several file handles. Windows runs I/O on one synchronous
+/// handle one request at a time, so parallel virtqueues need a handle each to overlap.
+pub struct FileBackend {
+    files: Vec<std::sync::Mutex<std::fs::File>>,
+    len: u64,
+}
+
+impl FileBackend {
+    pub fn open(path: impl AsRef<std::path::Path>, read_only: bool, handles: usize) -> std::io::Result<Self> {
+        let files = (0..handles.max(1))
+            .map(|_| std::fs::OpenOptions::new().read(true).write(!read_only).open(path.as_ref()).map(std::sync::Mutex::new))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        let len = files[0].lock().unwrap().metadata()?.len();
+        Ok(Self { files, len })
+    }
+
+    /// Runs `f` on a free handle (or waits for one).
+    fn with_file<R>(&self, f: impl FnOnce(&std::fs::File) -> R) -> R {
+        for m in &self.files {
+            if let Ok(file) = m.try_lock() {
+                return f(&file);
+            }
+        }
+        // All busy: spread waiters by thread so they don't pile onto one handle.
+        let i = thread_slot() % self.files.len();
+        f(&self.files[i].lock().unwrap())
+    }
+}
+
+fn thread_slot() -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::thread::current().id().hash(&mut h);
+    h.finish() as usize
+}
+
+#[cfg(windows)]
+impl BlockBackend for FileBackend {
+    fn len(&self) -> u64 {
+        self.len
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.with_file(|f| f.read_at(offset, buf))
+    }
+    fn write_at(&self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        self.with_file(|f| f.write_at(offset, buf))
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        self.with_file(|f| f.sync_data())
+    }
+}
+
 pub struct VirtioBlk {
+    core: Arc<BlkCore>,
+    queues: u16,
+}
+
+/// Request handling, shared by every queue (and thread) of one disk.
+struct BlkCore {
     backend: Arc<dyn BlockBackend>,
     read_only: bool,
     id: [u8; 20],
-    buf: Vec<u8>,
 }
 
 impl VirtioBlk {
@@ -78,10 +136,18 @@ impl VirtioBlk {
         let mut id = [0u8; 20];
         let n = serial.len().min(20);
         id[..n].copy_from_slice(&serial.as_bytes()[..n]);
-        Self { backend, read_only, id, buf: Vec::new() }
+        Self { core: Arc::new(BlkCore { backend, read_only, id }), queues: 1 }
     }
 
-    fn handle(&mut self, chain: &DescChain, mem: &dyn GuestMemoryAccess) -> (u8, u32) {
+    /// Request queues (VIRTIO_BLK_F_MQ). One per vCPU lets requests run in parallel.
+    pub fn with_queues(mut self, queues: u16) -> Self {
+        self.queues = queues.clamp(1, 64);
+        self
+    }
+}
+
+impl BlkCore {
+    fn handle(&self, chain: &DescChain, mem: &dyn GuestMemoryAccess) -> (u8, u32) {
         let descs = &chain.descs;
         let (Some(first), Some(last)) = (descs.first(), descs.last()) else { return (S_IOERR, 0) };
         if first.write || first.len < 16 || !last.write || last.len < 1 || descs.len() < 2 {
@@ -125,8 +191,12 @@ impl VirtioBlk {
                         st = S_IOERR;
                         break;
                     }
-                    self.buf.resize(d.len as usize, 0);
-                    if mem.read_bytes(d.addr, &mut self.buf).is_err() || self.backend.write_at(offset, &self.buf).is_err() {
+                    let Some(p) = mem.host_ptr(d.addr, d.len as usize) else {
+                        st = S_IOERR;
+                        break;
+                    };
+                    let src = unsafe { std::slice::from_raw_parts(p as *const u8, d.len as usize) };
+                    if self.backend.write_at(offset, src).is_err() {
                         st = S_IOERR;
                         break;
                     }
@@ -162,34 +232,8 @@ impl VirtioBlk {
     }
 }
 
-impl VirtioDevice for VirtioBlk {
-    fn device_type(&self) -> u16 {
-        2
-    }
-
-    fn features(&self) -> u64 {
-        let ro = if self.read_only { F_RO } else { 0 };
-        VIRTIO_F_VERSION_1 | VIRTIO_F_RING_INDIRECT_DESC | F_SEG_MAX | F_BLK_SIZE | F_FLUSH | ro
-    }
-
-    fn queue_count(&self) -> usize {
-        1
-    }
-
-    fn read_config(&self, offset: u64, data: &mut [u8]) {
-        let mut cfg = [0u8; 64];
-        cfg[0..8].copy_from_slice(&(self.backend.len() / SECTOR).to_le_bytes());
-        cfg[12..16].copy_from_slice(&SEG_MAX.to_le_bytes());
-        cfg[20..24].copy_from_slice(&(SECTOR as u32).to_le_bytes());
-        let o = offset as usize;
-        let mut v = [0u8; 8];
-        for (i, b) in v.iter_mut().enumerate().take(data.len()) {
-            *b = cfg.get(o + i).copied().unwrap_or(0);
-        }
-        from_u64(u64::from_le_bytes(v), data);
-    }
-
-    fn process_queue(&mut self, _index: usize, queue: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
+impl QueueProcessor for BlkCore {
+    fn process(&self, queue: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
         let mut any = false;
         loop {
             match queue.pop(mem) {
@@ -209,5 +253,43 @@ impl VirtioDevice for VirtioBlk {
             }
         }
         any
+    }
+}
+
+impl VirtioDevice for VirtioBlk {
+    fn device_type(&self) -> u16 {
+        2
+    }
+
+    fn features(&self) -> u64 {
+        let ro = if self.core.read_only { F_RO } else { 0 };
+        let mq = if self.queues > 1 { F_MQ } else { 0 };
+        VIRTIO_F_VERSION_1 | VIRTIO_F_RING_INDIRECT_DESC | F_SEG_MAX | F_BLK_SIZE | F_FLUSH | ro | mq
+    }
+
+    fn queue_count(&self) -> usize {
+        self.queues as usize
+    }
+
+    fn read_config(&self, offset: u64, data: &mut [u8]) {
+        let mut cfg = [0u8; 64];
+        cfg[0..8].copy_from_slice(&(self.core.backend.len() / SECTOR).to_le_bytes());
+        cfg[12..16].copy_from_slice(&SEG_MAX.to_le_bytes());
+        cfg[20..24].copy_from_slice(&(SECTOR as u32).to_le_bytes());
+        cfg[34..36].copy_from_slice(&self.queues.to_le_bytes());
+        let o = offset as usize;
+        let mut v = [0u8; 8];
+        for (i, b) in v.iter_mut().enumerate().take(data.len()) {
+            *b = cfg.get(o + i).copied().unwrap_or(0);
+        }
+        from_u64(u64::from_le_bytes(v), data);
+    }
+
+    fn process_queue(&mut self, _index: usize, queue: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
+        self.core.process(queue, mem)
+    }
+
+    fn queue_processor(&self, _index: usize) -> Option<Arc<dyn QueueProcessor>> {
+        Some(self.core.clone())
     }
 }

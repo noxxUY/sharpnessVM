@@ -93,6 +93,49 @@ impl<V: Vm> devices::irq::DoorbellProvider for HvDoorbells<V> {
     }
 }
 
+/// MMIO write fast path: ranges checked before the bus, handled without the bus/PCI locks.
+#[derive(Default)]
+struct FastMmio {
+    entries: std::sync::RwLock<Vec<(u64, u64, u64, devices::irq::FastWriteHandler)>>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl FastMmio {
+    /// Handles a write if a fast range covers it. The handler runs outside the table lock
+    /// (it may take device locks that are held while ranges are (un)registered).
+    fn write(&self, gpa: u64, data: &[u8]) -> bool {
+        let hit = {
+            let entries = self.entries.read().unwrap();
+            entries.iter().find(|e| gpa >= e.0 && gpa < e.0 + e.1).map(|e| (gpa - e.0, e.3.clone()))
+        };
+        match hit {
+            Some((offset, handler)) => {
+                handler(offset, data);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+struct FastMmioProvider(Arc<FastMmio>);
+
+struct FastMmioGuard(Arc<FastMmio>, u64);
+
+impl Drop for FastMmioGuard {
+    fn drop(&mut self) {
+        self.0.entries.write().unwrap().retain(|e| e.2 != self.1);
+    }
+}
+
+impl devices::irq::MmioFastPath for FastMmioProvider {
+    fn register_write(&self, gpa: u64, len: u64, handler: devices::irq::FastWriteHandler) -> Box<dyn Send> {
+        let id = self.0.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.entries.write().unwrap().push((gpa, len, id, handler));
+        Box::new(FastMmioGuard(self.0.clone(), id))
+    }
+}
+
 pub struct DiskConfig {
     pub backend: Arc<dyn BlockBackend>,
     pub read_only: bool,
@@ -126,6 +169,7 @@ pub struct Machine<H: Hypervisor> {
     vcpus: Vec<<H::Vm as Vm>::Vcpu>,
     pio: Arc<Bus>,
     mmio: Arc<Bus>,
+    fast_mmio: Arc<FastMmio>,
     control: Arc<VmControl>,
     serial_input: SerialInput,
     pit: Arc<Mutex<devices::pit::Pit>>,
@@ -224,10 +268,12 @@ impl<H: Hypervisor> Machine<H> {
         pio.insert(0x61, 1, shared(devices::pit::PortB(pit.clone())));
 
         let pci = Arc::new(Mutex::new(PciRoot::new()));
+        let fast_mmio = Arc::new(FastMmio::default());
         let mem_access: Arc<dyn devices::mem::GuestMemoryAccess> = memory.clone();
         for (i, d) in cfg.disks.into_iter().enumerate() {
-            let blk = VirtioBlk::new(d.backend, d.read_only, &format!("sharpnessvm-disk{i}"));
-            let mut dev = VirtioPci::new(blk, mem_access.clone(), irq.clone());
+            let blk = VirtioBlk::new(d.backend, d.read_only, &format!("sharpnessvm-disk{i}")).with_queues(cfg.cpus as u16);
+            let mut dev = VirtioPci::new(blk, mem_access.clone(), irq.clone())
+                .with_fast_mmio(Arc::new(FastMmioProvider(fast_mmio.clone())));
             if cfg.doorbells {
                 dev = dev.with_doorbells(Arc::new(HvDoorbells(vm.clone())));
             }
@@ -267,6 +313,7 @@ impl<H: Hypervisor> Machine<H> {
             vcpus,
             pio: Arc::new(pio),
             mmio: Arc::new(mmio),
+            fast_mmio,
             control,
             serial_input,
             pit,
@@ -299,11 +346,11 @@ impl<H: Hypervisor> Machine<H> {
             .into_iter()
             .enumerate()
             .map(|(i, vcpu)| {
-                let (pio, mmio, control) = (self.pio.clone(), self.mmio.clone(), self.control.clone());
+                let (pio, mmio, fast, control) = (self.pio.clone(), self.mmio.clone(), self.fast_mmio.clone(), self.control.clone());
                 thread::Builder::new()
                     .name(format!("vcpu{i}"))
                     .spawn(move || {
-                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &control) {
+                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control) {
                             control.request_stop(StopReason::Error(format!("vcpu{i}: {e:#}")));
                         }
                     })
@@ -348,7 +395,7 @@ impl ExitStats {
     }
 }
 
-fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, control: &VmControl) -> Result<()> {
+fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &FastMmio, control: &VmControl) -> Result<()> {
     let mut buf = [0u8; 8];
     let stats_on = std::env::var_os("SHARPNESSVM_STATS").is_some();
     let mut stats = ExitStats::default();
@@ -373,7 +420,8 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, control:
                 vcpu.complete_read(devices::bus::to_u64(&buf[..n]))?;
             }
             Exit::MmioWrite { gpa, size, data } => {
-                if !mmio.write(gpa, &data.to_le_bytes()[..size as usize]) {
+                let bytes = &data.to_le_bytes()[..size as usize];
+                if !fast.write(gpa, bytes) && !mmio.write(gpa, bytes) {
                     log::debug!("unclaimed MMIO write {gpa:#x} <- {data:#x}");
                 }
             }

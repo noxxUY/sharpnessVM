@@ -62,10 +62,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
         .iter()
         .map(|d| {
             let path = vm.resolve_disk(d);
-            let f = std::fs::OpenOptions::new()
-                .read(true)
-                .write(!d.read_only)
-                .open(&path)
+            let f = devices::virtio::blk::FileBackend::open(&path, d.read_only, cfg.cpus as usize)
                 .with_context(|| format!("No se pudo abrir el disco {}", path.display()))?;
             Ok(DiskConfig { backend: Arc::new(f), read_only: d.read_only })
         })
