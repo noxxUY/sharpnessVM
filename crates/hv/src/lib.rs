@@ -45,6 +45,9 @@ impl MemFlags {
 #[derive(Debug, Clone)]
 pub struct VmConfig {
     pub cpu_count: u32,
+    /// Expose paravirtual timekeeping/interrupt interfaces to the guest (on WHP: the
+    /// Hyper-V enlightenments — reference TSC page, synthetic timers, APIC MSRs).
+    pub enlightenments: bool,
 }
 
 /// An interrupt to inject into the guest's local APIC(s), as produced by the IOAPIC or an MSI.

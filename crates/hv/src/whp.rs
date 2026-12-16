@@ -67,6 +67,20 @@ impl Hypervisor for Whp {
             size_of::<WHV_X64_LOCAL_APIC_EMULATION_MODE>(),
             "set LocalApicEmulationMode",
         )?;
+        if config.enlightenments {
+            enable_enlightenments(handle);
+        }
+        // Model-specific MSRs the hypervisor doesn't implement (e.g. AMD HWCR/NB_CFG, which
+        // Linux probes on Zen) read as zero and ignore writes instead of raising #GP.
+        let msr_action = WHvMsrActionIgnoreWriteReadZero;
+        if let Err(e) = set(
+            WHvPartitionPropertyCodeUnimplementedMsrAction,
+            &msr_action as *const _ as *const c_void,
+            size_of::<WHV_MSR_ACTION>(),
+            "set UnimplementedMsrAction",
+        ) {
+            log::debug!("{e} (older Windows build?), unknown MSRs will #GP");
+        }
         api("WHvSetupPartition", unsafe { WHvSetupPartition(handle) })?;
         Ok(WhpVm { partition })
     }
@@ -429,5 +443,65 @@ impl Drop for WhpDoorbell {
         unsafe {
             let _ = CloseHandle(self.event);
         }
+    }
+}
+
+/// Hyper-V synthetic features we want (bit numbers of WHV_SYNTHETIC_PROCESSOR_FEATURES).
+/// Linux then uses the reference TSC page as clocksource (no exits to read the time),
+/// direct-mode synthetic timers, the TSC/APIC frequency MSRs instead of calibrating
+/// against emulated timers, and paravirtual TLB flush / IPI hypercalls.
+const WANTED_SYNTHETIC_FEATURES: &[u32] = &[
+    0,  // HypervisorPresent
+    1,  // Hv1
+    2,  // AccessVpRunTimeReg
+    3,  // AccessPartitionReferenceCounter
+    4,  // AccessSynicRegs
+    5,  // AccessSyntheticTimerRegs
+    6,  // AccessIntrCtrlRegs
+    7,  // AccessHypercallRegs
+    8,  // AccessVpIndex
+    9,  // AccessPartitionReferenceTsc
+    11, // AccessFrequencyRegs
+    18, // FastHypercallOutput
+    22, // DirectSyntheticTimers
+    24, // ExtendedProcessorMasks
+    25, // TbFlushHypercalls
+    26, // SyntheticClusterIpi
+    27, // NotifyLongSpinWait
+];
+
+fn enable_enlightenments(handle: WHV_PARTITION_HANDLE) {
+    let mut cap = WHV_CAPABILITY::default();
+    let mut written = 0u32;
+    let supported = unsafe {
+        WHvGetCapability(
+            WHvCapabilityCodeSyntheticProcessorFeaturesBanks,
+            &mut cap as *mut _ as *mut c_void,
+            size_of::<WHV_CAPABILITY>() as u32,
+            Some(&mut written),
+        )
+        .map(|_| cap.SyntheticProcessorFeaturesBanks.Anonymous.AsUINT64[0])
+    };
+    let supported = match supported {
+        Ok(s) => s,
+        Err(e) => {
+            log::warn!("synthetic processor features unavailable: {e}");
+            return;
+        }
+    };
+    let wanted = WANTED_SYNTHETIC_FEATURES.iter().fold(0u64, |m, b| m | 1 << b);
+    let mut banks = WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS { BanksCount: 1, ..Default::default() };
+    banks.Anonymous.AsUINT64 = [wanted & supported];
+    let r = unsafe {
+        WHvSetPartitionProperty(
+            handle,
+            WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks,
+            &banks as *const _ as *const c_void,
+            size_of::<WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS>() as u32,
+        )
+    };
+    match r {
+        Ok(()) => log::info!("Hyper-V enlightenments enabled: {:#x} (supported {supported:#x})", wanted & supported),
+        Err(e) => log::warn!("could not enable enlightenments: {e}"),
     }
 }

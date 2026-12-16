@@ -487,6 +487,7 @@ name = "hv"
 version = "0.1.0"
 dependencies = [
  "iced-x86",
+ "log",
  "thiserror",
  "windows 0.101.0",
 ]

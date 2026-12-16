@@ -61,6 +61,7 @@ fn real_mode_rom_prints_and_exits() {
             boot_timeout_ms: None,
             disks: vec![],
             doorbells: false,
+            enlightenments: false,
         },
     )
     .unwrap();

@@ -43,6 +43,8 @@ pub struct MachineConfig {
     pub disks: Vec<DiskConfig>,
     /// Use hypervisor doorbells for virtio queue notifications (fewer vCPU exits).
     pub doorbells: bool,
+    /// Paravirtual clock/timer interfaces for the guest (see `hv::VmConfig`).
+    pub enlightenments: bool,
 }
 
 /// Doorbells backed by the hypervisor: one waiting host thread per armed address.
@@ -142,7 +144,7 @@ impl<H: Hypervisor> Machine<H> {
             bail!("firmware image must be 1 byte..16 MiB, got {} bytes", cfg.firmware.len());
         }
 
-        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus })?);
+        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments })?);
         let control = Arc::new(VmControl::new());
 
         // RAM: below the PCI hole, and the rest above 4 GiB.

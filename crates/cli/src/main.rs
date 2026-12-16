@@ -43,6 +43,9 @@ enum Command {
         /// request in flight, waking a host thread costs more than a vCPU exit.
         #[arg(long)]
         doorbells: bool,
+        /// Hide the Hyper-V enlightenments (paravirtual clock and timers) from the guest.
+        #[arg(long)]
+        no_enlightenments: bool,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
@@ -78,7 +81,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -122,6 +125,7 @@ fn real_main() -> Result<i32> {
                             .map(|d| vmm::DiskConfig { backend: d.backend.clone(), read_only: d.read_only })
                             .collect(),
                         doorbells,
+                        enlightenments: !no_enlightenments,
                     },
                 )?;
                 target.attach(machine.serial_input(), machine.control());
