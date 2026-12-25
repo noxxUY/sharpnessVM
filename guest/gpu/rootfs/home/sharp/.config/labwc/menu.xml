@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<openbox_menu>
+  <menu id="root-menu" label="Menu">
+    <item label="Terminal"><action name="Execute" command="xfce4-terminal"/></item>
+    <item label="Firefox"><action name="Execute" command="firefox"/></item>
+    <item label="Files"><action name="Execute" command="thunar"/></item>
+    <separator/>
+    <item label="Restart"><action name="Execute" command="doas /sbin/reboot"/></item>
+    <item label="Shut down"><action name="Execute" command="doas /sbin/poweroff"/></item>
+  </menu>
+</openbox_menu>

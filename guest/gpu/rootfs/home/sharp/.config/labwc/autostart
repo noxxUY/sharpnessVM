@@ -1,0 +1,3 @@
+xfdesktop &
+xfce4-panel &
+echo "[$(cut -d' ' -f1 /proc/uptime)] labwc is up, starting the panel" &

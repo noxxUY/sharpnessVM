@@ -1,0 +1,38 @@
+#!/bin/sh
+# Starts the desktop on tty1. Run by ~sharp/.profile after the automatic login; init starts it again if it ends.
+. /etc/default/sharp-desktop
+export XDG_RUNTIME_DIR=/run/user/$(id -u) XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=XFCE
+export XKB_DEFAULT_LAYOUT=us LANG=C.UTF-8 LIBSEAT_BACKEND=seatd
+LOG=$XDG_RUNTIME_DIR/desktop.log
+[ -f "$LOG" ] && mv "$LOG" "$LOG.old"
+exec > "$LOG" 2>&1
+up() { cut -d' ' -f1 /proc/uptime; }
+
+# "gltest drm" and "gltest kmscube" need the screen for themselves
+while [ -e /run/desktop-off ]; do sleep 1; done
+
+n=0
+until ls /dev/dri/card* >/dev/null 2>&1 && [ -S /run/seatd.sock ]; do
+    n=$((n + 1))
+    [ $n -gt 100 ] && { echo "no display (/dev/dri/card*) or no seatd"; sleep 5; exit 1; }
+    sleep 0.1
+done
+
+# With a render node, try OpenGL: wlroots refuses Mesa's software drivers by itself, and then pixman takes over below.
+if [ "$RENDERER" = auto ]; then
+    if ls /dev/dri/renderD* >/dev/null 2>&1; then RENDERER=gles2; else RENDERER=pixman; fi
+fi
+
+run() {
+    export WLR_RENDERER=$1
+    echo "[$(up)] starting labwc, renderer $1"
+    start=$(date +%s)
+    dbus-run-session -- labwc
+    rc=$?
+    lasted=$(($(date +%s) - start))
+    echo "[$(up)] labwc ended with status $rc after $lasted s"
+    [ $lasted -ge 10 ] || [ -e /run/desktop-off ]
+}
+run "$RENDERER" && exit
+[ "$RENDERER" = pixman ] || { echo "falling back to software rendering"; run pixman && exit; }
+sleep 3

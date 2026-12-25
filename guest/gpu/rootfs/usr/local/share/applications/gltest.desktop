@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=3D information
+Comment=Show which OpenGL driver is in use
+Icon=dialog-information
+Exec=xfce4-terminal --hold -x gltest info
+Terminal=false
+Categories=System;

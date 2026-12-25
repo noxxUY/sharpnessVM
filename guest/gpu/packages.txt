@@ -1,0 +1,15 @@
+# Installed in the guest (Alpine "world"). One or more per line, "#" starts a comment.
+alpine-base linux-virt linux-firmware-none mkinitfs busybox-openrc
+openrc agetty e2fsprogs dosfstools ca-certificates tzdata doas doas-sudo-shim curl
+# devices, seat, session bus
+eudev udev-init-scripts udev-init-scripts-openrc seatd seatd-openrc dbus dbus-openrc dbus-x11
+# OpenGL
+mesa mesa-dri-gallium mesa-egl mesa-gl mesa-gles mesa-gbm mesa-utils mesa-demos kmscube libdrm
+# desktop: labwc (wlroots) + XFCE panel, desktop and applications
+labwc xwayland xfce4-panel xfce4-whiskermenu-plugin xfdesktop xfce4-terminal xfce4-appfinder thunar mousepad
+greybird-themes greybird-themes-gtk3 adwaita-icon-theme adwaita-xfce-icon-theme hicolor-icon-theme
+font-dejavu font-noto fontconfig xdg-utils
+grim slurp wl-clipboard wlr-randr wtype
+firefox
+# runtime libraries of glmark2 (built from source by build.sh)
+libjpeg-turbo libpng eudev-libs libx11 libxcb wayland-libs-client wayland-libs-egl

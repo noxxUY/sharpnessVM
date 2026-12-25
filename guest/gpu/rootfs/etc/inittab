@@ -1,0 +1,11 @@
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+
+# the desktop: "sharp" logs in by itself, ~/.profile starts sharp-desktop
+tty1::respawn:/sbin/agetty --autologin sharp --noclear tty1 linux
+tty2::respawn:/sbin/getty 38400 tty2
+ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/sbin/openrc shutdown

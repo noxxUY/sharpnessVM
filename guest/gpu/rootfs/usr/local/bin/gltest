@@ -1,0 +1,56 @@
+#!/bin/sh
+# Tells whether OpenGL runs on the GPU and measures it. Works from the serial console (root) and from a desktop terminal.
+usage() {
+    cat <<'EOF'
+gltest [info]     kernel driver and OpenGL renderer (EGL/GBM, OpenGL ES and GLX)
+gltest bench      info + a short glmark2 in a desktop window
+gltest full       info + the complete glmark2 (about 6 minutes)
+gltest drm        a short glmark2 straight on the screen, without the desktop (root)
+gltest kmscube    a spinning cube straight on the screen for 10 seconds (root)
+gltest shot FILE  save a PNG screenshot of the desktop
+EOF
+}
+SHORT='-b build:duration=5 -b texture:duration=5 -b shading:shading=phong:duration=5 -b terrain:duration=5'
+
+info() {
+    echo "kernel:      $(uname -r)"
+    for c in /sys/class/drm/card[0-9]; do
+        [ -e "$c" ] || continue
+        d=$(basename "$(readlink "$c/device/driver")")
+        [ "$d" = virtio-pci ] && d=$(basename "$(readlink "$c"/device/virtio*/driver)")
+        echo "DRM driver:  $d (${c##*/})"
+    done
+    ls /dev/dri/renderD* >/dev/null 2>&1 && echo "render node: $(echo /dev/dri/renderD*)" || echo "render node: none"
+    dmesg 2>/dev/null | grep -i 'features: [+-]virgl\|cap sets\|cap set [0-9]' | sed 's/^/dmesg:       /'
+    echo "EGL (GBM):   $(eglinfo -B -p gbm 2>/dev/null | sed -n 's/^OpenGL.* renderer[^:]*: //p' | head -n1)"
+    es=$(as-desktop es2_info 2>&1 | sed -n 's/^GL_RENDERER: *//p' | head -n1)
+    echo "GLES (X11):  $es"
+    as-desktop glxinfo -B 2>&1 | sed -n 's/^OpenGL renderer string: /GLX:         /p; s/^OpenGL core profile version string: /GL version:  /p'
+    comp=$(sed -n 's/.*starting labwc, renderer //p' /run/user/1000/desktop.log 2>/dev/null | tail -n1)
+    echo "compositor:  ${comp:-not running}"
+    case $es in
+        *virgl*) echo "RESULT: 3D acceleration is ON" ;;
+        '') echo "RESULT: OpenGL does not work" ;;
+        *) echo "RESULT: no 3D acceleration, software rendering" ;;
+    esac
+}
+
+without_desktop() {
+    [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
+    touch /run/desktop-off
+    trap 'rm -f /run/desktop-off' EXIT
+    trap 'exit 130' INT TERM
+    pkill -x labwc
+    sleep 2
+    "$@"
+}
+
+case ${1:-info} in
+    info) info ;;
+    bench) info; as-desktop glmark2-es2-wayland $SHORT ;;
+    full) info; as-desktop glmark2-es2-wayland ;;
+    drm) without_desktop glmark2-es2-drm --visual-config red=8:green=8:blue=8:alpha=0 $SHORT ;;
+    kmscube) without_desktop timeout -s INT 10 kmscube ;;
+    shot) as-desktop grim - > "${2:?file name}" ;;
+    *) usage; exit 2 ;;
+esac

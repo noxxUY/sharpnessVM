@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Runtime directory of the desktop user (there is no elogind)"
+
+depend() {
+	need localmount
+	after bootmisc
+}
+
+start() {
+	ebegin "Creating /run/user/1000"
+	checkpath -d -m 0755 /run/user && checkpath -d -m 0700 -o sharp:sharp /run/user/1000
+	eend $?
+}

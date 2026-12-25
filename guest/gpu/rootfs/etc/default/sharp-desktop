@@ -1,0 +1,7 @@
+# Settings of the desktop session, read by /usr/local/bin/sharp-desktop (shell syntax).
+
+# Compositor renderer: auto (gles2 on a GPU, else pixman), gles2 or pixman.
+RENDERER=auto
+
+# Uncomment if the mouse pointer is invisible or in the wrong place:
+#export WLR_NO_HARDWARE_CURSORS=1
