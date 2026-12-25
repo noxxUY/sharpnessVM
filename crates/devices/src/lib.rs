@@ -1,5 +1,6 @@
 //! Emulated devices of the SharpnessVM machine (see `docs/platform.md`).
 
+pub mod ahci;
 pub mod bochs;
 pub mod bus;
 pub mod cmos;

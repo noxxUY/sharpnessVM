@@ -32,6 +32,10 @@ pub trait BlockBackend: Send + Sync {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()>;
     fn write_at(&self, offset: u64, buf: &[u8]) -> std::io::Result<()>;
     fn flush(&self) -> std::io::Result<()>;
+    /// The guest no longer needs this range: it reads as zeros afterwards and may stop using space on the host.
+    fn discard(&self, _offset: u64, _len: u64) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[cfg(windows)]
@@ -64,6 +68,28 @@ impl BlockBackend for std::fs::File {
     }
     fn flush(&self) -> std::io::Result<()> {
         self.sync_data()
+    }
+    fn discard(&self, offset: u64, len: u64) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::IO::DeviceIoControl;
+        use windows::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
+        let range = FILE_ZERO_DATA_INFORMATION { FileOffset: offset as i64, BeyondFinalZero: (offset + len) as i64 };
+        let mut returned = 0;
+        // SAFETY: the handle is open for as long as `self`, and the input buffer has the size given.
+        unsafe {
+            DeviceIoControl(
+                HANDLE(self.as_raw_handle()),
+                FSCTL_SET_ZERO_DATA,
+                Some((&raw const range).cast()),
+                size_of_val(&range) as u32,
+                None,
+                0,
+                Some(&mut returned),
+                None,
+            )
+        }?;
+        Ok(())
     }
 }
 
@@ -129,6 +155,9 @@ impl BlockBackend for FileBackend {
     }
     fn flush(&self) -> std::io::Result<()> {
         self.with_file(|f| f.sync_data())
+    }
+    fn discard(&self, offset: u64, len: u64) -> std::io::Result<()> {
+        self.with_file(|f| f.discard(offset, len))
     }
 }
 
