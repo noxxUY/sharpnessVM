@@ -61,6 +61,13 @@ enum Command {
         /// virtual monitor's EDID, by the guest's display driver.
         #[arg(long, value_name = "WxH", value_parser = parse_resolution)]
         resolution: Option<(u32, u32)>,
+        /// Replace the plain display with virtio-gpu: OpenGL of the guest runs on this PC's GPU.
+        /// The guest needs the `virtio-gpu` driver (see docs/gpu.md).
+        #[arg(long, conflicts_with = "no_display")]
+        gpu: bool,
+        /// Test hook: every second, save the guest's screen to this BMP file and print its frame rate to stderr.
+        #[arg(long, hide = true, value_name = "FILE")]
+        screenshot: Option<PathBuf>,
         /// Forward a host port to the guest: `tcp:127.0.0.1:2222-:22` (repeatable).
         #[arg(long = "hostfwd", value_parser = parse_hostfwd)]
         hostfwd: Vec<vmm::HostFwd>,
@@ -129,7 +136,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, hostfwd, pointer_demo, inject_keys } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys } => {
             let disks = disks
                 .iter()
                 .map(|p| {
@@ -178,9 +185,14 @@ fn real_main() -> Result<i32> {
                         enlightenments: !no_enlightenments,
                         display: !no_display,
                         resolution,
+                        gpu,
                         net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
                     },
                 )?;
+                if let (Some(path), Some(display)) = (screenshot.clone(), machine.display()) {
+                    let control = machine.control();
+                    std::thread::spawn(move || screenshot_loop(&path, display, control));
+                }
                 target.attach(machine.serial_input(), machine.control());
                 if let Some(steps) = inject_keys.clone() {
                     let (ps2, control) = (machine.ps2_input(), machine.control());
@@ -222,6 +234,36 @@ fn pointer_demo_loop(delay: u64, pointer: devices::virtio::input::PointerInput, 
         pointer.wheel(1);
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
+}
+
+/// Hidden test hook (`--screenshot`).
+fn screenshot_loop(path: &std::path::Path, display: std::sync::Arc<dyn devices::display::Display>, control: std::sync::Arc<devices::VmControl>) {
+    eprintln!("[sharpnessvm] screen: {}", display.accelerator().unwrap_or_else(|| "no 3D acceleration".into()));
+    let (mut last, mut pixels) = (display.frame(), Vec::new());
+    while !control.is_stopped() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let now = display.frame();
+        let Some(scan) = display.scanout() else { continue };
+        if let (Some(a), Some(b)) = (last, now) {
+            if a != b {
+                eprintln!("[sharpnessvm] {} frames/s at {}x{}", b - a, scan.mode.width, scan.mode.height);
+            }
+        }
+        last = now;
+        if scan.copy_packed(&mut pixels) {
+            let _ = std::fs::write(path, bmp(scan.mode.width, scan.mode.height, &pixels));
+        }
+    }
+}
+
+/// A 32-bit top-down BMP of packed BGRX rows.
+fn bmp(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut b = b"BM".to_vec();
+    for v in [54 + pixels.len() as u32, 0, 54, 40, width, (height as i32).wrapping_neg() as u32, 1 | 32 << 16, 0, pixels.len() as u32, 0, 0, 0, 0] {
+        b.extend(v.to_le_bytes());
+    }
+    b.extend(pixels);
+    b
 }
 
 /// Lets every machine incarnation (after guest resets) append to the same file.

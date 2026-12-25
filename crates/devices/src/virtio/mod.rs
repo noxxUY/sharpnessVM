@@ -147,6 +147,20 @@ fn notify_from_host<D: VirtioDevice>(shared: &Shared, this: &Weak<Mutex<VirtioPc
     }
 }
 
+/// Runs a queue's [`QueueProcessor`] from a host thread and interrupts the guest if needed, without the
+/// device lock (so it is safe while a vCPU waits for that thread inside [`VirtioDevice::reset`]).
+/// Holds the device weakly.
+#[derive(Clone)]
+pub struct QueueNotifier(Weak<Shared>);
+
+impl QueueNotifier {
+    pub fn notify(&self, index: usize) {
+        if let Some(s) = self.0.upgrade() {
+            s.fast_notify(index);
+        }
+    }
+}
+
 pub struct VirtioPci<D: VirtioDevice> {
     dev: D,
     shared: Arc<Shared>,
@@ -263,6 +277,10 @@ impl<D: VirtioDevice> VirtioPci<D> {
         self.dev.features() | VIRTIO_F_RING_EVENT_IDX
     }
 
+    pub fn queue_notifier(&self) -> QueueNotifier {
+        QueueNotifier(Arc::downgrade(&self.shared))
+    }
+
     pub fn device(&mut self) -> &mut D {
         &mut self.dev
     }
@@ -371,6 +389,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
         let class = match ty {
             1 => 0x02_00_00, // network
             2 => 0x01_80_00, // mass storage (other)
+            16 => 0x03_80_00, // display controller (other)
             18 => 0x09_80_00, // input device (other)
             _ => 0xFF_00_00,
         };
