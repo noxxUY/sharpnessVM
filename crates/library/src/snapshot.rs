@@ -278,7 +278,7 @@ mod tests {
     fn vm_with_disks(tmp: &Path) -> Vm {
         let lib = Library::new(tmp);
         let mut vm = lib
-            .create(NewVm { name: "v".into(), memory_mib: 256, cpus: 1, alpine_disk: false, disk_size_mib: 1024, resolution: None }, &mut |_| {})
+            .create(NewVm { name: "v".into(), memory_mib: 256, cpus: 1, alpine_disk: false, disk_size_mib: 1024, resolution: None, gpu: false }, &mut |_| {})
             .unwrap();
         // a relative disk inside the VM dir, an absolute one outside, and a read-only one (not saved)
         disk::RawImage::create_sparse(vm.dir.join("a.img"), 8 << 20).unwrap();
