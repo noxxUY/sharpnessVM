@@ -79,3 +79,59 @@ pub struct Glsl { pub source: String, pub info: VariantInfo, /* sampler/ubo/ssbo
   a slow viewer never slows the guest down. Finished frames go to immutable buffers; `Display::frame` counts them, so the GUI does not compare pixels.
 - **Without OpenGL** the same device works in 2D (`soft.rs`) and does not offer `VIRGL`; Mesa then renders on the CPU.
 - **Test hooks.** `sharpnessvm run --gpu --screenshot out.bmp` saves the screen every second and prints the frame rate.
+
+## Shaders: always GLSL 4.50 core
+
+The renderer needs a host with OpenGL 4.5 or later, so `tgsi` always emits `#version 450 core` instead of vrend's per-version output. Only
+features outside core GLSL are requested, as `#extension ... : enable`. Interpolation qualifiers go on fragment inputs only, varyings have no
+explicit locations, and a missing two-sided colour is copied from the other side. `cargo run -p tgsi --example tgsi2glsl` turns a TGSI
+file into GLSL for `glslangValidator`; `RUST_LOG=tgsi=trace` logs both texts of every shader.
+
+`crates/tgsi/tests` translates captured shaders and 15,000 damaged copies of them, which must give an error or a shader, never a panic.
+
+## Checks (2026-12-25, RTX 3060 Ti, Windows 11)
+
+**piglit** through our renderer (Mesa 25.2.8 `virgl` over vtest, GLSL level 450):
+
+| Tests (samples) | Pass | Fail | Skip |
+|---|---|---|---|
+| glsl-1.50 / gpu_shader5 | 160 | 0 | 0 |
+| built-in functions | 130 | 0 | 0 |
+| variable-indexing | 400 | 0 | 0 |
+| ARB programs and others (144 listed, 10 gave no result) | 133 | 0 | 1 |
+| sweep a | 475 | 2 | 2 |
+| sweep b | 827 | 4 | 4 |
+| glsl-1.10 / 1.20 (`glsl-fs-inline-explosion` left out: it crashes Mesa itself, also with llvmpipe) | 394 | 0 | 0 |
+| tessellation, compute, SSBO, images, fp64, atomic counters (133 listed, 27 gave no result) | 102 | 2 | 2 |
+| sweep d | 1195 | 3 | 0 |
+
+These are samples of piglit's directories, not the complete suite. Known failures: tessellation with the maximum number of varyings (4, a limit
+of the NVIDIA compiler), `glsl-uniform-initializer-4/-8` (fp64), `fs-logic-joined-comparisons-with-nan2`, a missing link error, and a geometry
+input limit (Mesa asks for 68, the limit is 64), and `tcs-input-array-dvec4-index-rd` (fp64).
+
+A second run took the first third of piglit's `quick_gl` profile (at GLSL 330) and compared the failures with llvmpipe: 44 tests failed only here.
+Since then `point-line-no-cull` was fixed and `arb_clear_texture-rg` passes. Most of the rest use old features that the OpenGL core profile dropped, so the
+renderer does not have them: `GL_CLAMP` with linear filtering (17 `texwrap` tests), edge flags and wireframe quads (`point-vertex-id`,
+`edgeflag`, `polygon-mode`), line stipple and line smoothing. Not explained yet: `large-float-texture` (multisample), `timestamp-get`,
+`clear-color-mismatched-layer-count`, `gs-stream-location-aliasing`, `texture-immutable-levels`, `glsl-bug-110796`.
+
+The guest is offered GLSL 4.50, which Mesa 26.3 reports as OpenGL 4.2; `VIRGL_GLSL_LEVEL` overrides it on the host.
+
+**glmark2-es2-wayland**, 800x600, Alpine desktop in the VM (`guest/gpu`, 4 vCPU, 2 GiB), one run each, at GLSL 330, frames per second:
+
+| Scene | GPU | CPU (llvmpipe) |
+|---|---|---|
+| build | 3840 | 558 |
+| texture | 4789 | 1436 |
+| phong | 5314 | 166 |
+| desktop | 2040 | 114 |
+| jellyfish | 4714 | 229 |
+| terrain | 551 | 4 |
+| refract | 1758 | 21 |
+| shadow | 3810 | 199 |
+| **score** | **3351** | **339** |
+
+Absolute numbers move a lot with the load of the host (`build` gave 2200 to 5400 in later runs with other programs open).
+What reaches the window is limited to about 60 frames per second. Firefox runs a WebGL 2 page at about 60 fps.
+
+Not tested: a real AMD or Intel GPU, and guests other than Alpine.

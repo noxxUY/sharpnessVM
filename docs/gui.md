@@ -10,6 +10,12 @@ Debug flags: `--fb-demo [--fb-seconds N]` framebuffer benchmark, `--selftest <vm
 menu through the PS/2 keyboard, `--selftest-snapshot <vm>` pause/resume + live snapshot + restore (see below),
 `--autostart <vm>`, `--open-dialog`.
 
+## Aceleración 3D
+
+"Aceleración 3D" (`gpu = true` in `vm.toml`) gives the VM a virtio-gpu with OpenGL on the host's GPU (`docs/gpu.md`). It is on by default for
+VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). The status line shows "3D"
+when the host's OpenGL is in use. `--autostart <vm>` opens the program with that VM already running. Screenshot: `docs/screenshots/gui-3d-desktop.png`.
+
 ## Pausar y snapshots
 
 - **Pausar / Reanudar:** every vCPU thread parks between exits (`VmControl::pause` waits until all are parked) and the

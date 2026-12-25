@@ -984,7 +984,7 @@ impl Manager {
             cpus: cx.new(|cx| InputState::new(window, cx).default_value("1")),
             resolution: cx.new(|cx| InputState::new(window, cx).default_value("1024x768").placeholder("1024x768")),
             alpine: true,
-            gpu: false,
+            gpu: true,
         });
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
