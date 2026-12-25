@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharpnessVM, función por función</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@100,800&family=Special+Gothic:wdth,wght@75..100,400..700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="w">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="#C4F7D2" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/></svg>
+  <div><h1>SharpnessVM, función por función</h1><p id="lead"></p></div>
+  <nav aria-label="Secciones"><a href="#explorar">Funciones</a><a href="#ram">RAM</a><a href="#disco">Disco</a><a href="#compilar">Compilación</a><a href="#metodo">Cómo se midió</a></nav>
+</div></header>
+<main>
+<section class="w" id="hallazgos"><h2>Lo más importante</h2><ol id="finds"></ol></section>
+
+<section class="wide" id="explorar">
+  <div class="head"><h2>Todas las funciones</h2><p>Cada bloque es una función. Tocá una para ver sus tiempos, su memoria, quién la llama y a quién llama.</p></div>
+  <div class="ctl">
+    <label>Qué medir<select id="metric"></select></label>
+    <label>En qué uso<select id="scen"></select></label>
+    <label>Módulo<select id="crate"></select></label>
+    <label>Estado<select id="status"></select></label>
+    <label class="grow">Buscar<input id="q" type="search" placeholder="nombre, archivo o descripción" autocomplete="off"></label>
+  </div>
+  <p id="mhelp" class="note" aria-live="polite"></p>
+  <div class="ex">
+    <div class="left">
+      <div id="map" role="group" aria-label="Mapa de funciones"></div>
+      <div class="tbar"><strong id="count"></strong><button id="csv" type="button">Bajar CSV</button></div>
+      <div id="tw" tabindex="0" role="region" aria-label="Tabla de funciones"><table id="tb"><thead></thead><tbody></tbody></table></div>
+    </div>
+    <aside id="det" aria-live="polite"></aside>
+  </div>
+</section>
+
+<section class="w" id="ram">
+  <div class="head"><h2>RAM de cada uso</h2><p>Medida en el programa normal, sin el medidor. Incluye la RAM que Linux ya tocó dentro de la VM.</p></div>
+  <div class="ctl"><label>Uso<select id="rs"></select></label></div>
+  <div id="rc" class="chart"></div>
+  <details><summary>Ver todos los usos en una tabla</summary><div class="sx"><table id="rt"></table></div></details>
+</section>
+
+<section class="w" id="disco">
+  <div class="head"><h2>Espacio en disco</h2></div>
+  <div class="two">
+    <div><h3>Para quien lo usa</h3><p id="ut"></p><div id="ub"></div></div>
+    <div><h3>Para quien lo desarrolla</h3><p id="dt"></p><div id="db"></div></div>
+  </div>
+  <h3 class="mt">Qué hay adentro de cada programa</h3>
+  <div class="ctl"><label>Programa<select id="es"></select></label></div>
+  <p id="et" class="note"></p><div id="eb"></div>
+</section>
+
+<section class="w" id="compilar">
+  <div class="head"><h2>Compilación</h2><p id="ct"></p></div><div id="cb"></div>
+</section>
+
+<section class="w" id="metodo"><h2>Cómo se midió</h2><div id="mt" class="prose"></div></section>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script src="data.js"></script><script src="notes.js"></script><script src="app.js"></script>
+</body></html>
