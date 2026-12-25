@@ -447,6 +447,8 @@ pub struct SamplerView {
     pub format: u32,
     /// `PIPE_SWIZZLE_*` after the format's own swizzle.
     pub swizzle: [u8; 4],
+    /// Whether the GL view has `swizzle`, or none because a shadow sampler reads it.
+    swizzled: Cell<bool>,
     /// Set for buffer views, where GL ignores the texture swizzle and the shader must do it.
     pub buffer: bool,
     /// The guest samples with unnormalized coordinates but the texture is not a GL rectangle.
@@ -508,7 +510,7 @@ impl SamplerView {
             }
             let count = (last - first + 1).min((width - offset) / bytes).min(u64::from(host.limits.max_tbo_size));
             let tex = buffer_texture(f.internal, buf, offset as u32, (count * bytes) as u32);
-            return Ok(SamplerView { res, tex, format, swizzle, buffer: true, emulated_rect: false });
+            return Ok(SamplerView { res, tex, format, swizzle, swizzled: Cell::new(true), buffer: true, emulated_rect: false });
         }
         let Some(name) = res.texture() else { return bad("sampler view of a resource without storage") };
         let zs = res.desc.is_zs();
@@ -563,7 +565,17 @@ impl SamplerView {
             gl::TextureParameteriv(tex.0, gl::TEXTURE_SWIZZLE_RGBA, sw.as_ptr());
         }
         let emulated_rect = target == TEX_RECT && gl_target != gl::TEXTURE_RECTANGLE;
-        Ok(SamplerView { res, tex, format, swizzle, buffer: false, emulated_rect })
+        Ok(SamplerView { res, tex, format, swizzle, swizzled: Cell::new(true), buffer: false, emulated_rect })
+    }
+
+    /// Shadow samplers return the first component after the swizzle, so for them the shader applies it instead.
+    pub fn set_swizzled(&self, on: bool) {
+        if self.buffer || self.swizzled.replace(on) == on {
+            return;
+        }
+        let sw = if on { self.swizzle } else { NO }.map(gl_swizzle);
+        // SAFETY: four parameters of our own texture.
+        unsafe { gl::TextureParameteriv(self.tex.0, gl::TEXTURE_SWIZZLE_RGBA, sw.as_ptr()) }
     }
 }
 
@@ -846,6 +858,8 @@ impl ImageView {
             return Ok(v);
         }
         let (first, last) = (v0 & 0xffff, v0 >> 16);
+        // Mesa sends its whole bit field: the level is the low byte.
+        let v1 = v1 & 0xff;
         let Some(tex) = res.texture() else { return bad("image of a resource without storage") };
         if v1 > res.args.last_level || first > last || last >= res.layers(v1) {
             return bad("image level or layers");

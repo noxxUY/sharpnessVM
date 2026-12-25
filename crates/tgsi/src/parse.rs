@@ -962,11 +962,7 @@ impl Parser<'_> {
             }
             File::Buffer => d.atomic = self.try_item(|w| (w == "ATOMIC").then_some(())).is_some(),
             File::Memory => {
-                let kind = self.try_item(|w| match w {
-                    "GLOBAL" | "SHARED" | "PRIVATE" | "INPUT" => Some(()),
-                    _ => None,
-                });
-                let _ = kind;
+                self.try_item(|w| matches!(w, "GLOBAL" | "SHARED" | "PRIVATE" | "INPUT").then_some(()));
             }
             _ => {
                 self.try_item(|w| (w == "LOCAL").then_some(()));
@@ -1315,6 +1311,10 @@ fn check_reg(decl: &Declared, r: &Reg) -> Res<()> {
         |file: File, index: i32| Err(Error::Translate(format!("undeclared register {file:?}[{index}]")));
     if r.file == File::Null {
         return undeclared(r.file, r.index);
+    }
+    // Mesa numbers shared memory by kind in the declaration and from zero in the instructions.
+    if r.file == File::Memory && !decl.files[r.file as usize].is_empty() {
+        return Ok(());
     }
     let dim_indirect = r.dim.is_some_and(|d| d.indirect.is_some());
     if r.indirect.is_some() || dim_indirect {

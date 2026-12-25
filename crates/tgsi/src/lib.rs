@@ -28,7 +28,9 @@ pub fn parse(text: &str) -> Result<Shader, Error> {
 /// `vrend_convert_shader`.
 pub fn translate(shader: &Shader, cfg: &ShaderCfg, key: &ShaderKey) -> Result<Glsl, Error> {
     let input = emit::Input { ast: &shader.ast, so: &shader.info.so_info, local_mem: shader.local_mem };
-    emit::translate(&input, cfg, key)
+    let glsl = emit::translate(&input, cfg, key)?;
+    log::trace!("{:?}\n{}", shader.stage(), glsl.source);
+    Ok(glsl)
 }
 
 /// `vrend_shader_create_passthrough_tcs`: the control shader GL needs when the guest binds only a TES.

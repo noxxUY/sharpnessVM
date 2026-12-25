@@ -1114,6 +1114,7 @@ impl Sub {
                 }
                 _ => 0,
             };
+            view.set_swizzled(slot.shadow.is_none());
             if let Some((mask, add)) = slot.shadow
                 && slot.shadow_seen.get() != Some(view.swizzle)
             {
