@@ -4,7 +4,7 @@
 
 use crate::caps::Limits;
 use crate::formats::{Desc, Formats, GlFormat, desc};
-use crate::{Error, IoVec, ResourceCreate, gl};
+use crate::{Box3, Error, IoVec, ResourceCreate, gl};
 use gl::types::{GLenum, GLint, GLsizei, GLuint};
 use std::cell::RefCell;
 
@@ -175,6 +175,19 @@ impl Resource {
         }
     }
 
+    /// Writes something the guest reads through its mapping. False if it does not fit.
+    pub fn write_guest(&self, at: usize, data: &[u8]) -> bool {
+        let mut host = false;
+        if let Storage::Host(h) = &self.storage
+            && let Some(end) = at.checked_add(data.len())
+            && let Some(d) = h.borrow_mut().get_mut(at..end)
+        {
+            d.copy_from_slice(data);
+            host = true;
+        }
+        self.backing.borrow().write(at, data) || host
+    }
+
     pub fn is_ms(&self) -> bool {
         self.args.nr_samples > 1
     }
@@ -194,14 +207,14 @@ impl Resource {
     }
 
     /// Whether the box lies inside the level; buffers are one row of bytes.
-    pub fn contains(&self, level: u32, x: u32, y: u32, z: u32, w: u32, h: u32, d: u32) -> bool {
+    pub fn contains(&self, level: u32, b: &Box3) -> bool {
         if level > self.args.last_level {
             return false;
         }
         let fits = |at: u32, n: u32, max: u32| at.checked_add(n).is_some_and(|end| end <= max);
         let (lw, lh, ld) =
             if self.args.target == BUFFER { (self.args.width, 1, 1) } else { self.level_size(level) };
-        fits(x, w, lw) && fits(y, h, lh) && fits(z, d, ld)
+        fits(b.x, b.w, lw) && fits(b.y, b.h, lh) && fits(b.z, b.d, ld)
     }
 }
 
@@ -264,7 +277,7 @@ fn check_texture(a: &ResourceCreate, f: &GlFormat, l: &Limits) -> Result<(), Err
     fail(matches!(a.target, TEX_1D | TEX_1D_ARRAY) && a.height != 1, "height of a 1D texture")?;
     let cube = matches!(a.target, TEX_CUBE | TEX_CUBE_ARRAY);
     fail(cube && a.width != a.height, "cube map is not square")?;
-    fail(a.target == TEX_CUBE && a.array_size != 6 || cube && a.array_size % 6 != 0, "cube map layers")?;
+    fail(a.target == TEX_CUBE && a.array_size != 6 || cube && !a.array_size.is_multiple_of(6), "cube map layers")?;
     let max = match a.target {
         TEX_3D => l.max_3d,
         TEX_CUBE | TEX_CUBE_ARRAY => l.max_cube,

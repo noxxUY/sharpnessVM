@@ -482,11 +482,11 @@ pub fn copy_region(
     src_level: u32,
     b: &Box3,
 ) -> Result<(), Error> {
-    if !src.contains(src_level, b.x, b.y, b.z, b.w, b.h, b.d) {
+    if !src.contains(src_level, b) {
         return bad("copy source box");
     }
     if let (Some(from), Some(to)) = (src.buffer(), dst.buffer()) {
-        if !dst.contains(0, at[0], 0, 0, b.w, 1, 1) {
+        if !dst.contains(0, &Box3 { x: at[0], y: 0, z: 0, ..*b }) {
             return bad("copy destination box");
         }
         // SAFETY: both ranges were checked.
@@ -506,7 +506,7 @@ pub fn copy_region(
     } else {
         (dw, dh)
     };
-    if !dst.contains(dst_level, at[0], at[1], at[2], dw, dh, b.d) {
+    if !dst.contains(dst_level, &Box3 { x: at[0], y: at[1], z: at[2], w: dw, h: dh, d: b.d }) {
         return bad("copy destination box");
     }
     if src.desc.block_bytes != dst.desc.block_bytes || src.args.nr_samples.max(1) != dst.args.nr_samples.max(1) {
@@ -546,7 +546,7 @@ pub fn copy_region(
 
 pub fn clear_texture(res: &Resource, level: u32, b: &Box3, data: [u32; 4]) -> Result<(), Error> {
     let (Some(tex), Some(f)) = (res.texture(), &res.gl) else { return bad("clear of a buffer as a texture") };
-    if res.desc.is_compressed() || !res.contains(level, b.x, b.y, b.z, b.w, b.h, b.d) {
+    if res.desc.is_compressed() || !res.contains(level, b) {
         return bad("clear box");
     }
     let mut data = data;

@@ -209,9 +209,6 @@ pub struct Renderer {
 impl Renderer {
     pub fn new() -> Result<Self, Error> {
         let wgl = wgl::Wgl::new()?;
-        if wgl.debug() {
-            enable_debug_output();
-        }
         // SAFETY: global pixel store defaults for the root context, valid string names.
         let info = unsafe {
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
@@ -221,6 +218,10 @@ impl Renderer {
         let limits = caps::Limits::query();
         let formats = formats::Formats::probe();
         let capsets = caps::build(&limits, &formats);
+        // Only now: probing causes errors on purpose.
+        if wgl.debug() {
+            enable_debug_output();
+        }
         let layer = limits.has("GL_ARB_shader_viewport_layer_array");
         let cfg = tgsi::ShaderCfg {
             glsl_version: 450 + if limits.gl_minor >= 6 { 10 } else { 0 },
@@ -430,7 +431,7 @@ impl Renderer {
         if r.texture().is_none() || r.is_ms() || d.is_zs() || d.is_int() || d.is_compressed() {
             return Err(Error::Invalid("resource cannot be shown on the screen"));
         }
-        if width == 0 || height == 0 || !r.contains(0, 0, 0, 0, width, height, 1) {
+        if width == 0 || height == 0 || !r.contains(0, &Box3 { w: width, h: height, d: 1, ..Box3::default() }) {
             return Err(Error::Invalid("readback size"));
         }
         let size = u64::from(width) * u64::from(height) * 4;

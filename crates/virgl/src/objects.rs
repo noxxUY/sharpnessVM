@@ -261,15 +261,15 @@ pub struct VertexElements {
 
 impl VertexElements {
     pub fn decode(p: &[u32], host: &Host) -> Result<Self, Error> {
-        if p.len() % 4 != 0 || p.len() / 4 > host.limits.max_attribs as usize {
+        if !p.len().is_multiple_of(4) || p.len() / 4 > host.limits.max_attribs as usize {
             return bad("vertex element count");
         }
         let mut v = VertexElements { vao: 0, elements: Vec::new(), signed_mask: 0, unsigned_mask: 0 };
         // SAFETY: a new VAO owned by `v`; indices are below MAX_VERTEX_ATTRIBS.
         unsafe { gl::CreateVertexArrays(1, &mut v.vao) };
-        for (i, e) in p.chunks_exact(4).enumerate() {
+        for (i, e) in p.as_chunks::<4>().0.iter().enumerate() {
             let i = i as GLuint;
-            let &[offset, divisor, vb, format] = e else { unreachable!() };
+            let &[offset, divisor, vb, format] = e;
             if vb >= 32 {
                 return bad("vertex buffer index");
             }
@@ -665,7 +665,7 @@ pub struct SoTarget {
 impl SoTarget {
     pub fn new(res: Rc<Resource>, offset: u32, size: u32) -> Result<Self, Error> {
         let end = offset.checked_add(size);
-        if res.buffer().is_none() || end.is_none_or(|e| e > res.args.width) || offset % 4 != 0 || size < 4 {
+        if res.buffer().is_none() || end.is_none_or(|e| e > res.args.width) || !offset.is_multiple_of(4) || size < 4 {
             return bad("stream output target");
         }
         Ok(SoTarget { res, offset, size: size & !3 })

@@ -388,7 +388,7 @@ fn v2(l: &Limits, formats: &Formats) -> Out {
     o.all(&readback);
     o.all(&scanout);
     let vidmem = if l.has("GL_NVX_gpu_memory_info") {
-        get_uint(gl::GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX)
+        get_uint(gl::GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX) / 1024
     } else {
         0
     };
@@ -407,7 +407,7 @@ fn v2(l: &Limits, formats: &Formats) -> Out {
     let mut name = [0u8; 64];
     let n = l.renderer.len().min(63);
     name[..n].copy_from_slice(&l.renderer.as_bytes()[..n]);
-    name.chunks_exact(4).for_each(|c| o.u(u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+    name.as_chunks::<4>().0.iter().for_each(|c| o.u(u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
     o.f(l.max_aniso);
     o.u(MAX_SAMPLERS);
     o.all(&multisample);

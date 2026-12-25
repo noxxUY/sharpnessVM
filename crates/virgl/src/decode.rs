@@ -163,7 +163,7 @@ impl Ctx {
                 }
                 let start = slots(*start, rest.len() / 6, 16)?;
                 let sub = self.sub()?;
-                for (i, v) in rest.chunks_exact(6).enumerate() {
+                for (i, v) in rest.as_chunks::<6>().0.iter().enumerate() {
                     let v = Viewport { scale: [f(v[0]), f(v[1]), f(v[2])], translate: [f(v[3]), f(v[4]), f(v[5])] };
                     sub.set_viewport(start + i, v);
                 }
@@ -190,11 +190,11 @@ impl Ctx {
                 sub.set_framebuffer(cbufs, zs);
             }
             6 => {
-                if p.len() % 3 != 0 || p.len() / 3 > 32 {
+                if !p.len().is_multiple_of(3) || p.len() / 3 > 32 {
                     return bad("size");
                 }
                 let mut v = Vec::with_capacity(p.len() / 3);
-                for b in p.chunks_exact(3) {
+                for b in p.as_chunks::<3>().0 {
                     v.push(VertexBuffer { stride: b[0], offset: b[1], res: self.res_or_none(b[2])? });
                 }
                 self.sub()?.set_vertex_buffers(v);
@@ -256,7 +256,7 @@ impl Ctx {
                 let [start, rest @ ..] = p else { return bad("size") };
                 let start = slots(*start, rest.len() / 2, 16)?;
                 let sub = self.sub()?;
-                for (i, s) in rest.chunks_exact(2).enumerate() {
+                for (i, s) in rest.as_chunks::<2>().0.iter().enumerate() {
                     sub.set_scissor(start + i, [s[0], s[1]]);
                 }
             }
@@ -398,7 +398,7 @@ impl Ctx {
             34 => {
                 let [st, start, rest @ ..] = p else { return bad("size") };
                 let (st, start) = (stage(*st)?, slots(*start, rest.len() / 3, 32)?);
-                for (i, b) in rest.chunks_exact(3).enumerate() {
+                for (i, b) in rest.as_chunks::<3>().0.iter().enumerate() {
                     let r = self.range(b[0], b[1], b[2])?;
                     self.sub()?.set_ssbo(st, start + i, r);
                 }
@@ -406,7 +406,7 @@ impl Ctx {
             35 => {
                 let [st, start, rest @ ..] = p else { return bad("size") };
                 let (st, start) = (stage(*st)?, slots(*start, rest.len() / 5, 32)?);
-                for (i, v) in rest.chunks_exact(5).enumerate() {
+                for (i, v) in rest.as_chunks::<5>().0.iter().enumerate() {
                     let view = match self.res_or_none(v[4])? {
                         Some(res) => Some(ImageView::new(res, v[0], v[1], v[2], v[3], &self.host)?),
                         None => None,
@@ -435,7 +435,7 @@ impl Ctx {
             40 => {
                 let [start, rest @ ..] = p else { return bad("size") };
                 let start = slots(*start, rest.len() / 3, 32)?;
-                for (i, b) in rest.chunks_exact(3).enumerate() {
+                for (i, b) in rest.as_chunks::<3>().0.iter().enumerate() {
                     let r = self.range(b[0], b[1], b[2])?;
                     self.sub()?.set_atomic(start + i, r);
                 }
@@ -550,7 +550,7 @@ impl Ctx {
         ]
         .map(|p| crate::caps::get_int(p).max(0) as u32);
         let v = [v[0], v[1], v[2].saturating_sub(v[0]), v[2].saturating_sub(v[0]), v[4], v[5]];
-        let _ = res.backing.borrow().write(0, bytes_of(&v));
+        res.write_guest(0, bytes_of(&v));
     }
 
     fn draw(&mut self, p: &[u32]) -> Result<(), Error> {
@@ -702,7 +702,7 @@ impl Ctx {
             (StreamOutputInfo::default(), rest)
         };
         let text = bytes_of(text);
-        if value > MAX_SHADER || value < 4 || value.div_ceil(4) * 4 < text.len() {
+        if !(4..=MAX_SHADER).contains(&value) || value.div_ceil(4) * 4 < text.len() {
             return bad("shader length");
         }
         let n = text.len().min(value);
@@ -732,7 +732,7 @@ fn stream_output(p: &[u32]) -> Result<StreamOutputInfo, Error> {
         return bad("stream output stride");
     }
     let mut seen = [false; 256];
-    for o in outputs.chunks_exact(2) {
+    for o in outputs.as_chunks::<2>().0 {
         let register_index = o[0] & 0xff;
         let num_components = o[0] >> 10 & 7;
         let start_component = o[0] >> 8 & 3;

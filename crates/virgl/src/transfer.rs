@@ -24,7 +24,7 @@ impl Span {
     /// Validates the box against the resource and the memory layout against the backing's size.
     fn new(res: &Resource, t: &Transfer, backing_len: usize) -> Result<Self, Error> {
         let b = &t.region;
-        if !res.contains(t.level, b.x, b.y, b.z, b.w, b.h, b.d) {
+        if !res.contains(t.level, b) {
             return Err(Error::Invalid("transfer box is outside the resource"));
         }
         let bytes = u64::from(res.desc.block_bytes);
@@ -183,7 +183,7 @@ fn upload_buffer(res: &Resource, mem: &Backing, t: &Transfer, scratch: &mut Scra
 /// `(offset in the buffer, length, offset in the backing)`
 fn buffer_range(res: &Resource, t: &Transfer, backing_len: usize) -> Result<(usize, usize, usize), Error> {
     let b = &t.region;
-    if !res.contains(0, b.x, 0, 0, b.w, 1, 1) {
+    if !res.contains(0, &Box3 { x: b.x, w: b.w, ..Box3::default() }) {
         return Err(Error::Invalid("transfer box is outside the buffer"));
     }
     if t.offset.checked_add(u64::from(b.w)).is_none_or(|e| e > backing_len as u64) {

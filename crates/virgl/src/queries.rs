@@ -2,7 +2,7 @@
 
 use crate::gl;
 use crate::objects::Query;
-use crate::resource::{Resource, Storage};
+use crate::resource::Resource;
 use gl::types::{GLsync, GLuint};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -123,16 +123,10 @@ fn write_result(res: &Resource, offset: u32, size: u32, value: u64) {
     out[..4].copy_from_slice(&1u32.to_le_bytes());
     out[4..8].copy_from_slice(&size.to_le_bytes());
     out[8..].copy_from_slice(&value.to_le_bytes());
-    let at = offset as usize;
-    if let Storage::Host(h) = &res.storage
-        && let Some(d) = at.checked_add(16).and_then(|e| h.borrow_mut().get_mut(at..e).map(|d| d.copy_from_slice(&out)))
-    {
-        d
-    }
     // The result goes in first: the guest looks at the state to know whether it is there.
-    let backing = res.backing.borrow();
-    if backing.write(at.saturating_add(8), &out[8..]) {
-        let _ = backing.write(at + 4, &out[4..8]);
-        let _ = backing.write(at, &out[..4]);
+    let at = offset as usize;
+    if res.write_guest(at.saturating_add(8), &out[8..]) {
+        res.write_guest(at + 4, &out[4..8]);
+        res.write_guest(at, &out[..4]);
     }
 }

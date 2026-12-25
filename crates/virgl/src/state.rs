@@ -372,8 +372,8 @@ impl Sub {
     }
 
     pub fn set_clip_planes(&mut self, v: &[u32]) {
-        for (d, s) in self.sysvals.clip_planes.iter_mut().zip(v.chunks_exact(4)) {
-            *d = [s[0], s[1], s[2], s[3]].map(f32::from_bits);
+        for (d, s) in self.sysvals.clip_planes.iter_mut().zip(v.as_chunks::<4>().0) {
+            *d = s.map(f32::from_bits);
         }
         self.dirty |= D_SYSVALS;
     }
@@ -1432,7 +1432,7 @@ unsafe fn draw_indirect(info: &DrawInfo, i: &Indirect, index_type: GLenum) {
     let record = if info.indexed { 20 } else { 16 };
     let stride = if i.stride == 0 { record } else { i.stride };
     let end = u64::from(i.offset) + u64::from(n - 1) * u64::from(stride) + record as u64;
-    if end > u64::from(i.res.args.width) || i.offset % 4 != 0 || stride % 4 != 0 {
+    if end > u64::from(i.res.args.width) || !i.offset.is_multiple_of(4) || stride % 4 != 0 {
         return;
     }
     let at = i.offset as usize as *const std::ffi::c_void;
