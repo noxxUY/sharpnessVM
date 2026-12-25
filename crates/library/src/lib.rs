@@ -147,6 +147,8 @@ pub struct NewVm {
     pub disk_size_mib: u64,
     /// Screen size, `None` = the default (1024x768).
     pub resolution: Option<(u32, u32)>,
+    /// 3D acceleration, see [`VmConfig::gpu`].
+    pub gpu: bool,
 }
 
 pub struct Library {
@@ -209,6 +211,7 @@ impl Library {
         config.memory_mib = opts.memory_mib;
         config.cpus = opts.cpus;
         config.resolution = opts.resolution.map(|(w, h)| format!("{w}x{h}"));
+        config.gpu = opts.gpu;
         validate(&config)?;
         let dir = self.vm_dir(&opts.name);
         if dir.exists() {
@@ -253,7 +256,7 @@ mod tests {
     use super::*;
 
     fn opts(name: &str) -> NewVm {
-        NewVm { name: name.into(), memory_mib: 512, cpus: 2, alpine_disk: false, disk_size_mib: 1024, resolution: None }
+        NewVm { name: name.into(), memory_mib: 512, cpus: 2, alpine_disk: false, disk_size_mib: 1024, resolution: None, gpu: false }
     }
 
     #[test]
@@ -320,6 +323,12 @@ mod tests {
         let vm = lib.create(o, &mut |_| {}).unwrap();
         assert_eq!(vm.config.resolution.as_deref(), Some("1920x1080"));
         assert_eq!(lib.load("wide").unwrap().config.resolution().unwrap(), (1920, 1080));
+        // 3D acceleration: old files have no such key, and the default does not add it.
+        assert!(!vm.config.gpu && !std::fs::read_to_string(tmp.path().join("wide").join(VM_FILE)).unwrap().contains("gpu"));
+        let mut o = opts("fast");
+        o.gpu = true;
+        lib.create(o, &mut |_| {}).unwrap();
+        assert!(lib.load("fast").unwrap().config.gpu);
         let mut bad = opts("bad");
         bad.resolution = Some((100, 100));
         assert!(lib.create(bad, &mut |_| {}).is_err());

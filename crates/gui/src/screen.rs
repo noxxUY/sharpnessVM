@@ -1,7 +1,7 @@
 //! "Pantalla": shows the guest framebuffer and sends the keyboard to its PS/2 controller.
 //!
-//! A 16 ms timer polls the [`Display`]; the picture is only copied and turned into a GPUI image
-//! when the guest changed it (the live framebuffer is compared in place first). Painting reuses
+//! A timer polls the [`Display`]; the picture is only copied and turned into a GPUI image when the
+//! guest changed it: a GPU counts its frames, a plain framebuffer is compared in place first. Painting reuses
 //! the approach measured in `fbdemo.rs`: `paint_image` for the new frame and `drop_image` for the
 //! previous one so atlas textures do not pile up. While the view is not on screen the timer does
 //! nothing.
@@ -24,7 +24,9 @@ use smallvec::SmallVec;
 
 use crate::scancodes::{self, Code, LALT, LCTRL, LSHIFT};
 
-const POLL: Duration = Duration::from_millis(16);
+const POLL: Duration = Duration::from_millis(4);
+/// How often the pixels of a display that does not count its frames are compared.
+const COMPARE: Duration = Duration::from_millis(16);
 
 /// Typing performed by the self-test: one key per timer tick.
 enum Action {
@@ -52,8 +54,14 @@ pub struct ScreenView {
     /// The host key released the capture: drop keyboard focus on the next render.
     pending_blur: bool,
     mode: Option<DisplayMode>,
-    /// Last picture shown, tightly packed BGRX rows.
+    /// Last picture shown, tightly packed BGRX rows (only for displays that do not count frames).
     raw: Vec<u8>,
+    /// Last frame number shown, for displays that count them.
+    frame: Option<u64>,
+    compared: Instant,
+    cursor_seen: Option<u64>,
+    #[cfg(windows)]
+    cursor: crate::cursor::GuestCursor,
     image: Option<Arc<RenderImage>>,
     /// Images already replaced; released with `drop_image` on the next paint.
     retired: Vec<Arc<RenderImage>>,
@@ -109,6 +117,11 @@ impl ScreenView {
             pending_blur: false,
             mode: None,
             raw: Vec::new(),
+            frame: None,
+            compared: Instant::now(),
+            cursor_seen: None,
+            #[cfg(windows)]
+            cursor: Default::default(),
             image: None,
             retired: Vec::new(),
             visible: false,
@@ -151,6 +164,10 @@ impl ScreenView {
     }
 
     pub fn set_visible(&mut self, v: bool) {
+        #[cfg(windows)]
+        if !v {
+            self.cursor.clear();
+        }
         self.visible = v;
     }
 
@@ -185,6 +202,7 @@ impl ScreenView {
         self.retired.extend(self.image.take());
         self.mode = None;
         self.raw.clear();
+        self.frame = None;
     }
 
     fn reset_input(&mut self) {
@@ -401,7 +419,10 @@ impl ScreenView {
     /// Timer step: types queued text, then refreshes the picture. Returns true if the view changed.
     fn tick(&mut self) -> bool {
         let capture_changed = self.update_capture();
-        self.tick_picture() || capture_changed
+        // The cursor is applied when painting.
+        let cursor = self.display.as_ref().and_then(|d| d.cursor()).map(|c| c.generation);
+        let cursor_changed = std::mem::replace(&mut self.cursor_seen, cursor) != cursor;
+        self.tick_picture() || capture_changed || cursor_changed
     }
 
     fn tick_picture(&mut self) -> bool {
@@ -415,8 +436,21 @@ impl ScreenView {
             return false;
         }
         let Some(display) = self.display.clone() else { return self.image.is_some() && self.clear_if_needed() };
-        let Some(scan) = display.scanout() else { return self.clear_if_needed() };
-        if Some(scan.mode) == self.mode && scan.eq_packed(&self.raw) {
+        // Read before the scanout: a frame that lands in between is picked up on the next tick.
+        let frame = display.frame();
+        if frame.is_some() && frame == self.frame {
+            return false;
+        }
+        if frame.is_none() && self.compared.elapsed() < COMPARE {
+            return false;
+        }
+        self.compared = Instant::now();
+        let Some(scan) = display.scanout() else {
+            let had = self.clear_if_needed();
+            self.frame = frame;
+            return had;
+        };
+        if frame.is_none() && Some(scan.mode) == self.mode && scan.eq_packed(&self.raw) {
             return false;
         }
         if Some(scan.mode) != self.mode {
@@ -425,13 +459,17 @@ impl ScreenView {
             self.image_rect = None;
         }
         let started = Instant::now();
-        if !scan.copy_packed(&mut self.raw) {
+        let mut data = Vec::new();
+        if !scan.copy_packed(&mut data) {
             return self.clear_if_needed();
         }
+        if frame.is_none() {
+            self.raw.clone_from(&data);
+        }
+        self.frame = frame;
         self.mode = Some(scan.mode);
         let (w, h) = (scan.mode.width, scan.mode.height);
         // GPUI images are BGRA; the guest's unused byte is usually 0, so force opaque alpha.
-        let mut data = self.raw.clone();
         for px in data.chunks_exact_mut(4) {
             px[3] = 0xFF;
         }
@@ -457,7 +495,12 @@ impl ScreenView {
     /// Non-black pixels in the last picture shown (sampled), and the picture size.
     pub fn lit_pixels(&self) -> Option<(u32, u32, usize)> {
         let m = self.mode?;
-        let lit = self.raw.chunks_exact(4).step_by(5).filter(|p| p[0] | p[1] | p[2] != 0).count();
+        let mut live = Vec::new();
+        if self.frame.is_some() && !self.display.as_ref()?.scanout()?.copy_packed(&mut live) {
+            return None;
+        }
+        let raw = if self.frame.is_some() { &live } else { &self.raw };
+        let lit = raw.chunks_exact(4).step_by(5).filter(|p| p[0] | p[1] | p[2] != 0).count();
         Some((m.width, m.height, lit))
     }
 
@@ -483,14 +526,40 @@ impl ScreenView {
         }
         let (Some(img), Some(m)) = (&self.image, self.mode) else {
             self.image_rect = None;
+            #[cfg(windows)]
+            self.cursor.clear();
             return;
         };
         let (x, y, pw, ph) = fit_rect(f32::from(bounds.size.width), f32::from(bounds.size.height), m.width as f32, m.height as f32);
         let b = Bounds { origin: bounds.origin + point(px(x), px(y)), size: size(px(pw), px(ph)) };
         self.image_rect = Some(b);
         let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
+        #[cfg(windows)]
+        self.show_guest_cursor(b, m, window);
         self.paint_ns += started.elapsed().as_nanos() as u64;
         self.painted += 1;
+    }
+}
+
+#[cfg(windows)]
+impl ScreenView {
+    fn show_guest_cursor(&mut self, picture: Bounds<Pixels>, mode: DisplayMode, window: &Window) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let cursor = self.display.as_ref().and_then(|d| d.cursor()).filter(|_| self.visible);
+        let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _),
+            _ => return,
+        };
+        let Some(cursor) = cursor else { return self.cursor.clear() };
+        let s = window.scale_factor();
+        let dev = |v: Pixels| (f32::from(v) * s).round() as i32;
+        let rect = windows::Win32::Foundation::RECT {
+            left: dev(picture.origin.x),
+            top: dev(picture.origin.y),
+            right: dev(picture.origin.x + picture.size.width),
+            bottom: dev(picture.origin.y + picture.size.height),
+        };
+        self.cursor.update(hwnd, &cursor, rect, f32::from(picture.size.width) * s / mode.width as f32);
     }
 }
 
@@ -577,7 +646,10 @@ impl ScreenView {
             "clic para capturar el teclado (Alt+Tab y Windows incluidos) · el mouse funciona sin captura"
         };
         match self.mode {
-            Some(m) => format!("{}×{} · {:.0} fps · {hint}", m.width, m.height, self.fps),
+            Some(m) => {
+                let gpu = if self.display.as_ref().is_some_and(|d| d.accelerator().is_some()) { " · 3D" } else { "" };
+                format!("{}×{}{gpu} · {:.0} fps · {hint}", m.width, m.height, self.fps)
+            }
             None => hint.to_string(),
         }
     }

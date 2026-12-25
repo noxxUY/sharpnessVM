@@ -1,4 +1,6 @@
 mod capture;
+#[cfg(windows)]
+mod cursor;
 mod fbdemo;
 mod keys;
 mod manager;
