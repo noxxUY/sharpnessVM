@@ -425,7 +425,7 @@ pub struct Glsl {
     pub ssbos: Vec<(u32, u32)>,
     /// `(image index, uniform name)`, ascending.
     pub images: Vec<(u32, String)>,
-    /// Name of the `uint[]` uniform with constant buffer 0, if the shader has one.
+    /// Name of the `uvec4[]` uniform with constant buffer 0, if the shader has one.
     pub consts: Option<String>,
     /// Whether the shader declares the `VirglBlock` uniform block (`struct sysval_uniform_block`).
     pub uses_virgl_block: bool,

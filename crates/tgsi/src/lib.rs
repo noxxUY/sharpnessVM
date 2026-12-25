@@ -3,6 +3,11 @@
 //! The text is untrusted: every index is range-checked, nothing recurses, and bad input is an `Err`.
 #![forbid(unsafe_code)]
 
+mod emit;
+mod ops;
+mod parse;
+#[cfg(test)]
+mod tests;
 mod types;
 
 pub use types::*;
@@ -10,35 +15,37 @@ pub use types::*;
 /// A parsed shader.
 #[derive(Debug, Clone)]
 pub struct Shader {
-    stage: Stage,
+    ast: parse::Ast,
     info: ShaderInfo,
     local_mem: u32,
 }
 
-pub fn parse(_text: &str) -> Result<Shader, Error> {
-    Err(Error::Translate("not implemented yet".into()))
+pub fn parse(text: &str) -> Result<Shader, Error> {
+    let shader = Shader { ast: parse::parse_text(text)?, info: ShaderInfo::default(), local_mem: 0 };
+    shader.with_info(StreamOutputInfo::default())
 }
 
 /// `vrend_convert_shader`.
-pub fn translate(_shader: &Shader, _cfg: &ShaderCfg, _key: &ShaderKey) -> Result<Glsl, Error> {
-    Err(Error::Translate("not implemented yet".into()))
+pub fn translate(shader: &Shader, cfg: &ShaderCfg, key: &ShaderKey) -> Result<Glsl, Error> {
+    let input = emit::Input { ast: &shader.ast, so: &shader.info.so_info, local_mem: shader.local_mem };
+    emit::translate(&input, cfg, key)
 }
 
 /// `vrend_shader_create_passthrough_tcs`: the control shader GL needs when the guest binds only a TES.
 /// `tess_factors` holds the four outer levels, then the two inner ones.
 pub fn passthrough_tcs(
-    _vertex: &Shader,
-    _cfg: &ShaderCfg,
-    _key: &ShaderKey,
-    _tess_factors: [f32; 6],
-    _vertices_per_patch: u8,
+    vertex: &Shader,
+    cfg: &ShaderCfg,
+    key: &ShaderKey,
+    tess_factors: [f32; 6],
+    vertices_per_patch: u8,
 ) -> Result<Glsl, Error> {
-    Err(Error::Translate("not implemented yet".into()))
+    emit::passthrough_tcs(&vertex.ast, cfg, key, tess_factors, vertices_per_patch)
 }
 
 impl Shader {
     pub fn stage(&self) -> Stage {
-        self.stage
+        self.ast.stage
     }
 
     /// Info for the default configuration and an empty key, so neighbours' keys can be built before the first
@@ -48,9 +55,8 @@ impl Shader {
     }
 
     /// Attaches the transform feedback layout that came with the shader object.
-    pub fn with_stream_output(mut self, so: StreamOutputInfo) -> Result<Self, Error> {
-        self.info.so_info = so;
-        Ok(self)
+    pub fn with_stream_output(self, so: StreamOutputInfo) -> Result<Self, Error> {
+        self.with_info(so)
     }
 
     /// Bytes of `shared` memory of a compute shader (`req_local_mem`).
@@ -60,7 +66,13 @@ impl Shader {
     }
 
     /// `vrend_shader_query_separable_program`.
-    pub fn separable_program(&self, _cfg: &ShaderCfg) -> bool {
-        false
+    pub fn separable_program(&self, cfg: &ShaderCfg) -> bool {
+        emit::separable_program(&self.ast, cfg)
+    }
+
+    fn with_info(mut self, so: StreamOutputInfo) -> Result<Self, Error> {
+        self.info.so_info = so;
+        self.info = translate(&self, &ShaderCfg::default(), &ShaderKey::default())?.shader_info;
+        Ok(self)
     }
 }
