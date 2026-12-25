@@ -116,8 +116,8 @@ impl Limits {
     }
 }
 
-/// Feature level offered to the guest.
-const GLSL_LEVEL: u32 = 330;
+/// Feature level offered to the guest. Mesa 26.3 reports OpenGL 4.2 with it.
+const GLSL_LEVEL: u32 = 450;
 
 /// # Safety
 /// `p` is null or a NUL-terminated string.

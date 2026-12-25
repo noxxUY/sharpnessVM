@@ -896,7 +896,7 @@ impl Sub {
     fn shader_key(&self, stage: usize) -> ShaderKey {
         let has = |s: usize| self.stages[s].shader.is_some();
         let mut key = ShaderKey {
-            pstipple_enabled: self.rs.poly_stipple(),
+            pstipple_enabled: self.rs.poly_stipple() && self.output_prim(self.prim_mode) == gl::TRIANGLES,
             color_two_side: self.rs.light_twoside(),
             flatshade: self.rs.flatshade(),
             gs_present: has(GS),
@@ -1252,7 +1252,7 @@ impl Sub {
 
     pub fn draw(&mut self, info: &DrawInfo) {
         if info.mode != self.prim_mode {
-            if info.mode == 0 || self.prim_mode == 0 {
+            if reduced_prim(info.mode) != reduced_prim(self.prim_mode) {
                 self.dirty |= D_SHADERS;
             }
             self.prim_mode = info.mode;
@@ -1302,7 +1302,7 @@ impl Sub {
             }
             if let Some(x) = &self.xfb {
                 match x.state.get() {
-                    XfbState::NeedBegin => gl::BeginTransformFeedback(self.xfb_mode(mode)),
+                    XfbState::NeedBegin => gl::BeginTransformFeedback(self.output_prim(mode)),
                     XfbState::Paused => gl::ResumeTransformFeedback(),
                 }
             }
@@ -1349,7 +1349,8 @@ impl Sub {
         }
     }
 
-    fn xfb_mode(&self, draw: u32) -> GLenum {
+    /// Primitive that reaches the rasterizer and stream output: points, lines or triangles.
+    fn output_prim(&self, draw: u32) -> GLenum {
         if let Some(gs) = &self.stages[GS].shader {
             return match gs.info.borrow().gs_out_prim {
                 gl::LINE_STRIP => gl::LINES,
@@ -1365,11 +1366,7 @@ impl Sub {
                 _ => gl::TRIANGLES,
             };
         }
-        match draw {
-            gl::POINTS => gl::POINTS,
-            gl::LINES | gl::LINE_LOOP | gl::LINE_STRIP | gl::LINES_ADJACENCY | gl::LINE_STRIP_ADJACENCY => gl::LINES,
-            _ => gl::TRIANGLES,
-        }
+        reduced_prim(draw)
     }
 
     pub fn launch_grid(&mut self, grid: [u32; 3], indirect: Option<(Rc<Resource>, u32)>) {
@@ -1495,5 +1492,13 @@ unsafe fn clear_zs(buffers: u32, depth: f64, stencil: u32) {
             3 => gl::ClearBufferfi(gl::DEPTH_STENCIL, 0, depth, stencil),
             _ => {}
         }
+    }
+}
+
+fn reduced_prim(mode: u32) -> GLenum {
+    match mode {
+        gl::POINTS => gl::POINTS,
+        gl::LINES | gl::LINE_LOOP | gl::LINE_STRIP | gl::LINES_ADJACENCY | gl::LINE_STRIP_ADJACENCY => gl::LINES,
+        _ => gl::TRIANGLES,
     }
 }
