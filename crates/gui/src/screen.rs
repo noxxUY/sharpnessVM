@@ -600,6 +600,7 @@ fn swap_painted(painted: &mut Option<Arc<RenderImage>>, new: &Option<Arc<RenderI
 pub struct ScreenPreview {
     screen: gpui::Entity<ScreenView>,
     painted_image: Option<Arc<RenderImage>>,
+    shown: Option<(Arc<RenderImage>, DisplayMode)>,
 }
 
 impl ScreenPreview {
@@ -609,12 +610,14 @@ impl ScreenPreview {
                 cx.background_executor().timer(PREVIEW).await;
                 let step = this.update(cx, |p: &mut Self, cx| {
                     let s = p.screen.read(cx);
-                    let same = match (&s.image, &p.painted_image) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    let next = if s.preview { s.image.clone().zip(s.mode) } else { None };
+                    let same = match (&next, &p.shown) {
+                        (Some((a, am)), Some((b, bm))) => Arc::ptr_eq(a, b) && am == bm,
                         (None, None) => true,
                         _ => false,
                     };
-                    if s.preview && !same {
+                    if !same {
+                        p.shown = next;
                         cx.notify();
                     }
                 });
@@ -624,13 +627,15 @@ impl ScreenPreview {
             }
         })
         .detach();
-        Self { screen, painted_image: None }
+        Self { screen, painted_image: None, shown: None }
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
-        let s = self.screen.read(cx);
-        swap_painted(&mut self.painted_image, &s.image, window);
-        let (Some(img), Some(m)) = (&s.image, s.mode) else { return };
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let Some((img, m)) = &self.shown else {
+            swap_painted(&mut self.painted_image, &None, window);
+            return;
+        };
+        swap_painted(&mut self.painted_image, &Some(img.clone()), window);
         let (x, y, pw, ph) = fit_rect(f32::from(bounds.size.width), f32::from(bounds.size.height), m.width as f32, m.height as f32);
         let b = Bounds { origin: bounds.origin + point(px(x), px(y)), size: size(px(pw), px(ph)) };
         let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
@@ -640,11 +645,12 @@ impl ScreenPreview {
 impl Render for ScreenPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
-        let waiting = self.screen.read(cx).image.is_none();
+        // Reading the screen during a draw subscribes this window to every guest frame.
+        let waiting = self.shown.is_none();
         div()
             .relative()
             .size_full()
-            .child(canvas(|_, _, _| (), move |bounds, _, window, cx| this.update(cx, |p, cx| p.paint(bounds, window, cx))).size_full())
+            .child(canvas(|_, _, _| (), move |bounds, _, window, cx| this.update(cx, |p, _| p.paint(bounds, window))).size_full())
             .when(waiting, |d| {
                 d.child(div().absolute().size_full().flex().items_center().justify_center().child(brand::mark_on_screen("preview-mark", Mark::Busy, px(40.0))))
             })
