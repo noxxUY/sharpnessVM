@@ -68,3 +68,14 @@ pub fn translate(s: &Shader, cfg: &ShaderCfg, key: &ShaderKey) -> Result<Glsl, E
 pub struct Glsl { pub source: String, pub info: VariantInfo, /* sampler/ubo/ssbo/image names as in vrend */ }
 ```
 `ShaderCfg` = `vrend_shader_cfg`, `ShaderKey` = `vrend_shader_key` (Eq + Hash), `VariantInfo` = `vrend_variable_shader_info`.
+
+## Device (`crates/gpu`)
+
+- **GPU thread.** vCPUs only pop descriptor chains and send them over a channel; the thread owns the GL context, runs the commands in
+  order and completes them through `devices::virtio::QueueNotifier`, which never takes the device lock. A driver reset waits until the
+  thread has dropped every guest buffer; chains from before the reset are discarded by epoch.
+- **Fences.** A command with `FLAG_FENCE` is completed when the host GPU has executed everything before it.
+- **Screen.** `RESOURCE_FLUSH` of the scanout marks it dirty. At most 2 readbacks are in flight and intermediate frames are skipped, so
+  a slow viewer never slows the guest down. Finished frames go to immutable buffers; `Display::frame` counts them, so the GUI does not compare pixels.
+- **Without OpenGL** the same device works in 2D (`soft.rs`) and does not offer `VIRGL`; Mesa then renders on the CPU.
+- **Test hooks.** `sharpnessvm run --gpu --screenshot out.bmp` saves the screen every second and prints the frame rate.

@@ -112,6 +112,14 @@ Host side (`devices::display`): the `Display` trait gives the GUI the current `S
 format; pointer into the framebuffer) and a *generation* counter that changes on every mode switch / enable / disable.
 It is device-agnostic: a virtio-gpu scanout can implement it later.
 
+### virtio-gpu (`--gpu`, `gpu = true` in `vm.toml`)
+
+Replaces the display above with one function, `1af4:1050`, class `03/00/00` (like QEMU's `virtio-vga`): the same boot framebuffer and
+dispi registers in BAR0 and BAR2, plus the virtio registers and MSI-X table in BAR4. The firmware's GOP drives it exactly like the plain
+display. When Linux's `virtio-gpu` driver sets a scanout the picture comes from the GPU instead, until the driver resets the device.
+Queues: 0 control, 1 cursor (hardware cursor, shown as the real Windows cursor). Features: `EDID`, `VIRGL` when the host has a usable
+OpenGL, `INDIRECT_DESC`, `EVENT_IDX`. One scanout, no blob resources. See `docs/gpu.md`.
+
 ### Resolution
 
 The VM has one configured screen size (default 1024x768, `--resolution WxH` / `resolution = "WxH"` in `vm.toml`, the "Resolución" field of
