@@ -2,7 +2,7 @@
 //!
 //! WHP hands us the faulting instruction bytes; we decode them with `iced-x86` and
 //! support the forms compilers emit for volatile device accesses: `mov` (load, store,
-//! store immediate), `movzx` and `movsx`/`movsxd`.
+//! store immediate), `movzx` and `movsx`/`movsxd`; and the `movs`/`stos` of block copies.
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
@@ -18,6 +18,10 @@ pub enum MmioOp {
     Load { dst: Register, size: u8, sign_extend: bool },
     /// Write `size` bytes from `src` to memory.
     Store { src: Source, size: u8 },
+    /// `movs`: one element from `[rsi]` to `[rdi]`; one of the two is the device.
+    Copy { size: u8, rep: bool },
+    /// `stos`: one element of the accumulator to `[rdi]`.
+    Fill { size: u8, rep: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,8 @@ pub fn decode(bytes: &[u8], bitness: u32, rip: u64) -> Result<Decoded, String> {
     }
     let mem_size = ins.memory_size().size() as u8;
     let len = ins.len() as u8;
+    let rep = ins.has_rep_prefix() || ins.has_repne_prefix();
+    let flat = bitness == 64 && ins.segment_prefix() == Register::None;
     let mem_index = (0..ins.op_count()).find(|&i| ins.op_kind(i) == OpKind::Memory);
     let op = match (ins.mnemonic(), mem_index) {
         (Mnemonic::Mov, Some(0)) => {
@@ -53,6 +59,17 @@ pub fn decode(bytes: &[u8], bitness: u32, rip: u64) -> Result<Decoded, String> {
         (Mnemonic::Movzx, Some(1)) => MmioOp::Load { dst: ins.op_register(0), size: mem_size, sign_extend: false },
         (Mnemonic::Movsx | Mnemonic::Movsxd, Some(1)) => {
             MmioOp::Load { dst: ins.op_register(0), size: mem_size, sign_extend: true }
+        }
+        // The register that counts and points must be the 64-bit one (no address size prefix).
+        (Mnemonic::Movsb | Mnemonic::Movsw | Mnemonic::Movsd | Mnemonic::Movsq, None)
+            if flat && ins.op_kind(0) == OpKind::MemoryESRDI && ins.op_kind(1) == OpKind::MemorySegRSI =>
+        {
+            MmioOp::Copy { size: mem_size, rep }
+        }
+        (Mnemonic::Stosb | Mnemonic::Stosw | Mnemonic::Stosd | Mnemonic::Stosq, None)
+            if flat && ins.op_kind(0) == OpKind::MemoryESRDI =>
+        {
+            MmioOp::Fill { size: mem_size, rep }
         }
         _ => return Err(format!("unsupported MMIO instruction {:?} ({bytes:02x?})", ins.mnemonic())),
     };
@@ -120,6 +137,11 @@ mod tests {
         // mov qword [rax], -1 (imm32 sign-extended)
         let d = decode(&[0x48, 0xc7, 0x00, 0xff, 0xff, 0xff, 0xff], 64, 0).unwrap();
         assert_eq!(d.op, MmioOp::Store { src: Source::Imm(u64::MAX), size: 8 });
+        // rep movsd; movsq; rep stosb; and rep movsd with 32-bit pointers, which is not supported
+        assert_eq!(decode(&[0xf3, 0xa5], 64, 0).unwrap(), Decoded { op: MmioOp::Copy { size: 4, rep: true }, len: 2 });
+        assert_eq!(decode(&[0x48, 0xa5], 64, 0).unwrap().op, MmioOp::Copy { size: 8, rep: false });
+        assert_eq!(decode(&[0xf3, 0xaa], 64, 0).unwrap().op, MmioOp::Fill { size: 1, rep: true });
+        assert!(decode(&[0x67, 0xf3, 0xa5], 64, 0).is_err());
     }
 
     #[test]

@@ -186,6 +186,7 @@ impl Vm for WhpVm {
 enum PendingRead {
     Io { size: u8, rax: u64, next_rip: u64 },
     Mmio { dst: Register, size: u8, sign_extend: bool, next_rip: u64 },
+    Copy { size: u8, rep: bool, next_rip: u64 },
 }
 
 pub struct WhpVcpu {
@@ -284,35 +285,50 @@ impl WhpVcpu {
         if next & 0xFFF != 0 || bytes.len() >= MAX_INSTRUCTION {
             return Ok(false);
         }
-        let mut result = WHV_TRANSLATE_GVA_RESULT::default();
-        let mut gpa = 0u64;
-        api("WHvTranslateGva", unsafe {
-            WHvTranslateGva(
-                self.partition.0,
-                self.index,
-                next,
-                WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
-                &mut result,
-                &mut gpa,
-            )
-        })?;
-        if result.ResultCode != WHvTranslateGvaResultSuccess {
-            return Err(Error::Unsupported(format!("instruction continues on unmapped page {next:#x}")));
-        }
         let have = bytes.len();
         bytes.resize(MAX_INSTRUCTION, 0);
-        let rest = &mut bytes[have..];
-        api("WHvReadGpaRange", unsafe {
-            WHvReadGpaRange(
-                self.partition.0,
-                self.index,
-                gpa,
-                WHV_ACCESS_GPA_CONTROLS::default(),
-                rest.as_mut_ptr() as *mut c_void,
-                rest.len() as u32,
-            )
-        })?;
+        self.guest_memory(next, &mut bytes[have..], false)?;
         Ok(true)
+    }
+
+    /// Reads (or writes, with `write`) guest memory at a linear address, like the guest's kernel would.
+    fn guest_memory(&self, mut gva: u64, mut data: &mut [u8], write: bool) -> Result<()> {
+        while !data.is_empty() {
+            let (chunk, rest) = data.split_at_mut(data.len().min(0x1000 - (gva & 0xFFF) as usize));
+            let mut result = WHV_TRANSLATE_GVA_RESULT::default();
+            let mut gpa = 0u64;
+            let access = if write { WHvTranslateGvaFlagValidateWrite } else { WHvTranslateGvaFlagValidateRead };
+            api("WHvTranslateGva", unsafe {
+                WHvTranslateGva(self.partition.0, self.index, gva, access | WHvTranslateGvaFlagPrivilegeExempt, &mut result, &mut gpa)
+            })?;
+            if result.ResultCode != WHvTranslateGvaResultSuccess {
+                return Err(Error::Unsupported(format!("MMIO instruction needs the unmapped page {gva:#x}")));
+            }
+            let (ptr, len, controls) = (chunk.as_mut_ptr() as *mut c_void, chunk.len() as u32, WHV_ACCESS_GPA_CONTROLS::default());
+            if write {
+                api("WHvWriteGpaRange", unsafe { WHvWriteGpaRange(self.partition.0, self.index, gpa, controls, ptr, len) })?;
+            } else {
+                api("WHvReadGpaRange", unsafe { WHvReadGpaRange(self.partition.0, self.index, gpa, controls, ptr, len) })?;
+            }
+            gva += u64::from(len);
+            data = rest;
+        }
+        Ok(())
+    }
+
+    /// Moves the pointers and the count of a string instruction past one element. With a `rep` prefix the guest
+    /// runs the instruction again, and it ends by itself once the count is zero.
+    fn next_element(&self, size: u8, rep: bool, copy: bool, next_rip: u64) -> Result<()> {
+        let names = [WHvX64RegisterRcx, WHvX64RegisterRsi, WHvX64RegisterRdi, WHvX64RegisterRflags];
+        let v = self.get(&names)?;
+        let [rcx, rsi, rdi, rflags] = std::array::from_fn(|i| unsafe { v[i].Reg64 });
+        let step = if rflags & 1 << 10 != 0 { -i64::from(size) } else { i64::from(size) };
+        let mut regs = vec![(WHvX64RegisterRdi, rdi.wrapping_add_signed(step))];
+        if copy {
+            regs.push((WHvX64RegisterRsi, rsi.wrapping_add_signed(step)));
+        }
+        regs.push(if rep { (WHvX64RegisterRcx, rcx.wrapping_sub(1)) } else { (WHvX64RegisterRip, next_rip) });
+        self.set(&regs)
     }
 
     fn handle_mmio(&mut self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
@@ -359,6 +375,21 @@ impl WhpVcpu {
             MmioOp::Load { dst, size, sign_extend } => {
                 self.pending = Some(PendingRead::Mmio { dst, size, sign_extend, next_rip });
                 Ok(Exit::MmioRead { gpa: mem.Gpa, size })
+            }
+            MmioOp::Copy { size, rep } if access_type == 0 => {
+                self.pending = Some(PendingRead::Copy { size, rep, next_rip });
+                Ok(Exit::MmioRead { gpa: mem.Gpa, size })
+            }
+            MmioOp::Copy { size, rep } => {
+                let mut data = [0u8; 8];
+                self.guest_memory(self.get64(WHvX64RegisterRsi)?, &mut data[..size as usize], false)?;
+                self.next_element(size, rep, true, next_rip)?;
+                Ok(Exit::MmioWrite { gpa: mem.Gpa, size, data: u64::from_le_bytes(data) })
+            }
+            MmioOp::Fill { size, rep } => {
+                let data = mmio::extend(self.get64(WHvX64RegisterRax)?, size, false);
+                self.next_element(size, rep, false, next_rip)?;
+                Ok(Exit::MmioWrite { gpa: mem.Gpa, size, data })
             }
         }
     }
@@ -407,6 +438,10 @@ impl Vcpu for WhpVcpu {
                 let v = mmio::extend(value, size, sign_extend);
                 self.set(&[(name, mmio::merge_register(dst, old, v)), (WHvX64RegisterRip, next_rip)])
             }
+            Some(PendingRead::Copy { size, rep, next_rip }) => {
+                self.guest_memory(self.get64(WHvX64RegisterRdi)?, &mut value.to_le_bytes()[..size as usize], true)?;
+                self.next_element(size, rep, true, next_rip)
+            }
             None => Err(Error::Unsupported("complete_read without a pending read".into())),
         }
     }
@@ -454,10 +489,12 @@ impl Vcpu for WhpVcpu {
     }
 
     fn kicker(&self) -> VcpuKicker {
-        let partition = self.partition.clone();
+        let partition = Arc::downgrade(&self.partition);
         let index = self.index;
-        VcpuKicker::new(move || unsafe {
-            let _ = WHvCancelRunVirtualProcessor(partition.0, index, 0);
+        VcpuKicker::new(move || {
+            if let Some(p) = partition.upgrade() {
+                let _ = unsafe { WHvCancelRunVirtualProcessor(p.0, index, 0) };
+            }
         })
     }
 }

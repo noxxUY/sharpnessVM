@@ -9,7 +9,7 @@ mod placement;
 pub use net::{HostFwd, UserNetConfig};
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use anyhow::{Context, Result, bail};
@@ -64,20 +64,24 @@ pub struct MachineConfig {
 }
 
 /// Backs a device's host memory with a guest-physical mapping (video memory behind a PCI BAR).
-struct VmMapper<V: Vm>(Arc<V>);
+///
+/// Weak, like every reference to the VM outside [`Machine`]: whoever keeps a screen, an input or the control of a VM
+/// that ended must not keep its partition, because WHP refuses to build the next one (a guest reset) while it exists.
+struct VmMapper<V: Vm>(Weak<V>);
 
 impl<V: Vm> devices::display::MemoryMapper for VmMapper<V> {
     fn map(&self, gpa: u64, host: *mut u8, size: u64) -> Result<(), String> {
         let flags = MemFlags { read: true, write: true, exec: false };
-        unsafe { self.0.map_memory(gpa, host, size, flags) }.map_err(|e| e.to_string())
+        let vm = self.0.upgrade().ok_or("the VM has ended")?;
+        unsafe { vm.map_memory(gpa, host, size, flags) }.map_err(|e| e.to_string())
     }
     fn unmap(&self, gpa: u64, size: u64) -> Result<(), String> {
-        self.0.unmap_memory(gpa, size).map_err(|e| e.to_string())
+        self.0.upgrade().map_or(Ok(()), |vm| vm.unmap_memory(gpa, size)).map_err(|e| e.to_string())
     }
 }
 
 /// Doorbells backed by the hypervisor: one waiting host thread per armed address.
-struct HvDoorbells<V: Vm>(Arc<V>);
+struct HvDoorbells<V: Vm>(Weak<V>);
 
 struct DoorbellGuard {
     doorbell: Arc<dyn hv::Doorbell>,
@@ -94,7 +98,7 @@ impl Drop for DoorbellGuard {
 
 impl<V: Vm> devices::irq::DoorbellProvider for HvDoorbells<V> {
     fn arm(&self, gpa: u64, len: u32, on_ring: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
-        let doorbell = match self.0.register_doorbell(gpa, len) {
+        let doorbell = match self.0.upgrade()?.register_doorbell(gpa, len) {
             Ok(d) => d,
             Err(e) => {
                 log::warn!("doorbell at {gpa:#x} unavailable: {e}");
@@ -276,7 +280,7 @@ impl<H: Hypervisor> Machine<H> {
         let memory = Arc::new(memory);
 
         // Interrupts.
-        let vm_for_irq = vm.clone();
+        let vm_for_irq = Arc::downgrade(&vm);
         let deliver: devices::ioapic::Deliver = Arc::new(move |m: ApicMessage| {
             let irq = Interrupt {
                 vector: m.vector,
@@ -285,7 +289,7 @@ impl<H: Hypervisor> Machine<H> {
                 level_triggered: m.level,
                 asserted: true,
             };
-            if let Err(e) = vm_for_irq.inject_interrupt(irq) {
+            if let Some(Err(e)) = vm_for_irq.upgrade().map(|vm| vm.inject_interrupt(irq)) {
                 log::error!("interrupt injection failed: {e}");
             }
         });
@@ -334,7 +338,8 @@ impl<H: Hypervisor> Machine<H> {
         if sata.len() > devices::ahci::MAX_DRIVES {
             bail!("at most {} SATA disks and DVDs", devices::ahci::MAX_DRIVES);
         }
-        let intel_nic = !sata.is_empty();
+        // Guests that need SATA (Windows) come without virtio drivers: they get an Intel NIC and a USB pointer too.
+        let no_virtio = !sata.is_empty();
         if !sata.is_empty() {
             let drives = sata
                 .into_iter()
@@ -354,14 +359,14 @@ impl<H: Hypervisor> Machine<H> {
             let mut dev = VirtioPci::new(blk, mem_access.clone(), irq.clone())
                 .with_fast_mmio(Arc::new(FastMmioProvider(fast_mmio.clone())));
             if cfg.doorbells {
-                dev = dev.with_doorbells(Arc::new(HvDoorbells(vm.clone())));
+                dev = dev.with_doorbells(Arc::new(HvDoorbells(Arc::downgrade(&vm))));
             }
             pci.lock().unwrap().add(Box::new(VirtioHandle::new(dev)));
         }
         let net_handle = match cfg.net {
             Some(net_cfg) => {
                 let mac = net_cfg.mac;
-                let (function, handle): (Box<dyn devices::pci::PciFunction>, _) = if intel_nic {
+                let (function, handle): (Box<dyn devices::pci::PciFunction>, _) = if no_virtio {
                     let (f, h) = net::attach_e1000e(mac, net_cfg, mem_access.clone(), irq.clone())
                         .context("starting user-mode networking")?;
                     (Box::new(f), h)
@@ -377,13 +382,13 @@ impl<H: Hypervisor> Machine<H> {
         };
         let display = if cfg.display && cfg.gpu {
             let gpu_cfg = gpu::GpuConfig { resolution, accelerate: true };
-            let mapper = Arc::new(VmMapper(vm.clone()));
+            let mapper = Arc::new(VmMapper(Arc::downgrade(&vm)));
             let fast = Arc::new(FastMmioProvider(fast_mmio.clone()));
             let (function, display) = gpu::attach(gpu_cfg, mem_access.clone(), irq.clone(), mapper, fast);
             pci.lock().unwrap().add(function);
             Some(display)
         } else if cfg.display {
-            let (function, display) = devices::bochs::BochsDisplay::with_preferred(Arc::new(VmMapper(vm.clone())), resolution);
+            let (function, display) = devices::bochs::BochsDisplay::with_preferred(Arc::new(VmMapper(Arc::downgrade(&vm))), resolution);
             pci.lock().unwrap().add(Box::new(function));
             Some(display)
         } else {
@@ -391,8 +396,14 @@ impl<H: Hypervisor> Machine<H> {
         };
         // The absolute pointer only makes sense with a screen to point at.
         let pointer = if cfg.display {
-            let (function, pointer) = devices::virtio::input::tablet(mem_access.clone(), irq.clone());
-            pci.lock().unwrap().add(Box::new(function));
+            let (function, pointer): (Box<dyn devices::pci::PciFunction>, _) = if no_virtio {
+                let (f, p) = devices::xhci::tablet(mem_access.clone(), irq.clone());
+                (Box::new(f), p.into())
+            } else {
+                let (f, p) = devices::virtio::input::tablet(mem_access.clone(), irq.clone());
+                (Box::new(f), p)
+            };
+            pci.lock().unwrap().add(function);
             Some(pointer)
         } else {
             None
@@ -422,9 +433,9 @@ impl<H: Hypervisor> Machine<H> {
         control.set_on_stop(move || kickers.iter().for_each(|k| k.kick()));
         {
             // A paused guest should not see the pause as lost time.
-            let vm = vm.clone();
+            let vm = Arc::downgrade(&vm);
             control.set_on_pause(move |paused| {
-                if let Err(e) = vm.set_time_frozen(paused) {
+                if let Some(Err(e)) = vm.upgrade().map(|vm| vm.set_time_frozen(paused)) {
                     log::warn!("could not {} the guest clock: {e}", if paused { "freeze" } else { "restart" });
                 }
             });

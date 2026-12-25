@@ -69,16 +69,64 @@ impl State {
     }
 }
 
-/// Host side of the tablet. Cheap to clone; usable from any thread.
+/// Host side of the guest's absolute pointer, a virtio or a USB tablet. Cheap to clone; usable from any thread.
 #[derive(Clone)]
-pub struct PointerInput {
-    state: Arc<Mutex<State>>,
-    handle: VirtioHandle<VirtioInput>,
+pub struct PointerInput(Tablet);
+
+#[derive(Clone)]
+enum Tablet {
+    Virtio(VirtioTablet),
+    Usb(crate::xhci::UsbTablet),
+}
+
+impl From<crate::xhci::UsbTablet> for PointerInput {
+    fn from(t: crate::xhci::UsbTablet) -> Self {
+        Self(Tablet::Usb(t))
+    }
 }
 
 impl PointerInput {
     /// Moves the pointer. `x`/`y` are in `0..=ABS_MAX` (clamped).
     pub fn abs(&self, x: u32, y: u32) {
+        match &self.0 {
+            Tablet::Virtio(t) => t.abs(x, y),
+            Tablet::Usb(t) => t.abs(x, y),
+        }
+    }
+
+    /// Sets the button state: bit 0 left, 1 right, 2 middle. Only changes are sent.
+    pub fn buttons(&self, mask: u8) {
+        match &self.0 {
+            Tablet::Virtio(t) => t.buttons(mask),
+            Tablet::Usb(t) => t.buttons(mask),
+        }
+    }
+
+    /// Scroll wheel notches; positive = away from the user (up).
+    pub fn wheel(&self, delta: i32) {
+        match &self.0 {
+            Tablet::Virtio(t) => t.wheel(delta),
+            Tablet::Usb(t) => t.wheel(delta),
+        }
+    }
+
+    /// Events the guest has not taken yet (tests, diagnostics).
+    pub fn pending(&self) -> usize {
+        match &self.0 {
+            Tablet::Virtio(t) => t.pending(),
+            Tablet::Usb(t) => t.pending(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct VirtioTablet {
+    state: Arc<Mutex<State>>,
+    handle: VirtioHandle<VirtioInput>,
+}
+
+impl VirtioTablet {
+    fn abs(&self, x: u32, y: u32) {
         let (x, y) = (x.min(ABS_MAX) as i32, y.min(ABS_MAX) as i32);
         {
             let mut s = self.state.lock().unwrap();
@@ -100,8 +148,7 @@ impl PointerInput {
         self.handle.notify(0);
     }
 
-    /// Sets the button state: bit 0 left, 1 right, 2 middle. Only changes are sent.
-    pub fn buttons(&self, mask: u8) {
+    fn buttons(&self, mask: u8) {
         {
             let mut s = self.state.lock().unwrap();
             let changed = s.buttons ^ mask;
@@ -119,8 +166,7 @@ impl PointerInput {
         self.handle.notify(0);
     }
 
-    /// Scroll wheel notches; positive = away from the user (up).
-    pub fn wheel(&self, delta: i32) {
+    fn wheel(&self, delta: i32) {
         if delta == 0 {
             return;
         }
@@ -128,8 +174,7 @@ impl PointerInput {
         self.handle.notify(0);
     }
 
-    /// Events waiting for a free guest buffer (tests, diagnostics).
-    pub fn pending(&self) -> usize {
+    fn pending(&self) -> usize {
         self.state.lock().unwrap().pending.len()
     }
 }
@@ -148,7 +193,7 @@ pub fn tablet(
     let state = Arc::new(Mutex::new(State::default()));
     let dev = VirtioInput { state: state.clone(), select: 0, subsel: 0 };
     let handle = VirtioHandle::new(VirtioPci::new(dev, mem, irq));
-    (handle.clone(), PointerInput { state, handle })
+    (handle.clone(), PointerInput(Tablet::Virtio(VirtioTablet { state, handle })))
 }
 
 fn bitmap(bits: &[u16]) -> Vec<u8> {

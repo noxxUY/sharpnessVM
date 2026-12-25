@@ -111,3 +111,19 @@ fn bad_resolutions_are_refused_before_the_vm_is_built() {
         assert!(Machine::new(&whp, config(true, Some(ok))).is_ok(), "{ok:?} must be accepted");
     }
 }
+
+/// A reset builds the next machine while the console, the screen and the pointer of the last one are still in use.
+#[test]
+fn handles_of_a_finished_vm_do_not_block_the_next_one() {
+    let _lock = WHP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(whp) = Whp::new() else {
+        eprintln!("WHP not available, skipping");
+        return;
+    };
+    let mut kept = Vec::new();
+    for _ in 0..3 {
+        let machine = Machine::new(&whp, config(true, None)).unwrap();
+        kept.push((machine.control(), machine.display(), machine.pointer_input(), machine.ps2_input(), machine.serial_input()));
+        assert_eq!(machine.run(), StopReason::DebugExit(1));
+    }
+}

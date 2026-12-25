@@ -18,6 +18,7 @@ pub mod pit;
 pub mod pm;
 pub mod serial;
 pub mod virtio;
+pub mod xhci;
 
 pub use bus::{Bus, Device};
 pub use control::{StopReason, VmControl};
