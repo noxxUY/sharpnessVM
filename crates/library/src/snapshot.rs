@@ -195,8 +195,9 @@ pub fn used_bytes(vm: &Vm, snap: &Snapshot) -> u64 {
     snap.disks.iter().map(|d| allocated_size(&dir.join(&d.file)).unwrap_or(d.size_bytes)).sum()
 }
 
+/// Space the file takes on disk (sparse files take less than their size).
 #[cfg(windows)]
-fn allocated_size(p: &Path) -> Option<u64> {
+pub fn allocated_size(p: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -212,7 +213,7 @@ fn allocated_size(p: &Path) -> Option<u64> {
 }
 
 #[cfg(not(windows))]
-fn allocated_size(p: &Path) -> Option<u64> {
+pub fn allocated_size(p: &Path) -> Option<u64> {
     std::fs::metadata(p).ok().map(|m| m.len())
 }
 
@@ -273,12 +274,12 @@ fn write_full(img: &disk::RawImage, mut buf: &[u8], mut off: u64) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DiskEntry, Library, NewVm};
+    use crate::{DiskEntry, Library, NewVm, Source};
 
     fn vm_with_disks(tmp: &Path) -> Vm {
         let lib = Library::new(tmp);
         let mut vm = lib
-            .create(NewVm { name: "v".into(), memory_mib: 256, cpus: 1, alpine_disk: false, disk_size_mib: 1024, resolution: None, gpu: false }, &mut |_| {})
+            .create(NewVm { name: "v".into(), memory_mib: 256, cpus: 1, source: Source::Empty, disk_size_mib: 1024, resolution: None, gpu: false }, &mut |_| {})
             .unwrap();
         // a relative disk inside the VM dir, an absolute one outside, and a read-only one (not saved)
         disk::RawImage::create_sparse(vm.dir.join("a.img"), 8 << 20).unwrap();

@@ -180,10 +180,6 @@ impl TerminalView {
             .collect::<Vec<_>>()
             .join("\n")
     }
-
-    pub fn focus_handle_pub(&self) -> FocusHandle {
-        self.focus.clone()
-    }
 }
 
 impl Focusable for TerminalView {

@@ -15,17 +15,18 @@ pub fn save_bgrx_png(path: &Path, width: u32, height: u32, bgrx: &[u8]) -> Resul
     img.save_with_format(path, image::ImageFormat::Png).with_context(|| format!("writing {}", path.display()))
 }
 
-/// Saves this process' main window (client area) as PNG.
+/// Saves the client area of this process' window whose title starts with `title` as PNG.
 #[cfg(windows)]
-pub fn save_own_window_png(path: &Path) -> Result<()> {
+pub fn save_own_window_png(path: &Path, title: &str) -> Result<()> {
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
     use windows::Win32::System::Threading::GetCurrentProcessId;
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
 
-    struct Search {
+    struct Search<'a> {
         pid: u32,
+        title: &'a str,
         best: Option<(HWND, i32)>,
     }
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
@@ -34,7 +35,9 @@ pub fn save_own_window_png(path: &Path) -> Result<()> {
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         if pid == s.pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
             let mut rc = RECT::default();
-            if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok() {
+            let mut text = [0u16; 256];
+            let n = unsafe { GetWindowTextW(hwnd, &mut text) } as usize;
+            if String::from_utf16_lossy(&text[..n]).starts_with(s.title) && unsafe { GetClientRect(hwnd, &mut rc) }.is_ok() {
                 let area = (rc.right - rc.left) * (rc.bottom - rc.top);
                 if area > s.best.map_or(0, |b| b.1) {
                     s.best = Some((hwnd, area));
@@ -44,9 +47,9 @@ pub fn save_own_window_png(path: &Path) -> Result<()> {
         true.into()
     }
 
-    let mut search = Search { pid: unsafe { GetCurrentProcessId() }, best: None };
+    let mut search = Search { pid: unsafe { GetCurrentProcessId() }, title, best: None };
     let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize)) };
-    let Some((hwnd, _)) = search.best else { bail!("no visible window of this process") };
+    let Some((hwnd, _)) = search.best else { bail!("no visible window called {title}") };
     let mut rc = RECT::default();
     unsafe { GetClientRect(hwnd, &mut rc) }?;
     let (w, h) = ((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
@@ -84,6 +87,6 @@ pub fn save_own_window_png(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub fn save_own_window_png(_path: &Path) -> Result<()> {
+pub fn save_own_window_png(_path: &Path, _title: &str) -> Result<()> {
     bail!("window capture is Windows-only")
 }

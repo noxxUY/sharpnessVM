@@ -82,6 +82,8 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
         })
         .collect::<Result<Vec<_>>>()?;
     let resolution = cfg.resolution().map_err(|e| anyhow::anyhow!("Resolución inválida en vm.toml: {e:#}"))?;
+    let local = |port| std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let hostfwd: Vec<_> = cfg.net.forwards.iter().map(|f| vmm::HostFwd { host: local(f.host), guest_port: f.guest }).collect();
     let whp = Whp::new().context("Windows Hypervisor Platform no está disponible")?;
     // A guest reset rebuilds the machine with the same disks (like pressing the reset button).
     loop {
@@ -96,8 +98,8 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 boot_timeout_ms: cfg.boot_timeout_ms,
                 disks: disks.iter().map(|d| DiskConfig { backend: d.backend.clone(), read_only: d.read_only, bus: d.bus }).collect(),
                 doorbells: false,
-                enlightenments: true,
-                net: Some(vmm::UserNetConfig::default()),
+                enlightenments: cfg.enlightenments,
+                net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
                 display: true,
                 resolution: Some(resolution),
                 gpu: cfg.gpu,

@@ -1,4 +1,4 @@
-//! "Pantalla": shows the guest framebuffer and sends the keyboard to its PS/2 controller.
+//! The screen of a VM: shows the guest framebuffer and sends the keyboard to its PS/2 controller.
 //!
 //! A timer polls the [`Display`]; the picture is only copied and turned into a GPUI image when the
 //! guest changed it: a GPU counts its frames, a plain framebuffer is compared in place first. Painting reuses
@@ -22,11 +22,15 @@ use gpui::{
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 
+use crate::brand::{self, Mark};
 use crate::scancodes::{self, Code, LALT, LCTRL, LSHIFT};
 
 const POLL: Duration = Duration::from_millis(4);
 /// How often the pixels of a display that does not count its frames are compared.
 const COMPARE: Duration = Duration::from_millis(16);
+
+/// How often the thumbnail is refreshed.
+const PREVIEW: Duration = Duration::from_millis(400);
 
 /// Typing performed by the self-test: one key per timer tick.
 enum Action {
@@ -63,10 +67,12 @@ pub struct ScreenView {
     #[cfg(windows)]
     cursor: crate::cursor::GuestCursor,
     image: Option<Arc<RenderImage>>,
-    /// Images already replaced; released with `drop_image` on the next paint.
-    retired: Vec<Arc<RenderImage>>,
-    /// Set by the manager: the Pantalla tab of the selected VM is showing.
+    /// What the window has in its texture atlas; released with `drop_image` when a newer picture is painted.
+    painted_image: Option<Arc<RenderImage>>,
+    /// The window of the VM is open and shows the screen.
     visible: bool,
+    /// Set by the manager: the thumbnail in the details is showing (a few frames per second are enough).
+    preview: bool,
     /// Keys currently down (by GPUI key name) and the code sent for them.
     pressed: HashMap<String, Code>,
     sent_shift: bool,
@@ -75,9 +81,6 @@ pub struct ScreenView {
     queue: VecDeque<Action>,
     /// Unique frames turned into images since the VM started.
     pub frames: u64,
-    window: (Instant, u64),
-    /// Frames per second over the last full second (for the status line and the self-test).
-    pub fps: f32,
     /// Time spent comparing/copying/building images and painting them (measurements).
     build_ns: u64,
     paint_ns: u64,
@@ -123,16 +126,15 @@ impl ScreenView {
             #[cfg(windows)]
             cursor: Default::default(),
             image: None,
-            retired: Vec::new(),
+            painted_image: None,
             visible: false,
+            preview: false,
             pressed: HashMap::new(),
             sent_shift: false,
             sent_ctrl: false,
             sent_alt: false,
             queue: VecDeque::new(),
             frames: 0,
-            window: (Instant::now(), 0),
-            fps: 0.0,
             build_ns: 0,
             paint_ns: 0,
             painted: 0,
@@ -159,16 +161,25 @@ impl ScreenView {
         cx.notify();
     }
 
-    pub fn focus_handle_pub(&self) -> FocusHandle {
-        self.focus.clone()
-    }
-
     pub fn set_visible(&mut self, v: bool) {
         #[cfg(windows)]
         if !v {
             self.cursor.clear();
         }
         self.visible = v;
+    }
+
+    /// The window that showed this screen is gone, and its textures with it.
+    pub fn window_closed(&mut self) {
+        self.set_visible(false);
+        self.focused = false;
+        self.painted_image = None;
+        self.update_capture();
+        self.release_all();
+    }
+
+    pub fn set_preview(&mut self, v: bool) {
+        self.preview = v;
     }
 
     pub fn mode(&self) -> Option<DisplayMode> {
@@ -190,6 +201,16 @@ impl ScreenView {
         }
     }
 
+    /// Presses `keys` together and releases them.
+    pub fn press_combo(&mut self, keys: &[Code]) {
+        for k in keys {
+            self.send(*k, true);
+        }
+        for k in keys.iter().rev() {
+            self.send(*k, false);
+        }
+    }
+
     /// Queues one named key (`down`, `enter`...) to be pressed through the PS/2 keyboard (self-test).
     pub fn press_named(&mut self, key: &str) {
         if let Some(t) = scancodes::translate(key, None, false, false) {
@@ -199,7 +220,7 @@ impl ScreenView {
 
     fn drop_picture(&mut self) {
         self.image_rect = None;
-        self.retired.extend(self.image.take());
+        self.image = None;
         self.mode = None;
         self.raw.clear();
         self.frame = None;
@@ -432,7 +453,7 @@ impl ScreenView {
             self.send(t.code, false);
             self.set_shift(false);
         }
-        if !self.visible {
+        if !self.visible && !(self.preview && (self.image.is_none() || self.compared.elapsed() >= PREVIEW)) {
             return false;
         }
         let Some(display) = self.display.clone() else { return self.image.is_some() && self.clear_if_needed() };
@@ -475,14 +496,9 @@ impl ScreenView {
         }
         let Some(img) = RgbaImage::from_raw(w, h, data) else { return false };
         let img = Arc::new(RenderImage::new(SmallVec::<[Frame; 1]>::from_elem(Frame::new(img), 1)));
-        self.retired.extend(self.image.replace(img));
+        self.image = Some(img);
         self.frames += 1;
         self.build_ns += started.elapsed().as_nanos() as u64;
-        let now = Instant::now();
-        if now.duration_since(self.window.0) >= Duration::from_secs(1) {
-            self.fps = (self.frames - self.window.1) as f32 / now.duration_since(self.window.0).as_secs_f32();
-            self.window = (now, self.frames);
-        }
         true
     }
 
@@ -521,9 +537,7 @@ impl ScreenView {
 
     fn paint(&mut self, bounds: Bounds<gpui::Pixels>, window: &mut Window) {
         let started = Instant::now();
-        for old in self.retired.drain(..) {
-            let _ = window.drop_image(old);
-        }
+        swap_painted(&mut self.painted_image, &self.image, window);
         let (Some(img), Some(m)) = (&self.image, self.mode) else {
             self.image_rect = None;
             #[cfg(windows)]
@@ -563,6 +577,75 @@ impl ScreenView {
     }
 }
 
+/// Releases the texture of the previous picture once `new` takes its place in this window.
+fn swap_painted(painted: &mut Option<Arc<RenderImage>>, new: &Option<Arc<RenderImage>>, window: &mut Window) {
+    let same = match (&*painted, new) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        if let Some(old) = std::mem::replace(painted, new.clone()) {
+            let _ = window.drop_image(old);
+        }
+    }
+}
+
+/// Live thumbnail of a [`ScreenView`] in the main window. It refreshes at its own pace, not at the guest's.
+pub struct ScreenPreview {
+    screen: gpui::Entity<ScreenView>,
+    painted_image: Option<Arc<RenderImage>>,
+}
+
+impl ScreenPreview {
+    pub fn new(screen: gpui::Entity<ScreenView>, cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PREVIEW).await;
+                let step = this.update(cx, |p: &mut Self, cx| {
+                    let s = p.screen.read(cx);
+                    let same = match (&s.image, &p.painted_image) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if s.preview && !same {
+                        cx.notify();
+                    }
+                });
+                if step.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self { screen, painted_image: None }
+    }
+
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
+        let s = self.screen.read(cx);
+        swap_painted(&mut self.painted_image, &s.image, window);
+        let (Some(img), Some(m)) = (&s.image, s.mode) else { return };
+        let (x, y, pw, ph) = fit_rect(f32::from(bounds.size.width), f32::from(bounds.size.height), m.width as f32, m.height as f32);
+        let b = Bounds { origin: bounds.origin + point(px(x), px(y)), size: size(px(pw), px(ph)) };
+        let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
+    }
+}
+
+impl Render for ScreenPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let waiting = self.screen.read(cx).image.is_none();
+        div()
+            .relative()
+            .size_full()
+            .child(canvas(|_, _, _| (), move |bounds, _, window, cx| this.update(cx, |p, cx| p.paint(bounds, window, cx))).size_full())
+            .when(waiting, |d| {
+                d.child(div().absolute().size_full().flex().items_center().justify_center().child(brand::mark_on_screen("preview-mark", Mark::Busy, px(40.0))))
+            })
+    }
+}
+
 impl Focusable for ScreenView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
@@ -574,15 +657,16 @@ impl Render for ScreenView {
         if std::mem::take(&mut self.pending_blur) {
             window.blur(cx);
         }
-        let focused = self.focus.is_focused(window);
+        // The manager is another window of this program: keys typed there are not for the guest.
+        let focused = self.focus.is_focused(window) && window.is_window_active();
         self.focused = focused;
         if !focused && (!self.pressed.is_empty() || self.sent_shift || self.sent_ctrl || self.sent_alt) {
             self.release_all();
         }
         let view = cx.entity();
         let message = match (&self.display, self.mode) {
-            (None, _) => Some("Sin señal: la VM no está en ejecución o no tiene pantalla"),
-            (Some(_), None) => Some("Esperando que el invitado inicialice la pantalla…"),
+            (None, _) => Some("Sin señal"),
+            (Some(_), None) => Some("Esperando la pantalla…"),
             (Some(_), Some(_)) => None,
         };
         div()
@@ -628,29 +712,35 @@ impl Render for ScreenView {
                 .size_full(),
             )
             .when_some(message, |d, m| {
-                d.child(div().absolute().size_full().flex().items_center().justify_center().text_color(rgb(0x8b949e)).child(m))
+                let mark = if self.display.is_some() { Mark::Busy } else { Mark::Off };
+                d.child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .items_center()
+                        .justify_center()
+                        .text_color(brand::on_screen_text())
+                        .child(brand::mark_on_screen("screen-mark", mark, px(56.0)))
+                        .child(m),
+                )
             })
     }
 }
 
 impl ScreenView {
-    /// One line for the tab header.
-    pub fn status(&self, focused: bool) -> String {
-        let hint = if self.capturing() {
-            "teclado y teclas del sistema capturados · Ctrl derecho para soltar"
+    /// Where the keyboard goes and how to change it, for the bar of the window.
+    pub fn status(&self, focused: bool) -> &'static str {
+        if self.capturing() {
+            "Ctrl derecho suelta el teclado"
         } else if focused && self.hook_error.is_some() {
-            "teclado capturado (sin Alt+Tab ni tecla Windows: no se pudo instalar el gancho) · el mouse sigue al cursor"
+            "Teclado en la máquina, sin Alt+Tab ni tecla Windows"
         } else if focused {
-            "teclado capturado · el mouse sigue al cursor"
+            "Teclado en la máquina"
         } else {
-            "clic para capturar el teclado (Alt+Tab y Windows incluidos) · el mouse funciona sin captura"
-        };
-        match self.mode {
-            Some(m) => {
-                let gpu = if self.display.as_ref().is_some_and(|d| d.accelerator().is_some()) { " · 3D" } else { "" };
-                format!("{}×{}{gpu} · {:.0} fps · {hint}", m.width, m.height, self.fps)
-            }
-            None => hint.to_string(),
+            "Clic en la pantalla para usar el teclado"
         }
     }
 }

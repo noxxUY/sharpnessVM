@@ -2594,6 +2594,7 @@ dependencies = [
  "chrono",
  "devices",
  "disk",
+ "embed-resource",
  "env_logger",
  "gpui",
  "gpui-component",
