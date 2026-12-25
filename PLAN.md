@@ -75,4 +75,6 @@ Cada agente trabaja en su propio git worktree y rama. El orquestador revisa e in
 
 ## Roadmap (después de la semana)
 
-Aceleración de GPU (virtio-gpu → Vulkan/wgpu en el host), arranque desde ISO (El Torito, GRUB EFI), setup completo del firmware, BIOS legacy, backend AMD-V/SVM propio, kernel invitado compilado por nosotros, snapshots, pausar/reanudar, carpetas compartidas (virtio-fs), portapapeles, importar VDI/VMDK.
+Hecho: snapshots, pausar/reanudar, aceleración de GPU (virtio-gpu + virgl: OpenGL del invitado en la placa del host, ver `docs/gpu.md`).
+
+Pendiente: Vulkan en el invitado (Venus), arranque desde ISO (El Torito, GRUB EFI), setup completo del firmware, BIOS legacy, backend AMD-V/SVM propio, kernel invitado compilado por nosotros, carpetas compartidas (virtio-fs), portapapeles, importar VDI/VMDK.

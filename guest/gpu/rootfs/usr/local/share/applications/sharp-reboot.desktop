@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Restart
+Comment=Restart the machine
+Icon=system-reboot
+Exec=doas /sbin/reboot
+Terminal=false
+Categories=System;

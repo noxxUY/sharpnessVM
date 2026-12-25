@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=3D benchmark
+Comment=Run glmark2 in a window
+Icon=applications-graphics
+Exec=glmark2-es2-wayland
+Terminal=false
+Categories=System;

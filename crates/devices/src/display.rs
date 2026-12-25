@@ -152,6 +152,35 @@ pub trait Display: Send + Sync {
     /// The current scanout, or `None` while the guest has not enabled the display (or uses a
     /// format the host cannot show).
     fn scanout(&self) -> Option<Scanout>;
+    /// Sequence number of the last complete frame, for devices that know when the picture changes (a GPU).
+    /// Their scanout memory is never written after being handed out. `None`: compare the pixels instead.
+    fn frame(&self) -> Option<u64> {
+        None
+    }
+    /// The pointer image when the guest uses a hardware cursor (then it is not part of the picture).
+    fn cursor(&self) -> Option<Cursor> {
+        None
+    }
+    /// What draws this screen, for the user ("NVIDIA GeForce ..."); `None` = no 3D acceleration.
+    fn accelerator(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Hardware cursor of the guest.
+#[derive(Clone)]
+pub struct Cursor {
+    /// Changes with the image (not with the position).
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    /// Top-left of the image is at `(x - hot_x, y - hot_y)` in guest pixels.
+    pub x: i32,
+    pub y: i32,
+    /// Packed BGRA, premultiplied alpha. Empty: the guest hid the pointer.
+    pub pixels: Arc<Vec<u8>>,
 }
 
 /// Lets a device that owns host memory expose it as guest-physical memory (and take it back

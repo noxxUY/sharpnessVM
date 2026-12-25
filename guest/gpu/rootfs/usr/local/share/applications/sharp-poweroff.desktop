@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Shut down
+Comment=Turn the machine off
+Icon=system-shutdown
+Exec=doas /sbin/poweroff
+Terminal=false
+Categories=System;

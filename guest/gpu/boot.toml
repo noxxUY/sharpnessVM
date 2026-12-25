@@ -1,0 +1,9 @@
+timeout_ms = 1000
+default = "alpine-gpu"
+
+[[entry]]
+name = "alpine-gpu"
+title = "Alpine Linux desktop"
+kernel = "\\vmlinuz-virt"
+initrd = "\\initramfs-virt"
+cmdline = "root=UUID=@ROOT_UUID@ rootfstype=ext4 modules=virtio_pci,virtio_blk,ext4 console=tty0 console=ttyS0 quiet loglevel=3"

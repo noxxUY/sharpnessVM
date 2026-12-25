@@ -115,6 +115,7 @@ struct NewVmForm {
     cpus: Entity<InputState>,
     resolution: Entity<InputState>,
     alpine: bool,
+    gpu: bool,
 }
 
 impl Render for NewVmForm {
@@ -146,6 +147,21 @@ impl Render for NewVmForm {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child("Con el disco Alpine se descarga el sistema la primera vez (puede tardar un rato)."),
+            )
+            .child(
+                Checkbox::new("gpu")
+                    .label("Aceleración 3D")
+                    .checked(self.gpu)
+                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                        this.gpu = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("La VM usa la placa de video de esta PC. El Linux de adentro necesita el driver virtio-gpu y Mesa."),
             )
     }
 }
@@ -708,6 +724,22 @@ impl Manager {
         }
     }
 
+    /// Changes 3D acceleration of the selected (stopped) VM.
+    fn set_gpu(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(name) = self.selected.clone() else { return };
+        if self.state_of(&name).active() {
+            return;
+        }
+        if let Some(vm) = self.vms.iter_mut().find(|v| v.config.name == name) {
+            let before = std::mem::replace(&mut vm.config.gpu, on);
+            if let Err(e) = self.lib.save(vm) {
+                vm.config.gpu = before;
+                self.flash = Some(format!("No se pudo guardar la configuración: {e:#}"));
+            }
+        }
+        cx.notify();
+    }
+
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.selected.clone() else { return };
         let Some(rt) = self.runtimes.get_mut(&name) else { return };
@@ -952,6 +984,7 @@ impl Manager {
             cpus: cx.new(|cx| InputState::new(window, cx).default_value("1")),
             resolution: cx.new(|cx| InputState::new(window, cx).default_value("1024x768").placeholder("1024x768")),
             alpine: true,
+            gpu: true,
         });
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
@@ -963,7 +996,7 @@ impl Manager {
                 .child(form.clone())
                 .footer(footer("Crear", false))
                 .on_ok(move |_, window, cx| {
-                    let (name, mem, cpus, res, alpine) = {
+                    let (name, mem, cpus, res, alpine, gpu) = {
                         let f = form_for_ok.read(cx);
                         (
                             f.name.read(cx).value().to_string(),
@@ -971,6 +1004,7 @@ impl Manager {
                             f.cpus.read(cx).value().to_string(),
                             f.resolution.read(cx).value().to_string(),
                             f.alpine,
+                            f.gpu,
                         )
                     };
                     let parsed = (|| -> Result<NewVm, String> {
@@ -990,7 +1024,7 @@ impl Manager {
                             devices::edid::check_resolution(w, h, devices::bochs::VRAM_SIZE)?;
                             Some((w, h))
                         };
-                        Ok(NewVm { name: name.trim().to_string(), memory_mib, cpus, alpine_disk: alpine, disk_size_mib: 1024, resolution })
+                        Ok(NewVm { name: name.trim().to_string(), memory_mib, cpus, alpine_disk: alpine, disk_size_mib: 1024, resolution, gpu })
                     })();
                     match parsed {
                         Ok(opts) => {
@@ -1133,6 +1167,14 @@ impl Render for Manager {
                     .child(row("Estado", sel_state.label().to_string()))
                     .child(row("Memoria", format!("{} MiB", vm.config.memory_mib)))
                     .child(row("CPUs", vm.config.cpus.to_string()))
+                    .child(
+                        h_flex().gap_3().child(div().w(px(110.0)).text_color(theme.muted_foreground).child("Gráficos")).child(
+                            Checkbox::new("vm-gpu")
+                                .label("Aceleración 3D (usa la placa de video de esta PC)")
+                                .checked(vm.config.gpu)
+                                .on_click(cx.listener(|this, checked: &bool, _w, cx| this.set_gpu(*checked, cx))),
+                        ),
+                    )
                     .child(row("Discos", disks))
                     .child(row("Firmware", vm.firmware_path().display().to_string()))
                     .child(row("Carpeta", vm.dir.display().to_string()));

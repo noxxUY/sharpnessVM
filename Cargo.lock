@@ -2008,6 +2008,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpu"
+version = "0.1.0"
+dependencies = [
+ "devices",
+ "log",
+ "virgl",
+]
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2593,6 +2602,7 @@ dependencies = [
  "image",
  "library",
  "log",
+ "raw-window-handle",
  "smallvec",
  "vmm",
  "windows 0.62.2",
@@ -6264,6 +6274,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tgsi"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "thiserror",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6813,11 +6831,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "virgl"
+version = "0.1.0"
+dependencies = [
+ "gl_generator",
+ "log",
+ "tgsi",
+ "thiserror",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "vmm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "devices",
+ "gpu",
  "hv",
  "log",
  "net",

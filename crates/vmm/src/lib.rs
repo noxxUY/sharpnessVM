@@ -56,6 +56,9 @@ pub struct MachineConfig {
     /// Screen size the firmware's GOP starts in and the guest's DRM driver prefers (EDID).
     /// `None` = 1024x768. Only meaningful with `display`.
     pub resolution: Option<(u32, u32)>,
+    /// virtio-gpu (3D on the host's OpenGL when it can) instead of the plain std-VGA. The guest needs the
+    /// `virtio-gpu` driver. Only meaningful with `display`.
+    pub gpu: bool,
 }
 
 /// Backs a device's host memory with a guest-physical mapping (video memory behind a PCI BAR).
@@ -331,7 +334,14 @@ impl<H: Hypervisor> Machine<H> {
             }
             None => None,
         };
-        let display = if cfg.display {
+        let display = if cfg.display && cfg.gpu {
+            let gpu_cfg = gpu::GpuConfig { resolution, accelerate: true };
+            let mapper = Arc::new(VmMapper(vm.clone()));
+            let fast = Arc::new(FastMmioProvider(fast_mmio.clone()));
+            let (function, display) = gpu::attach(gpu_cfg, mem_access.clone(), irq.clone(), mapper, fast);
+            pci.lock().unwrap().add(function);
+            Some(display)
+        } else if cfg.display {
             let (function, display) = devices::bochs::BochsDisplay::with_preferred(Arc::new(VmMapper(vm.clone())), resolution);
             pci.lock().unwrap().add(Box::new(function));
             Some(display)

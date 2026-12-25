@@ -1,0 +1,21 @@
+#!/bin/sh
+# as-desktop COMMAND [ARG...]: runs a program in the desktop session of "sharp", also from root's serial console.
+if [ $# = 0 ]; then echo "usage: as-desktop COMMAND [ARG...]" >&2; exit 2; fi
+if [ "$(id -u)" = 0 ]; then exec su -s /bin/sh sharp -c 'exec "$0" "$@"' -- /usr/local/bin/as-desktop "$@"; fi
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+pid=$(pgrep -u "$(id -u)" -x labwc | head -n1)
+if [ -z "$pid" ]; then echo "the desktop is not running (see $XDG_RUNTIME_DIR/desktop.log)" >&2; exit 1; fi
+if [ -z "$WAYLAND_DISPLAY" ]; then
+    for s in "$XDG_RUNTIME_DIR"/wayland-?; do [ -S "$s" ] && WAYLAND_DISPLAY=${s##*/}; done
+    export WAYLAND_DISPLAY
+fi
+if [ -z "$DISPLAY" ]; then
+    for s in /tmp/.X11-unix/X*; do [ -S "$s" ] && DISPLAY=:${s##*X}; done
+    export DISPLAY
+fi
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+    DBUS_SESSION_BUS_ADDRESS=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+    export DBUS_SESSION_BUS_ADDRESS
+fi
+cd "$HOME" || exit 1
+exec "$@"

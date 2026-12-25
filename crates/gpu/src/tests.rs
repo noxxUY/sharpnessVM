@@ -1,0 +1,162 @@
+//! Drives the worker thread with hand-made chains, on the 2D backend.
+
+use std::cell::UnsafeCell;
+use std::sync::mpsc::{Sender, channel, sync_channel};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use devices::display::{Display, Scanout};
+use devices::mem::{GuestMemoryAccess, GuestMemoryExt};
+use devices::virtio::queue::{DescChain, Descriptor};
+
+use crate::Completions;
+use crate::proto::*;
+use crate::screen::Screen;
+use crate::worker::{Msg, Setup, run};
+
+struct Ram(UnsafeCell<Vec<u8>>);
+unsafe impl Send for Ram {}
+unsafe impl Sync for Ram {}
+impl GuestMemoryAccess for Ram {
+    fn host_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+        let v = unsafe { &mut *self.0.get() };
+        let end = usize::try_from(gpa).ok()?.checked_add(len)?;
+        (end <= v.len()).then(|| unsafe { v.as_mut_ptr().add(gpa as usize) })
+    }
+}
+
+struct NoBoot;
+impl Display for NoBoot {
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn scanout(&self) -> Option<Scanout> {
+        None
+    }
+}
+
+struct Rig {
+    mem: Arc<Ram>,
+    screen: Arc<Screen>,
+    done: Completions,
+    tx: Sender<Msg>,
+    epoch: u64,
+}
+
+const REQ: u64 = 0x1000;
+const RESP: u64 = 0x8000;
+
+impl Rig {
+    fn new() -> Self {
+        let mem = Arc::new(Ram(UnsafeCell::new(vec![0; 1 << 20])));
+        let screen = Arc::new(Screen::new(Arc::new(NoBoot)));
+        let done: Completions = Default::default();
+        let (tx, rx) = channel();
+        let (itx, irx) = sync_channel(1);
+        let s = Setup { mem: mem.clone(), screen: screen.clone(), done: done.clone(), resolution: (800, 600), accelerate: false };
+        std::thread::spawn(move || run(s, rx, itx));
+        assert!(irx.recv().unwrap().accelerator.is_none());
+        Self { mem, screen, done, tx, epoch: 0 }
+    }
+
+    fn send(&self, queue: usize, ty: u32, body: &[u32]) -> (u32, u32) {
+        let mut req = vec![ty, FLAG_FENCE, 7, 0, 0, 0];
+        req.extend(body);
+        let bytes: Vec<u8> = req.iter().flat_map(|w| w.to_le_bytes()).collect();
+        self.mem.write_bytes(REQ, &bytes).unwrap();
+        self.mem.write_u32(RESP, 0).unwrap();
+        let chain = DescChain {
+            head: 3,
+            descs: vec![
+                Descriptor { addr: REQ, len: bytes.len() as u32, write: false },
+                Descriptor { addr: RESP, len: 2048, write: true },
+            ],
+        };
+        self.tx.send(Msg::Chain { queue, chain, epoch: self.epoch }).unwrap();
+        let t = Instant::now();
+        loop {
+            if let Some((head, len)) = self.done[queue].lock().unwrap().pop() {
+                assert_eq!(head, 3);
+                return (self.mem.read_u32(RESP).unwrap(), len);
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "command {ty:#x} never completed");
+            std::thread::yield_now();
+        }
+    }
+
+    fn wait(&self, what: &str, f: impl Fn(&Screen) -> bool) {
+        let t = Instant::now();
+        while !f(&self.screen) {
+            assert!(t.elapsed() < Duration::from_secs(5), "{what}");
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[test]
+fn shows_a_2d_resource() {
+    let r = Rig::new();
+    assert_eq!(r.send(0, CMD_GET_DISPLAY_INFO, &[]), (RESP_OK_DISPLAY_INFO, 408));
+    assert_eq!((r.mem.read_u32(RESP + 32).unwrap(), r.mem.read_u32(RESP + 36).unwrap()), (800, 600));
+    assert_eq!(r.mem.read_u64(RESP + 8).unwrap(), 7, "fence id is echoed");
+
+    // R8G8B8A8 4x2, backing split in two pieces across a pixel.
+    assert_eq!(r.send(0, CMD_RESOURCE_CREATE_2D, &[1, 67, 4, 2]).0, RESP_OK_NODATA);
+    let px: Vec<u8> = (0..32).collect();
+    r.mem.write_bytes(0x20000, &px[..6]).unwrap();
+    r.mem.write_bytes(0x30000, &px[6..]).unwrap();
+    assert_eq!(r.send(0, CMD_RESOURCE_ATTACH_BACKING, &[1, 2, 0x20000, 0, 6, 0, 0x30000, 0, 26, 0]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_TRANSFER_TO_HOST_2D, &[0, 0, 4, 2, 0, 0, 1, 0]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_SET_SCANOUT, &[0, 0, 4, 2, 0, 1]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_RESOURCE_FLUSH, &[0, 0, 4, 2, 1, 0]).0, RESP_OK_NODATA);
+    r.wait("a frame is shown", |s| s.scanout().is_some());
+    let mut out = Vec::new();
+    assert!(r.screen.scanout().unwrap().copy_packed(&mut out));
+    assert_eq!(out[..8], [2, 1, 0, 3, 6, 5, 4, 7]);
+    assert_eq!(out[28..], [30, 29, 28, 31]);
+
+    // Hardware cursor from the same resource, then hidden; signed position.
+    assert_eq!(r.send(1, CMD_UPDATE_CURSOR, &[0, -5i32 as u32, 9, 0, 1, 2, 1, 0]).0, RESP_OK_NODATA);
+    r.wait("cursor image", |s| s.cursor().is_some_and(|c| c.pixels.len() == 32));
+    let c = r.screen.cursor().unwrap();
+    assert_eq!((c.x, c.y, c.hot_x, c.hot_y, c.width), (-5, 9, 2, 1, 4));
+    r.send(1, CMD_UPDATE_CURSOR, &[0, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(r.screen.cursor().unwrap().pixels.is_empty());
+
+    // Destroying what is on screen blanks it.
+    assert_eq!(r.send(0, CMD_RESOURCE_UNREF, &[1, 0]).0, RESP_OK_NODATA);
+    assert!(r.screen.scanout().is_none());
+}
+
+#[test]
+fn bad_requests_get_errors() {
+    let r = Rig::new();
+    assert_eq!(r.send(0, CMD_RESOURCE_CREATE_2D, &[0, 1, 4, 4]).0, RESP_ERR_INVALID_RESOURCE_ID);
+    assert_eq!(r.send(0, CMD_RESOURCE_CREATE_2D, &[1, 1, u32::MAX, u32::MAX]).0, RESP_ERR_INVALID_PARAMETER);
+    assert_eq!(r.send(0, CMD_RESOURCE_CREATE_2D, &[1, 1, 4]).0, RESP_ERR_INVALID_PARAMETER, "short body");
+    assert_eq!(r.send(0, CMD_RESOURCE_CREATE_2D, &[1, 1, 4, 4]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_SET_SCANOUT, &[1, 0, u32::MAX, 4, 0, 1]).0, RESP_ERR_INVALID_PARAMETER);
+    assert_eq!(r.send(0, CMD_TRANSFER_TO_HOST_2D, &[2, 0, 4, 1, 0, 0, 1, 0]).0, RESP_ERR_INVALID_PARAMETER);
+    // More entries than the request holds; and memory outside RAM.
+    assert_eq!(r.send(0, CMD_RESOURCE_ATTACH_BACKING, &[1, u32::MAX, 0, 0, 4, 0]).0, RESP_ERR_INVALID_PARAMETER);
+    assert_eq!(r.send(0, CMD_RESOURCE_ATTACH_BACKING, &[1, 1, 0xFFFF_F000, 0, 64, 0]).0, RESP_ERR_INVALID_PARAMETER);
+    // Backing shorter than the transfer, and an offset near the top of the address space.
+    r.send(0, CMD_RESOURCE_ATTACH_BACKING, &[1, 1, 0x20000, 0, 8, 0]);
+    assert_eq!(r.send(0, CMD_TRANSFER_TO_HOST_2D, &[0, 0, 4, 4, 0, 0, 1, 0]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_TRANSFER_TO_HOST_2D, &[0, 0, 4, 4, u32::MAX, u32::MAX, 1, 0]).0, RESP_ERR_INVALID_PARAMETER);
+    for cmd in [CMD_CTX_CREATE, CMD_SUBMIT_3D, CMD_RESOURCE_CREATE_3D, 0xDEAD] {
+        assert!(r.send(0, cmd, &[0; 24]).0 >= RESP_ERR_UNSPEC, "3D is refused without a GPU");
+    }
+}
+
+#[test]
+fn chains_from_before_a_reset_are_dropped() {
+    let mut r = Rig::new();
+    let (ack, wait) = sync_channel(1);
+    r.tx.send(Msg::Reset(ack)).unwrap();
+    wait.recv().unwrap();
+    let chain = DescChain { head: 9, descs: vec![Descriptor { addr: RESP, len: 64, write: true }] };
+    r.tx.send(Msg::Chain { queue: 0, chain, epoch: 0 }).unwrap();
+    r.epoch = 1;
+    assert_eq!(r.send(0, CMD_GET_DISPLAY_INFO, &[]).0, RESP_OK_DISPLAY_INFO);
+}

@@ -95,6 +95,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 net: Some(vmm::UserNetConfig::default()),
                 display: true,
                 resolution: Some(resolution),
+                gpu: cfg.gpu,
             },
         )?;
         let _ = ev.send(Event::Ready {

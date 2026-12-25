@@ -1,0 +1,10 @@
+[package]
+name = "gpu"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+devices = { path = "../devices" }
+virgl = { path = "../virgl" }
+log = "0.4"

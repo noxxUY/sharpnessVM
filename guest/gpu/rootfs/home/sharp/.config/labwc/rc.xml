@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core><decoration>server</decoration></core>
+  <theme>
+    <name>Greybird</name>
+    <cornerRadius>4</cornerRadius>
+    <font><name>DejaVu Sans</name><size>10</size></font>
+  </theme>
+  <keyboard>
+    <default/>
+    <keybind key="C-A-t"><action name="Execute" command="xfce4-terminal"/></keybind>
+    <keybind key="W-r"><action name="Execute" command="xfce4-appfinder --collapsed"/></keybind>
+    <keybind key="Print"><action name="Execute" command="sh -c 'grim ~/screenshot-$(date +%H%M%S).png'"/></keybind>
+  </keyboard>
+</labwc_config>

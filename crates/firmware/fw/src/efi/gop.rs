@@ -1,4 +1,4 @@
-//! EFI_GRAPHICS_OUTPUT_PROTOCOL on top of the Bochs/QEMU std-VGA display (PCI 1234:1111).
+//! EFI_GRAPHICS_OUTPUT_PROTOCOL on top of the Bochs/QEMU std-VGA display (PCI 1234:1111, or 1af4:1050).
 //!
 //! Enough for the Linux EFI stub to fill `screen_info` (efifb/simpledrm) and for bootloaders
 //! that draw with `Blt`. Pixel format is BGRX, 32 bpp, linear framebuffer in BAR0; modes are
@@ -11,8 +11,8 @@ use core::ffi::c_void;
 use r_efi::efi::Status;
 use r_efi::protocols::graphics_output as g;
 
-const VENDOR: u16 = 0x1234;
-const DEVICE: u16 = 0x1111;
+/// The plain display, and the virtio-gpu one (whose boot framebuffer has the same BARs and registers).
+const DISPLAYS: [(u16, u16); 2] = [(0x1234, 0x1111), (0x1AF4, 0x1050)];
 const BAR_FB: u8 = 0;
 const BAR_MMIO: u8 = 2;
 const DISPI: u64 = 0x500;
@@ -243,7 +243,7 @@ pub fn framebuffer() -> Option<(u64, u32, u32, u32)> {
 /// 1024x768). Does nothing (and returns false) without a display. The protocol is published later by
 /// [`install_protocol`], once the EFI tables exist; the boot menu can already draw into [`framebuffer`].
 pub fn init(devs: &[Device], requested: Option<(u32, u32)>) -> bool {
-    let Some(d) = devs.iter().find(|d| d.vendor == VENDOR && d.device == DEVICE) else {
+    let Some(d) = devs.iter().find(|d| DISPLAYS.contains(&(d.vendor, d.device))) else {
         crate::println!("gop: no display device, serial only");
         return false;
     };
