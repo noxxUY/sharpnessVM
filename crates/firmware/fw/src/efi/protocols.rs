@@ -108,6 +108,29 @@ pub unsafe extern "efiapi" fn uninstall_protocol_interface(h: Handle, guid: *mut
     }
 }
 
+pub unsafe extern "efiapi" fn uninstall_multiple(
+    handle: Handle,
+    g1: *mut c_void,
+    i1: *mut c_void,
+    g2: *mut c_void,
+    i2: *mut c_void,
+    g3: *mut c_void,
+    i3: *mut c_void,
+    g4: *mut c_void,
+    i4: *mut c_void,
+) -> Status {
+    for (g, i) in [(g1, i1), (g2, i2), (g3, i3), (g4, i4)] {
+        if g.is_null() {
+            break;
+        }
+        let s = unsafe { uninstall_protocol_interface(handle, g as *mut Guid, i) };
+        if s != Status::SUCCESS {
+            return s;
+        }
+    }
+    Status::SUCCESS
+}
+
 pub unsafe extern "efiapi" fn handle_protocol(h: Handle, guid: *mut Guid, out: *mut *mut c_void) -> Status {
     if super::st().trace {
         crate::println!("[efi] HandleProtocol {:?}", unsafe { (*guid).as_bytes() });
@@ -138,7 +161,9 @@ pub unsafe extern "efiapi" fn open_protocol(
     _controller: Handle,
     attrs: u32,
 ) -> Status {
-    super::trace("OpenProtocol");
+    if st().trace && !guid.is_null() {
+        crate::println!("[efi] OpenProtocol {:02x?}", unsafe { (*guid).as_bytes() });
+    }
     if guid.is_null() {
         return Status::INVALID_PARAMETER;
     }
@@ -154,6 +179,9 @@ pub unsafe extern "efiapi" fn open_protocol(
             Status::SUCCESS
         }
         None => {
+            if st().trace {
+                crate::println!("[efi] OpenProtocol: no {:02x?}", unsafe { (*guid).as_bytes() });
+            }
             if !out.is_null() {
                 unsafe { *out = core::ptr::null_mut() };
             }
@@ -245,7 +273,7 @@ pub unsafe extern "efiapi" fn locate_handle_buffer(search: u32, guid: *mut Guid,
 
 pub unsafe extern "efiapi" fn locate_protocol(guid: *mut Guid, _registration: *mut c_void, out: *mut *mut c_void) -> Status {
     if st().trace {
-        crate::println!("[efi] LocateProtocol");
+        crate::println!("[efi] LocateProtocol {:02x?}", unsafe { (*guid).as_bytes() });
     }
     if guid.is_null() || out.is_null() {
         return Status::INVALID_PARAMETER;

@@ -31,13 +31,19 @@ pub fn flush() {
 
 /// Reads at most one pending byte; returns a key if it completed a key press.
 pub fn poll() -> Option<Key> {
+    let b = read_byte()?;
+    DECODER.get().get_or_insert_with(Ps2Decoder::default).feed(b)
+}
+
+/// A pending keyboard byte (mouse bytes are dropped).
+pub fn read_byte() -> Option<u8> {
     let st = inb(STATUS);
     if st == 0xFF || st & OBF == 0 {
         return None;
     }
     let b = inb(DATA);
     if st & AUX != 0 {
-        return None; // mouse byte
+        return None;
     }
-    DECODER.get().get_or_insert_with(Ps2Decoder::default).feed(b)
+    Some(b)
 }

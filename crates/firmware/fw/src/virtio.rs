@@ -163,7 +163,7 @@ impl VirtioBlk {
                 (p.add(1) as *mut u16).add(3).write_volatile(next);
             };
             fill(0, &hdr as *const _ as u64, 16, 1, 1); // NEXT
-            fill(1, data as u64, len as u32, 1 | 2, 2); // NEXT | WRITE (device writes)
+            fill(1, data as u64, len as u32, if ty == 1 { 1 } else { 1 | 2 }, 2); // NEXT, and WRITE when the device writes
             fill(2, &mut status as *mut u8 as u64, 1, 2, 0); // WRITE
             let qsize = QSIZE as u16;
             let ring = self.avail.add(4) as *mut u16;
@@ -201,6 +201,14 @@ impl BlockRead for VirtioBlk {
         let mut sector = lba;
         for chunk in buf.chunks_mut(CHUNK) {
             self.request(0, sector, chunk.as_mut_ptr(), chunk.len())?; // VIRTIO_BLK_T_IN
+            sector += (chunk.len() / SECTOR) as u64;
+        }
+        Ok(())
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
+        let mut sector = lba;
+        for chunk in buf.chunks(CHUNK) {
+            self.request(1, sector, chunk.as_ptr() as *mut u8, chunk.len())?; // VIRTIO_BLK_T_OUT
             sector += (chunk.len() / SECTOR) as u64;
         }
         Ok(())

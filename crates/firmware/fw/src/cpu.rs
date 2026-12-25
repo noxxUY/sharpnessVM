@@ -35,6 +35,15 @@ unsafe extern "C" {
 }
 
 pub fn init() {
+    // UEFI applications may use SSE (the firmware itself does not).
+    unsafe {
+        asm!(
+            "mov rax, cr0", "and rax, -5", "or rax, 2", "mov cr0, rax", // EM off, MP on
+            "mov rax, cr4", "or rax, 0x600", "mov cr4, rax",            // OSFXSR, OSXMMEXCPT
+            "fninit", "push 0x1F80", "ldmxcsr [rsp]", "pop rax",
+            out("rax") _,
+        );
+    }
     let gdt = GDT.get();
     let gp = DescPtr { limit: 31, base: gdt.as_ptr() as u64 };
     unsafe {

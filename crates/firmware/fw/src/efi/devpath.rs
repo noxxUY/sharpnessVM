@@ -36,6 +36,21 @@ pub fn hard_drive(part_number: u32, start: u64, size: u64, sig: [u8; 16]) -> Vec
     node(4, 1, &d)
 }
 
+pub fn sata(port: u16) -> Vec<u8> {
+    let mut d = port.to_le_bytes().to_vec();
+    d.extend_from_slice(&0xFFFFu16.to_le_bytes()); // no port multiplier
+    d.extend_from_slice(&0u16.to_le_bytes());
+    node(3, 18, &d)
+}
+
+/// `start` and `size` in CD sectors.
+pub fn cdrom(boot_entry: u32, start: u64, size: u64) -> Vec<u8> {
+    let mut d = boot_entry.to_le_bytes().to_vec();
+    d.extend_from_slice(&start.to_le_bytes());
+    d.extend_from_slice(&size.to_le_bytes());
+    node(4, 2, &d)
+}
+
 pub fn file_path(path: &str) -> Vec<u8> {
     let mut d = Vec::new();
     for u in super::string_to_ucs2(path) {
@@ -71,8 +86,11 @@ pub unsafe fn size(p: *const u8) -> usize {
 /// If the path at `prefix` (without its end node) is a prefix of `full`, returns its byte length.
 pub unsafe fn prefix_len(prefix: *const u8, full: *const u8) -> Option<usize> {
     let total = unsafe { size(prefix) } - 4;
+    if total > unsafe { size(full) } - 4 {
+        return None;
+    }
     let a = unsafe { core::slice::from_raw_parts(prefix, total) };
-    let b = unsafe { core::slice::from_raw_parts(full, total.min(size(full))) };
+    let b = unsafe { core::slice::from_raw_parts(full, total) };
     (a == b).then_some(total)
 }
 
@@ -88,6 +106,10 @@ pub unsafe fn file_path_string(p: *const u8) -> alloc::string::String {
             return out;
         }
         if ty == 4 && sub == 4 {
+            // A path may be split over several nodes.
+            if !out.is_empty() && !out.ends_with('\\') {
+                out.push('\\');
+            }
             out.push_str(&super::ucs2_to_string(unsafe { p.add(o + 4) } as *const u16));
         }
         o += len.max(4);

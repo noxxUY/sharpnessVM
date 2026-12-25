@@ -73,7 +73,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
             let path = vm.resolve_disk(d);
             let f = devices::virtio::blk::FileBackend::open(&path, d.read_only, cfg.cpus as usize)
                 .with_context(|| format!("No se pudo abrir el disco {}", path.display()))?;
-            Ok(DiskConfig { backend: Arc::new(f), read_only: d.read_only })
+            Ok(DiskConfig { backend: Arc::new(f), read_only: d.read_only, bus: Default::default() })
         })
         .collect::<Result<Vec<_>>>()?;
     let resolution = cfg.resolution().map_err(|e| anyhow::anyhow!("Resolución inválida en vm.toml: {e:#}"))?;
@@ -89,7 +89,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 serial_out: Box::new(ChannelWriter(serial.clone())),
                 debugcon_out: Box::new(std::io::sink()),
                 boot_timeout_ms: cfg.boot_timeout_ms,
-                disks: disks.iter().map(|d| DiskConfig { backend: d.backend.clone(), read_only: d.read_only }).collect(),
+                disks: disks.iter().map(|d| DiskConfig { backend: d.backend.clone(), read_only: d.read_only, bus: d.bus }).collect(),
                 doorbells: false,
                 enlightenments: true,
                 net: Some(vmm::UserNetConfig::default()),

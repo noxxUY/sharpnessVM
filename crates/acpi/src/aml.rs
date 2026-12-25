@@ -112,6 +112,13 @@ pub fn name_obj(n: &str, value: &[u8]) -> Vec<u8> {
     out.extend_from_slice(value);
     out
 }
+/// An ASCII string constant.
+pub fn string(s: &str) -> Vec<u8> {
+    let mut v = alloc::vec![0x0D];
+    v.extend_from_slice(s.as_bytes());
+    v.push(0);
+    v
+}
 pub fn name_int(n: &str, v: u64) -> Vec<u8> {
     name_obj(n, &integer(v))
 }

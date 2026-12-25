@@ -60,11 +60,12 @@ fn seal(mut t: Vec<u8>) -> Vec<u8> {
     t
 }
 
-fn gas(space: u8, width: u8, addr: u64) -> [u8; 12] {
+/// Generic address of a register accessed `access` bytes at a time (Windows insists on that field).
+fn gas(space: u8, width: u8, access: u8, addr: u64) -> [u8; 12] {
     let mut g = [0u8; 12];
     g[0] = space;
     g[1] = width;
-    g[3] = if space == 1 { 0 } else { 0 };
+    g[3] = access.trailing_zeros() as u8 + 1; // 1 = byte, 2 = word, 3 = dword
     g[4..12].copy_from_slice(&addr.to_le_bytes());
     g
 }
@@ -104,14 +105,14 @@ pub fn build_fadt(cfg: &Config, facs: u64, dsdt: u64) -> Vec<u8> {
     // Flags: WBINVD(0), no power button(4), no sleep button(5), RESET_REG_SUP(10)
     let flags: u32 = 1 | 1 << 4 | 1 << 5 | 1 << 10;
     put(&mut t, 112, &flags.to_le_bytes());
-    put(&mut t, 116, &gas(1, 8, 0xCF9)); // RESET_REG
+    put(&mut t, 116, &gas(1, 8, 1, 0xCF9)); // RESET_REG
     t[128] = 0x06; // RESET_VALUE
     t[131] = 0; // FADT minor version
     put(&mut t, 132, &facs.to_le_bytes()); // X_FIRMWARE_CTRL
     put(&mut t, 140, &dsdt.to_le_bytes()); // X_DSDT
-    put(&mut t, 148, &gas(1, 32, pm as u64)); // X_PM1a_EVT_BLK
-    put(&mut t, 172, &gas(1, 16, pm as u64 + 4)); // X_PM1a_CNT_BLK
-    put(&mut t, 208, &gas(1, 32, pm as u64 + 8)); // X_PM_TMR_BLK
+    put(&mut t, 148, &gas(1, 32, 2, pm as u64)); // X_PM1a_EVT_BLK
+    put(&mut t, 172, &gas(1, 16, 2, pm as u64 + 4)); // X_PM1a_CNT_BLK
+    put(&mut t, 208, &gas(1, 32, 4, pm as u64 + 8)); // X_PM_TMR_BLK
     seal(t)
 }
 
@@ -210,6 +211,16 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     sb.extend(aml::device("KBD", &kbd));
     sb.extend(aml::device("MOU", &mou));
     sb.extend(aml::device("MBRD", &mbrd));
+
+    // \_SB.C000...: processor devices, matched to the MADT by _UID.
+    for i in 0..cfg.cpu_count {
+        let mut cpu = Vec::new();
+        cpu.extend(aml::name_obj("_HID", &aml::string("ACPI0007")));
+        cpu.extend(aml::name_int("_UID", i as u64));
+        let hex = |d: u32| b"0123456789ABCDEF"[d as usize & 15] as char;
+        let name: alloc::string::String = ['C', hex(i >> 8), hex(i >> 4), hex(i)].iter().collect();
+        sb.extend(aml::device(&name, &cpu));
+    }
 
     let mut t = sdt(b"DSDT", 2);
     t.extend(aml::scope("\\_SB", &sb));

@@ -1,8 +1,7 @@
-//! Simple Text Output / Input protocols backed by the serial console.
+//! Simple Text Output (serial console) and Input (serial console and PS/2 keyboard) protocols.
 use crate::console as serial;
 use crate::port::Global;
 use alloc::boxed::Box;
-use core::ffi::c_void;
 use r_efi::efi::{Boolean, Event, Status};
 use r_efi::protocols::{simple_text_input as sti, simple_text_output as sto};
 
@@ -15,7 +14,6 @@ static MODE: Global<sto::Mode> = Global::new(sto::Mode {
     cursor_visible: Boolean::TRUE,
 });
 static LAST_CR: Global<bool> = Global::new(false);
-static ESC: Global<[u8; 2]> = Global::new([0; 2]);
 
 unsafe extern "efiapi" fn out_reset(_: *mut sto::Protocol, _: Boolean) -> Status {
     Status::SUCCESS
@@ -94,34 +92,62 @@ unsafe extern "efiapi" fn in_reset(_: *mut sti::Protocol, _: Boolean) -> Status 
 }
 
 /// Next key from the serial line: arrow keys arrive as ESC [ A..D.
-unsafe extern "efiapi" fn in_read_key(_: *mut sti::Protocol, key: *mut sti::InputKey) -> Status {
-    let Some(c) = serial::try_getc() else { return Status::NOT_READY };
+fn serial_key() -> Option<sti::InputKey> {
+    let c = serial::try_getc()?;
     let mut k = sti::InputKey { scan_code: 0, unicode_char: c as u16 };
     if c == 0x1B {
-        if serial::key_pending() {
-            let b1 = serial::try_getc().unwrap();
-            if b1 == b'[' && serial::key_pending() {
-                let b2 = serial::try_getc().unwrap();
-                k.unicode_char = 0;
-                k.scan_code = match b2 {
-                    b'A' => 1,
-                    b'B' => 2,
-                    b'C' => 3,
-                    b'D' => 4,
-                    _ => 0,
-                };
-            } else {
-                *ESC.get() = [b1, 0];
-            }
-        } else {
-            k.scan_code = 0x17; // plain ESC
-            k.unicode_char = 0;
+        k = sti::InputKey { scan_code: 0x17, unicode_char: 0 }; // plain ESC
+        if serial::key_pending() && serial::try_getc() == Some(b'[') && serial::key_pending() {
+            k.scan_code = match serial::try_getc() {
+                Some(b @ b'A'..=b'D') => (b - b'A') as u16 + 1,
+                _ => 0,
+            };
         }
     } else if c == 0x7F {
         k.unicode_char = 8;
     }
-    unsafe { key.write(k) };
-    Status::SUCCESS
+    Some(k)
+}
+
+static PENDING: Global<Option<sti::InputKey>> = Global::new(None);
+static KEYBOARD: Global<Option<fwcore::efikeys::EfiKeys>> = Global::new(None);
+/// When to press Enter on the user's behalf (see [`press_enter_soon`]).
+static AUTO_KEY: Global<Option<u64>> = Global::new(None);
+
+/// Answers the "Press any key to boot from CD" question of Windows DVDs: whoever put a DVD in a machine without
+/// anything else to boot has already answered it.
+pub fn press_enter_soon() {
+    *AUTO_KEY.get() = Some(crate::time::now_us() + 700_000);
+}
+
+/// True if a key is waiting (without consuming it).
+pub fn key_pending() -> bool {
+    let p = PENDING.get();
+    if p.is_none() {
+        *p = serial_key();
+    }
+    if p.is_none() {
+        let decoder = KEYBOARD.get().get_or_insert_with(Default::default);
+        *p = crate::ps2::read_byte().and_then(|b| decoder.feed(b)).map(|(scan_code, unicode_char)| sti::InputKey { scan_code, unicode_char });
+    }
+    if p.is_none() && AUTO_KEY.get().is_some_and(|t| crate::time::now_us() >= t) {
+        *AUTO_KEY.get() = None;
+        *p = Some(sti::InputKey { scan_code: 0, unicode_char: 13 });
+    }
+    p.is_some()
+}
+
+unsafe extern "efiapi" fn in_read_key(_: *mut sti::Protocol, key: *mut sti::InputKey) -> Status {
+    if !key_pending() {
+        return Status::NOT_READY;
+    }
+    match PENDING.get().take() {
+        Some(k) => {
+            unsafe { key.write(k) };
+            Status::SUCCESS
+        }
+        None => Status::NOT_READY,
+    }
 }
 
 /// Returns (ConIn, ConOut) protocol pointers.
@@ -141,6 +167,5 @@ pub fn init_protocols() -> (*mut sti::Protocol, *mut sto::Protocol) {
     // The WaitForKey event is a special event the event code polls the serial port for.
     let ev = super::boot_services::new_event(0x0000_0100, None, core::ptr::null_mut(), true);
     let inp = Box::leak(Box::new(sti::Protocol { reset: in_reset, read_key_stroke: in_read_key, wait_for_key: ev as Event }));
-    let _ = core::ptr::null::<c_void>();
     (inp, out)
 }

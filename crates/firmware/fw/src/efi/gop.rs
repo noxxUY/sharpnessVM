@@ -3,13 +3,13 @@
 //! Enough for the Linux EFI stub to fill `screen_info` (efifb/simpledrm) and for bootloaders
 //! that draw with `Blt`. Pixel format is BGRX, 32 bpp, linear framebuffer in BAR0; modes are
 //! switched through the dispi registers in BAR2 (see `docs/platform.md`).
-use super::protocols;
+use super::{devpath, protocols};
 use crate::mmio;
 use crate::pci::Device;
 use crate::port::Global;
 use core::ffi::c_void;
 use r_efi::efi::Status;
-use r_efi::protocols::graphics_output as g;
+use r_efi::protocols::{device_path, graphics_output as g};
 
 /// The plain display, and the virtio-gpu one (whose boot framebuffer has the same BARs and registers).
 const DISPLAYS: [(u16, u16); 2] = [(0x1234, 0x1111), (0x1AF4, 0x1050)];
@@ -65,6 +65,7 @@ struct Gop {
     regs: u64,
     fb: u64,
     fb_size: u64,
+    bdf: crate::pci::Bdf,
 }
 
 static GOP: Global<Option<Gop>> = Global::new(None);
@@ -251,7 +252,7 @@ pub fn init(devs: &[Device], requested: Option<(u32, u32)>) -> bool {
         crate::println!("gop: display without BAR0/BAR2, ignoring it");
         return false;
     };
-    let gop = Gop { regs: regs.addr, fb: fb.addr, fb_size: fb.size };
+    let gop = Gop { regs: regs.addr, fb: fb.addr, fb_size: fb.size, bdf: d.bdf };
     if reg_read(&gop, 0) & 0xFFF0 != 0xB0C0 {
         crate::println!("gop: unexpected dispi id {:#x}", reg_read(&gop, 0));
         return false;
@@ -272,10 +273,16 @@ pub fn init(devs: &[Device], requested: Option<(u32, u32)>) -> bool {
 }
 
 /// Publishes EFI_GRAPHICS_OUTPUT_PROTOCOL on the console handle (no-op without a display).
+/// The handle also gets the display's device path: the Windows boot manager ignores displays without one.
 pub fn install_protocol() {
-    if GOP.get().is_none() {
-        return;
-    }
+    let Some(gop) = GOP.get().as_ref() else { return };
+    let path = [
+        devpath::pci_root(),
+        devpath::pci(gop.bdf.dev, gop.bdf.func),
+        devpath::node(2, 3, &0x8001_0100u32.to_le_bytes()), // ACPI _ADR: first display output
+        devpath::end(),
+    ];
+    protocols::install(super::st().con_out_handle, &device_path::PROTOCOL_GUID, devpath::leak(path.concat()) as *mut c_void);
     let proto = PROTOCOL.get().insert(g::Protocol { query_mode, set_mode, blt, mode: MODE.get() as *mut g::Mode });
     protocols::install(super::st().con_out_handle, &g::PROTOCOL_GUID, proto as *mut g::Protocol as *mut c_void);
 }

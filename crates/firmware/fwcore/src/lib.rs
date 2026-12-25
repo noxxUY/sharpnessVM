@@ -10,8 +10,12 @@ pub mod block;
 pub mod platform;
 pub mod bootcfg;
 pub mod crc32;
+pub mod efikeys;
+pub mod eltorito;
 pub mod fat;
 pub mod gpt;
 #[cfg(any(test, feature = "std"))]
 pub mod mkdisk;
 pub mod pe;
+pub mod smbios;
+pub mod vars;

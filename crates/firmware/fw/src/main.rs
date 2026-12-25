@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod acpi_setup;
+mod ahci;
 mod boot;
 mod console;
 mod cpu;
@@ -21,7 +22,10 @@ mod ps2;
 mod time;
 mod virtio;
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::panic::PanicInfo;
+use fwcore::bootcfg::Entry;
 
 /// Mark the firmware image as EFI runtime memory so Linux calls SetVirtualAddressMap and
 /// uses our Runtime Services after boot. Off by default: untested against a real kernel.
@@ -53,6 +57,7 @@ pub extern "C" fn fw_main() -> ! {
     memory::dump_map();
 
     paging::init();
+    paging::map_high_ram(&ram);
     let plat = fwcfg::find("opt/sharpnessvm/platform")
         .and_then(|f| fwcore::platform::Platform::parse(&fwcfg::read_file(&f)))
         .unwrap_or(fwcore::platform::Platform::q35_defaults());
@@ -65,46 +70,20 @@ pub extern "C" fn fw_main() -> ! {
             println!("    BAR{} {:#x} size {:#x} 64bit={}", b.index, b.addr, b.size, b.is_64);
         }
     }
-    let disks = disk::probe_virtio(&devs);
-    let Some(mut esp) = disk::find_esp(&disks) else {
-        panic!("no bootable disk: no virtio-blk with a FAT32 EFI System Partition found");
-    };
-    println!("ESP: disk {} LBA {}+{}", esp.disk_index, esp.first_lba, esp.sectors);
+    let disks = disk::probe(&devs);
+    let mut volumes = disk::volumes(&disks);
     let rsdp = acpi_setup::install(&plat);
     println!("ACPI: RSDP at {rsdp:#x}");
+    let smbios = acpi_setup::install_smbios(plat.cpu_count, total);
 
-    // Boot configuration.
-    let cfg = esp
-        .fs
-        .lookup("\\sharpnessvm\\boot.toml")
-        .ok()
-        .and_then(|f| esp.fs.read_file(&f).ok())
-        .map(|raw| fwcore::bootcfg::parse(&alloc::string::String::from_utf8_lossy(&raw)));
-    let mut cfg = match cfg {
-        Some(Ok(c)) if !c.entries.is_empty() => c,
-        other => {
-            match other {
-                Some(Err(e)) => println!("boot.toml:{}: {}", e.line, e.msg),
-                Some(Ok(_)) => println!("boot.toml has no entries"),
-                None => println!("no boot.toml"),
-            }
-            fwcore::bootcfg::BootConfig {
-                timeout_ms: Some(0),
-                default: None,
-                entries: alloc::vec![fwcore::bootcfg::Entry {
-                    name: "fallback".into(),
-                    title: "EFI default boot (\\EFI\\BOOT\\BOOTX64.EFI)".into(),
-                    kernel: "\\EFI\\BOOT\\BOOTX64.EFI".into(),
-                    initrd: None,
-                    cmdline: alloc::string::String::new(),
-                }],
-            }
-        }
-    };
+    let mut cfg = boot_choices(&mut volumes);
+    if cfg.entries.is_empty() {
+        panic!("nothing to boot: no disk with an EFI System Partition and no bootable DVD");
+    }
     if let Some(f) = fwcfg::find("opt/sharpnessvm/boot-timeout") {
         let d = fwcfg::read_file(&f);
         if d.len() >= 4 {
-            cfg.timeout_ms = Some(u32::from_le_bytes(d[..4].try_into().unwrap()));
+            cfg.timeout_ms = u32::from_le_bytes(d[..4].try_into().unwrap());
         }
     }
     // The display comes up before the menu so the menu can be drawn (and driven by the PS/2 keyboard).
@@ -113,45 +92,125 @@ pub extern "C" fn fw_main() -> ! {
         (d.len() >= 8).then(|| (u32::from_le_bytes(d[0..4].try_into().unwrap()), u32::from_le_bytes(d[4..8].try_into().unwrap())))
     });
     efi::gop::init(&devs, resolution);
-    let items: alloc::vec::Vec<_> = cfg.entries.iter().map(|e| menu::Item { title: e.title.clone() }).collect();
-    let choice = menu::choose(&items, cfg.default_index(), cfg.timeout_ms.unwrap_or(3000));
-    let entry = cfg.entries[choice].clone();
+    let items: alloc::vec::Vec<_> = cfg.entries.iter().map(|(_, e)| menu::Item { title: e.title.clone() }).collect();
+    let choice = menu::choose(&items, cfg.default, cfg.timeout_ms);
+    let (volume, entry) = cfg.entries[choice].clone();
     println!("boot: {} kernel={} initrd={:?}", entry.title, entry.kernel, entry.initrd);
 
     // ECAM is a platform resource: keep it out of the OS-usable memory map.
     memory::map().set(plat.ecam_base, (256u64 << 20) / fwcore::memmap::PAGE, fwcore::memmap::T_RESERVED, 0);
 
-    // Device path of the ESP: PciRoot(0)/Pci(dev,fn)/HD(part,GPT,...)
-    let rsdp = rsdp;
-    let bdf = disks[esp.disk_index].borrow().bdf;
-    let mut dp = efi::devpath::pci_root();
-    dp.extend(efi::devpath::pci(bdf.dev, bdf.func));
-    if esp.first_lba != 0 {
-        dp.extend(efi::devpath::hard_drive(esp.partition_number, esp.first_lba, esp.sectors, esp.unique_guid));
-    }
-    dp.extend(efi::devpath::end());
-
-    let trace = entry.cmdline.contains("sharpnessvm.efi_trace");
-    efi::init(esp.fs, trace, rsdp);
-    efi::files::install_esp(dp);
+    let trace = entry.cmdline.contains("sharpnessvm.efi_trace") || option_env!("FW_TRACE").is_some();
+    let from_dvd = volumes[volume].disk.borrow().cdrom;
+    efi::init(volumes, trace, rsdp);
+    efi::block::install_volumes();
+    efi::install_config_table(efi::guids::SMBIOS3_TABLE, smbios as *mut core::ffi::c_void);
+    define_variables(volume, &entry);
     efi::gop::install_protocol();
     if let Some(initrd) = &entry.initrd {
-        match efi::st().esp.as_mut().unwrap().lookup(initrd) {
+        match efi::files::volume_fs(volume).lookup(initrd) {
             Ok(f) => {
                 println!("initrd: {initrd} ({} bytes)", f.size);
-                efi::files::install_initrd(f);
+                efi::files::install_initrd(volume, f);
             }
             Err(e) => println!("warning: initrd {initrd} not found ({e:?}); booting without it"),
         }
     }
     let options = efi::string_to_ucs2(&entry.cmdline);
     println!("loading {} ...", entry.kernel);
-    let image = match efi::image::load_from_esp(&entry.kernel, core::ptr::null_mut(), &options) {
+    let image = match efi::image::load_from_volume(volume, &entry.kernel, core::ptr::null_mut(), &options) {
         Ok(h) => h,
         Err(s) => panic!("LoadImage({}) failed: {:#x}", entry.kernel, s.as_usize()),
     };
+    if from_dvd && asks_for_a_key(volume, &entry.kernel) {
+        efi::console::press_enter_soon();
+    }
     let status = efi::image::start(image);
     println!("boot image returned {:#x}; the firmware has nothing else to run", status.as_usize());
     port::outb(0x501, 1);
     port::halt_forever()
+}
+
+/// What the boot menu offers: `(volume, entry)` pairs.
+struct Choices {
+    entries: Vec<(usize, Entry)>,
+    default: usize,
+    timeout_ms: u32,
+}
+
+const WINDOWS: &str = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+const FALLBACK: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
+/// Disks come first, then DVDs: an installer that has done its job must not start again.
+fn boot_choices(volumes: &mut [disk::Volume]) -> Choices {
+    let mut out = Choices { entries: Vec::new(), default: 0, timeout_ms: 0 };
+    let simple = |title: &str, path: &str| Entry { name: "auto".into(), title: title.into(), kernel: path.into(), initrd: None, cmdline: String::new() };
+    let (mut disks, mut dvds) = (0, 0);
+    // An ESP, or a disk that is one big FAT32 file system.
+    for (i, v) in volumes.iter_mut().enumerate().filter(|(_, v)| v.fs.is_some() && (v.is_esp || !v.is_partition)) {
+        let dvd = v.disk.borrow().cdrom;
+        if dvd {
+            if v.has(FALLBACK) {
+                out.entries.push((i, simple("DVD", FALLBACK)));
+                dvds += 1;
+            }
+            continue;
+        }
+        let fs = v.fs.as_mut().unwrap();
+        let raw = fs.lookup("\\sharpnessvm\\boot.toml").ok().and_then(|f| fs.read_file(&f).ok());
+        match raw.map(|r| fwcore::bootcfg::parse(&String::from_utf8_lossy(&r))) {
+            Some(Ok(c)) if !c.entries.is_empty() => {
+                if disks == 0 {
+                    out.default = c.default_index();
+                    out.timeout_ms = c.timeout_ms.unwrap_or(3000);
+                }
+                disks += 1;
+                out.entries.extend(c.entries.into_iter().map(|e| (i, e)));
+                continue;
+            }
+            Some(Ok(_)) => println!("boot.toml has no entries"),
+            Some(Err(e)) => println!("boot.toml:{}: {}", e.line, e.msg),
+            None => {}
+        }
+        if v.has(WINDOWS) {
+            out.entries.push((i, simple("Windows", WINDOWS)));
+            disks += 1;
+        } else if v.has(FALLBACK) {
+            out.entries.push((i, simple("Disk", FALLBACK)));
+            disks += 1;
+        }
+    }
+    if disks > 0 && dvds > 0 {
+        out.timeout_ms = out.timeout_ms.max(3000); // time to choose the DVD instead
+    }
+    out
+}
+
+/// True for the loader of Windows DVDs, which waits for a key and gives up if none comes.
+fn asks_for_a_key(volume: usize, path: &str) -> bool {
+    let fs = efi::files::volume_fs(volume);
+    let Some(raw) = fs.lookup(path).ok().and_then(|f| fs.read_file(&f).ok()) else { return false };
+    let needle: Vec<u8> = "bootmgr".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    raw.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The variables operating systems expect to find.
+fn define_variables(volume: usize, entry: &Entry) {
+    use efi::runtime::define;
+    use fwcore::vars::{BOOT_ACCESS, NON_VOLATILE, RUNTIME_ACCESS};
+    let (boot_rt, all) = (BOOT_ACCESS | RUNTIME_ACCESS, NON_VOLATILE | BOOT_ACCESS | RUNTIME_ACCESS);
+    let path = [efi::st().volumes[volume].path.clone(), efi::devpath::file_path(&entry.kernel), efi::devpath::end()].concat();
+    let mut option = 1u32.to_le_bytes().to_vec(); // active
+    option.extend((path.len() as u16).to_le_bytes());
+    option.extend(efi::string_to_ucs2(&entry.title).iter().flat_map(|u| u.to_le_bytes()));
+    option.extend(path);
+    define("Boot0000", all, &option);
+    define("BootOrder", all, &[0, 0]);
+    define("BootCurrent", boot_rt, &[0, 0]);
+    define("Timeout", all, &[0, 0]);
+    define("SecureBoot", boot_rt, &[0]);
+    define("SetupMode", boot_rt, &[0]);
+    define("PlatformLang", all, b"en-US\0");
+    define("PlatformLangCodes", boot_rt, b"en-US\0");
+    define("OsIndicationsSupported", boot_rt, &[0; 8]);
 }

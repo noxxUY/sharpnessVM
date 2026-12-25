@@ -1,4 +1,4 @@
-//! Minimal UEFI environment: just enough to boot the Linux EFI stub.
+//! UEFI environment: what the Linux EFI stub, GRUB and the Windows boot manager need.
 //!
 //! Every Boot/Runtime Service that is not implemented logs `[efi] UNIMPLEMENTED: <name>` on the
 //! serial console and returns `EFI_UNSUPPORTED`. Add `sharpnessvm.efi_trace` to a boot entry's
@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use core::ffi::c_void;
 use r_efi::efi::{self, Guid, Handle, Status};
 
+pub mod block;
 pub mod boot_services;
 pub mod console;
 pub mod devpath;
@@ -42,9 +43,11 @@ pub struct State {
     pub exited_boot_services: bool,
     pub trace: bool,
     pub virtual_mode: bool,
-    pub esp: Option<crate::disk::EspFs>,
-    pub esp_handle: Handle,
-    pub initrd: Option<fwcore::fat::DirEntry>,
+    pub volumes: Vec<crate::disk::Volume>,
+    /// Handle of each volume, same order.
+    pub volume_handles: Vec<Handle>,
+    /// Volume and file.
+    pub initrd: Option<(usize, fwcore::fat::DirEntry)>,
     pub conf_tables: [efi::ConfigurationTable; 8],
     pub conf_count: usize,
     pub con_out_handle: Handle,
@@ -131,7 +134,7 @@ pub fn install_config_table(guid: Guid, table: *mut c_void) {
 }
 
 /// Builds the system table, boot/runtime services and the console handles.
-pub fn init(esp: crate::disk::EspFs, trace: bool, rsdp: u64) {
+pub fn init(volumes: Vec<crate::disk::Volume>, trace: bool, rsdp: u64) {
     *STATE.get() = Some(State {
         handles: Vec::new(),
         events: Vec::new(),
@@ -141,8 +144,8 @@ pub fn init(esp: crate::disk::EspFs, trace: bool, rsdp: u64) {
         exited_boot_services: false,
         trace,
         virtual_mode: false,
-        esp: Some(esp),
-        esp_handle: core::ptr::null_mut(),
+        volumes,
+        volume_handles: Vec::new(),
         initrd: None,
         conf_tables: [efi::ConfigurationTable {
             vendor_guid: Guid::from_fields(0, 0, 0, 0, 0, &[0; 6]),

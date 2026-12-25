@@ -1,6 +1,7 @@
 //! SharpnessVM virtual machine monitor: builds the machine described in
 //! `docs/platform.md` on top of a [`hv::Hypervisor`] and runs its vCPUs.
 
+mod guestdbg;
 pub mod memory;
 pub mod output;
 mod placement;
@@ -161,6 +162,19 @@ impl devices::irq::MmioFastPath for FastMmioProvider {
 pub struct DiskConfig {
     pub backend: Arc<dyn BlockBackend>,
     pub read_only: bool,
+    pub bus: DiskBus,
+}
+
+/// How the guest sees a disk image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiskBus {
+    /// virtio-blk: the fastest, for guests with the driver (Linux).
+    #[default]
+    Virtio,
+    /// SATA disk on an AHCI controller: works everywhere, Windows included.
+    Sata,
+    /// DVD drive on the same controller; the backend is an ISO image.
+    Cdrom,
 }
 
 /// Routes device interrupts: GSIs through the IOAPIC model, MSIs straight to the hypervisor.
@@ -315,7 +329,25 @@ impl<H: Hypervisor> Machine<H> {
         let pci = Arc::new(Mutex::new(PciRoot::new()));
         let fast_mmio = Arc::new(FastMmio::default());
         let mem_access: Arc<dyn devices::mem::GuestMemoryAccess> = memory.clone();
-        for (i, d) in cfg.disks.into_iter().enumerate() {
+        let (virtio, sata): (Vec<_>, Vec<_>) = cfg.disks.into_iter().enumerate().partition(|(_, d)| d.bus == DiskBus::Virtio);
+        if sata.len() > devices::ahci::MAX_DRIVES {
+            bail!("at most {} SATA disks and DVDs", devices::ahci::MAX_DRIVES);
+        }
+        if !sata.is_empty() {
+            let drives = sata
+                .into_iter()
+                .map(|(i, d)| devices::ahci::Drive {
+                    kind: match d.bus {
+                        DiskBus::Cdrom => devices::ahci::DriveKind::Cdrom,
+                        _ => devices::ahci::DriveKind::Disk { read_only: d.read_only },
+                    },
+                    backend: d.backend,
+                    serial: format!("sharpnessvm-disk{i}"),
+                })
+                .collect();
+            pci.lock().unwrap().add(Box::new(devices::ahci::Ahci::new(drives, mem_access.clone(), irq.clone())));
+        }
+        for (i, d) in virtio {
             let blk = VirtioBlk::new(d.backend, d.read_only, &format!("sharpnessvm-disk{i}")).with_queues(cfg.cpus as u16);
             let mut dev = VirtioPci::new(blk, mem_access.clone(), irq.clone())
                 .with_fast_mmio(Arc::new(FastMmioProvider(fast_mmio.clone())));
@@ -440,19 +472,29 @@ impl<H: Hypervisor> Machine<H> {
             let (pit, irq, control) = (self.pit.clone(), self.irq.clone(), self.control.clone());
             thread::Builder::new().name("pit".into()).spawn(move || pit_loop(&pit, irq.as_ref(), &control)).expect("spawn pit thread")
         };
+        if let Some(every) = guestdbg::interval() {
+            let (kickers, control): (Vec<_>, _) = (self.vcpus.iter().map(|v| v.kicker()).collect(), self.control.clone());
+            thread::spawn(move || {
+                while !control.is_stopped() {
+                    thread::sleep(every);
+                    kickers.iter().for_each(|k| k.kick());
+                }
+            });
+        }
         let handles: Vec<_> = self
             .vcpus
             .into_iter()
             .enumerate()
             .map(|(i, vcpu)| {
                 let (pio, mmio, fast, control) = (self.pio.clone(), self.mmio.clone(), self.fast_mmio.clone(), self.control.clone());
+                let debug_memory = guestdbg::interval().map(|_| self._memory.clone());
                 // counted before the thread starts, so a pause right away waits for it too
                 control.vcpu_started();
                 thread::Builder::new()
                     .name(format!("vcpu{i}"))
                     .spawn(move || {
                         placement::place_vcpu_thread(i);
-                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control) {
+                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control, debug_memory.as_deref()) {
                             control.request_stop(StopReason::Error(format!("vcpu{i}: {e:#}")));
                         }
                         control.vcpu_exited();
@@ -498,7 +540,7 @@ impl ExitStats {
     }
 }
 
-fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &FastMmio, control: &VmControl) -> Result<()> {
+fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &FastMmio, control: &VmControl, debug_memory: Option<&GuestMemory>) -> Result<()> {
     let mut buf = [0u8; 8];
     let stats_on = std::env::var_os("SHARPNESSVM_STATS").is_some();
     let mut stats = ExitStats::default();
@@ -540,7 +582,11 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &F
                 vcpu.complete_read(devices::bus::to_u64(&buf[..n]))?;
             }
             Exit::Halt => thread::yield_now(),
-            Exit::Canceled => {}
+            Exit::Canceled => {
+                if let (Some(mem), Ok(regs)) = (debug_memory, vcpu.regs()) {
+                    guestdbg::dump(index, &regs, mem);
+                }
+            }
             Exit::Shutdown(msg) => {
                 let regs = vcpu.regs().map(|r| format!("{r:#x?}")).unwrap_or_default();
                 control.request_stop(StopReason::Error(format!("vcpu{index}: {msg}\n{regs}")));

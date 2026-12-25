@@ -27,3 +27,17 @@ pub fn install(plat: &Platform) -> u64 {
     unsafe { core::ptr::copy_nonoverlapping(blob.as_ptr(), base as *mut u8, blob.len()) };
     base
 }
+
+/// Places the SMBIOS tables in RAM; returns the address of the entry point.
+pub fn install_smbios(cpus: u32, mem_bytes: u64) -> u64 {
+    let uuid = *b"SharpnessVM\0\x40\0\x80\0";
+    let tables = fwcore::smbios::tables(cpus.max(1), mem_bytes, uuid);
+    let pages = (tables.len() as u64 + 32).div_ceil(PAGE);
+    let base = memory::map().allocate(AllocKind::MaxAddress(0xFFFF_FFFF), T_RT_DATA, pages).expect("no memory for SMBIOS tables");
+    let entry = fwcore::smbios::entry_point(base + 32, tables.len());
+    unsafe {
+        core::ptr::copy_nonoverlapping(entry.as_ptr(), base as *mut u8, entry.len());
+        core::ptr::copy_nonoverlapping(tables.as_ptr(), (base + 32) as *mut u8, tables.len());
+    }
+    base
+}

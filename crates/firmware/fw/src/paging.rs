@@ -1,6 +1,6 @@
 //! Page-table maintenance: the stub identity-maps 0-4 GiB with 2 MiB pages (tables at
 //! `boot::PML4`); here we make the MMIO part uncached and map the 64-bit PCI window on demand.
-use crate::boot::{PD0, PML4};
+use crate::boot::{PD0, PDPT, PML4};
 use crate::port::Global;
 
 #[repr(C, align(4096))]
@@ -31,6 +31,24 @@ pub fn init() {
 
 fn flush_tlb() {
     unsafe { core::arch::asm!("mov rax, cr3", "mov cr3, rax", out("rax") _) };
+}
+
+/// Identity-maps the RAM above 4 GiB (up to 512 GiB). Takes one page of low memory per GiB.
+pub fn map_high_ram(ram: &[crate::memory::Range]) {
+    use fwcore::memmap::{AllocKind, T_BS_DATA};
+    let pdpt = PDPT as *mut u64;
+    for r in ram.iter().filter(|r| r.start >= 1 << 32) {
+        for gib in r.start >> 30..(r.start + r.len).div_ceil(1 << 30).min(512) {
+            let pd = crate::memory::map().allocate(AllocKind::MaxAddress(0xFFFF_FFFF), T_BS_DATA, 1).expect("page tables");
+            unsafe {
+                for i in 0..512 {
+                    (pd as *mut u64).add(i).write_volatile(gib << 30 | (i as u64) << 21 | P | RW | PS);
+                }
+                pdpt.add(gib as usize).write_volatile(pd | P | RW);
+            }
+        }
+    }
+    flush_tlb();
 }
 
 /// Identity-maps `[base, base+len)` (above 4 GiB) as uncached 2 MiB pages.

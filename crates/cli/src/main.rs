@@ -38,6 +38,12 @@ enum Command {
         /// Raw disk image attached as virtio-blk (repeatable, in boot order).
         #[arg(long = "disk")]
         disks: Vec<PathBuf>,
+        /// Raw disk image attached as a SATA disk (repeatable): for guests without virtio drivers, like Windows.
+        #[arg(long = "sata")]
+        sata: Vec<PathBuf>,
+        /// ISO image in a DVD drive (repeatable). It boots when no disk does.
+        #[arg(long = "cdrom", value_name = "ISO")]
+        cdroms: Vec<PathBuf>,
         /// Attach disks read-only.
         #[arg(long)]
         read_only: bool,
@@ -136,13 +142,17 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys } => {
-            let disks = disks
-                .iter()
-                .map(|p| {
-                    let f = devices::virtio::blk::FileBackend::open(p, read_only, cpus as usize)
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys } => {
+            let virtio = disks.iter().map(|p| (p, vmm::DiskBus::Virtio, read_only, cpus as usize));
+            let sata = sata.iter().map(|p| (p, vmm::DiskBus::Sata, read_only, 1));
+            let cdroms = cdroms.iter().map(|p| (p, vmm::DiskBus::Cdrom, true, 1));
+            let disks = virtio
+                .chain(sata)
+                .chain(cdroms)
+                .map(|(p, bus, read_only, handles)| {
+                    let f = devices::virtio::blk::FileBackend::open(p, read_only, handles)
                         .with_context(|| format!("opening disk {}", p.display()))?;
-                    Ok(vmm::DiskConfig { backend: std::sync::Arc::new(f), read_only })
+                    Ok(vmm::DiskConfig { backend: std::sync::Arc::new(f), read_only, bus })
                 })
                 .collect::<Result<Vec<_>>>()?;
             let firmware = match firmware {
@@ -179,7 +189,7 @@ fn real_main() -> Result<i32> {
                         boot_timeout_ms: boot_timeout,
                         disks: disks
                             .iter()
-                            .map(|d| vmm::DiskConfig { backend: d.backend.clone(), read_only: d.read_only })
+                            .map(|d| vmm::DiskConfig { backend: d.backend.clone(), read_only: d.read_only, bus: d.bus })
                             .collect(),
                         doorbells,
                         enlightenments: !no_enlightenments,

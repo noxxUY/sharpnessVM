@@ -1,4 +1,4 @@
-//! Read-only FAT32 driver (with long file names) on top of a `BlockRead` device.
+//! Read-only FAT12/16/32 driver (with long file names) on top of a `BlockRead` device.
 use crate::block::{BlockRead, SECTOR};
 use alloc::string::String;
 use alloc::vec;
@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FatError {
     Io,
-    NotFat32,
+    NotFat,
     NotFound,
     NotADirectory,
     IsADirectory,
@@ -22,12 +22,17 @@ pub struct DirEntry {
     pub first_cluster: u32,
 }
 
-pub struct Fat32<D: BlockRead> {
+pub struct Fat<D: BlockRead> {
     dev: D,
     sectors_per_cluster: u32,
     fat_start: u64,
     data_start: u64,
+    /// FAT entry size: 12, 16 or 32 bits.
+    bits: u32,
+    /// First cluster of the FAT32 root directory; 0 on FAT12/16, whose root has a fixed place.
     root_cluster: u32,
+    root_start: u64,
+    root_sectors: u64,
     clusters: u32,
     fat_cache: Option<(u64, [u8; SECTOR])>,
 }
@@ -39,35 +44,41 @@ fn u32le(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
-const EOC: u32 = 0x0FFF_FFF8;
-
-impl<D: BlockRead> Fat32<D> {
+impl<D: BlockRead> Fat<D> {
     pub fn open(mut dev: D) -> Result<Self, FatError> {
         let mut bs = [0u8; SECTOR];
         dev.read(0, &mut bs).map_err(|_| FatError::Io)?;
         if bs[510] != 0x55 || bs[511] != 0xAA {
-            return Err(FatError::NotFat32);
+            return Err(FatError::NotFat);
         }
         let bps = u16le(&bs, 11) as u32;
         let spc = bs[13] as u32;
         let reserved = u16le(&bs, 14) as u64;
         let nfats = bs[16] as u64;
-        let fat16_size = u16le(&bs, 22);
-        let fat_size = u32le(&bs, 36) as u64;
-        let root_cluster = u32le(&bs, 44);
-        if bps != 512 || spc == 0 || !spc.is_power_of_two() || fat16_size != 0 || fat_size == 0 || root_cluster < 2 {
-            return Err(FatError::NotFat32);
+        let is_32 = u16le(&bs, 22) == 0;
+        let fat_size = if is_32 { u32le(&bs, 36) } else { u16le(&bs, 22) as u32 } as u64;
+        let root_cluster = if is_32 { u32le(&bs, 44) } else { 0 };
+        let root_sectors = (u16le(&bs, 17) as u64 * 32).div_ceil(SECTOR as u64);
+        let bad_root = if is_32 { root_cluster < 2 } else { root_sectors == 0 };
+        if bps != 512 || spc == 0 || !spc.is_power_of_two() || reserved == 0 || nfats == 0 || fat_size == 0 || bad_root {
+            return Err(FatError::NotFat);
         }
         let total = match u16le(&bs, 19) as u64 {
             0 => u32le(&bs, 32) as u64,
             n => n,
         };
-        let data_start = reserved + nfats * fat_size;
+        let root_start = reserved + nfats * fat_size;
+        let data_start = root_start + root_sectors;
         if total <= data_start {
             return Err(FatError::Corrupt);
         }
         let clusters = ((total - data_start) / spc as u64) as u32;
-        Ok(Self { dev, sectors_per_cluster: spc, fat_start: reserved, data_start, root_cluster, clusters, fat_cache: None })
+        let bits = match clusters {
+            _ if is_32 => 32,
+            0..4085 => 12,
+            _ => 16,
+        };
+        Ok(Self { dev, sectors_per_cluster: spc, fat_start: reserved, data_start, bits, root_cluster, root_start, root_sectors, clusters, fat_cache: None })
     }
 
     pub fn cluster_bytes(&self) -> usize {
@@ -78,8 +89,7 @@ impl<D: BlockRead> Fat32<D> {
         self.data_start + (c as u64 - 2) * self.sectors_per_cluster as u64
     }
 
-    fn next_cluster(&mut self, c: u32) -> Result<Option<u32>, FatError> {
-        let off = c as u64 * 4;
+    fn fat_byte(&mut self, off: u64) -> Result<u8, FatError> {
         let sector = self.fat_start + off / SECTOR as u64;
         let need = match &self.fat_cache {
             Some((s, _)) => *s != sector,
@@ -90,9 +100,23 @@ impl<D: BlockRead> Fat32<D> {
             self.dev.read(sector, &mut b).map_err(|_| FatError::Io)?;
             self.fat_cache = Some((sector, b));
         }
-        let b = &self.fat_cache.as_ref().unwrap().1;
-        let v = u32le(b, (off % SECTOR as u64) as usize) & 0x0FFF_FFFF;
-        if v >= EOC {
+        Ok(self.fat_cache.as_ref().unwrap().1[(off % SECTOR as u64) as usize])
+    }
+
+    fn next_cluster(&mut self, c: u32) -> Result<Option<u32>, FatError> {
+        // FAT12 entries may straddle a sector, so entries are read byte by byte.
+        let off = c as u64 * self.bits as u64 / 8;
+        let mut v = 0;
+        for i in 0..(self.bits as u64).div_ceil(8) {
+            v |= (self.fat_byte(off + i)? as u32) << (8 * i);
+        }
+        let v = match self.bits {
+            12 => v >> (4 * (c & 1)) & 0xFFF,
+            16 => v,
+            _ => v & 0x0FFF_FFFF,
+        };
+        let end = (1u32 << self.bits.min(28)) - 8;
+        if v >= end {
             Ok(None)
         } else if v < 2 || v >= self.clusters + 2 {
             Err(FatError::Corrupt)
@@ -129,8 +153,15 @@ impl<D: BlockRead> Fat32<D> {
         if !dir.is_dir {
             return Err(FatError::NotADirectory);
         }
-        let first = if dir.first_cluster == 0 { self.root_cluster } else { dir.first_cluster };
-        let raw = self.read_chain(first)?;
+        let raw = match dir.first_cluster {
+            0 if self.root_cluster == 0 => {
+                let mut b = vec![0u8; self.root_sectors as usize * SECTOR];
+                self.dev.read(self.root_start, &mut b).map_err(|_| FatError::Io)?;
+                b
+            }
+            0 => self.read_chain(self.root_cluster)?,
+            c => self.read_chain(c)?,
+        };
         let mut out = Vec::new();
         let mut lfn: Vec<(u8, u8, [u16; 13])> = Vec::new();
         for e in raw.chunks_exact(32) {
@@ -308,7 +339,7 @@ mod tests {
         assert!(parts[0].is_esp());
         assert_eq!(parts[0].name, "EFI System");
         let p = Partition { start: parts[0].first_lba, len: parts[0].sectors(), dev: &mut dev };
-        let mut fat = Fat32::open(p).unwrap();
+        let mut fat = Fat::open(p).unwrap();
         let f = fat.lookup(r"\sharpnessvm\BOOT.TOML").unwrap();
         assert_eq!(fat.read_file(&f).unwrap(), b"timeout_ms = 1000\n");
         let k = fat.lookup("/alpine/vmlinuz-virt").unwrap();
@@ -326,9 +357,39 @@ mod tests {
         assert_eq!(fat.read_dir(&dir).unwrap()[0].name, "BOOTX64.EFI");
     }
 
+    /// A 1.44 MB floppy like the boot image of Windows DVDs, with a file whose clusters are not contiguous.
+    #[test]
+    fn fat12_floppy() {
+        let mut d = vec![0u8; 2880 * 512];
+        d[11..13].copy_from_slice(&512u16.to_le_bytes());
+        (d[13], d[14], d[16], d[17], d[22]) = (1, 1, 2, 224, 9);
+        d[19..21].copy_from_slice(&2880u16.to_le_bytes());
+        (d[510], d[511]) = (0x55, 0xAA);
+        // Entries 340..344 straddle the first FAT sector (byte 510 = entry 340).
+        let chain = [(340usize, 341u32), (341, 343), (343, 0xFFF)];
+        for (c, v) in chain {
+            let o = 512 + c * 3 / 2;
+            let shift = 4 * (c & 1);
+            let old = u16le(&d, o) as u32 & !(0xFFF << shift);
+            d[o..o + 2].copy_from_slice(&((old | v << shift) as u16).to_le_bytes());
+        }
+        let root = 19 * 512;
+        d[root..root + 11].copy_from_slice(b"BOOT    BIN");
+        d[root + 26..root + 28].copy_from_slice(&340u16.to_le_bytes());
+        d[root + 28..root + 32].copy_from_slice(&1300u32.to_le_bytes());
+        let data = |c: usize| (19 + 14 + c - 2) * 512;
+        for (i, c) in [340, 341, 343].into_iter().enumerate() {
+            d[data(c)..data(c) + 512].fill(i as u8 + 1);
+        }
+        let mut fat = Fat::open(MemDisk(d)).unwrap();
+        let f = fat.lookup(r"\boot.bin").unwrap();
+        let b = fat.read_file(&f).unwrap();
+        assert_eq!((b.len(), b[0], b[511], b[512], b[1023], b[1024], b[1299]), (1300, 1, 1, 2, 2, 3, 3));
+    }
+
     #[test]
     fn rejects_garbage() {
-        assert!(Fat32::open(MemDisk(vec![0u8; 4096])).is_err());
+        assert!(Fat::open(MemDisk(vec![0u8; 4096])).is_err());
         let mut d = MemDisk(vec![0u8; 4096]);
         assert_eq!(gpt::read_partitions(&mut d), Err(gpt::GptError::NoSignature));
     }

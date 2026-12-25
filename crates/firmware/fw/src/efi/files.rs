@@ -1,16 +1,17 @@
-//! Simple File System on the ESP (read-only) and the initrd LoadFile2 protocol.
+//! Simple File System on every FAT volume (read-only) and the initrd LoadFile2 protocol.
 use super::{devpath, guids, protocols, st};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use fwcore::fat::DirEntry;
-use r_efi::efi::{Guid, Status};
+use r_efi::efi::{Guid, Handle, Status};
 use r_efi::protocols::{device_path, file, load_file2, simple_file_system as sfs};
 
 #[repr(C)]
 struct FileObj {
     proto: file::Protocol,
+    volume: usize,
     path: String,
     entry: DirEntry,
     pos: u64,
@@ -33,7 +34,7 @@ fn norm(base: &str, rel: &str) -> String {
     parts.join("\\")
 }
 
-fn new_file(path: String, entry: DirEntry) -> *mut file::Protocol {
+fn new_file(volume: usize, path: String, entry: DirEntry) -> *mut file::Protocol {
     let obj = Box::new(FileObj {
         proto: file::Protocol {
             revision: file::REVISION,
@@ -52,6 +53,7 @@ fn new_file(path: String, entry: DirEntry) -> *mut file::Protocol {
             write_ex: f_write_ex,
             flush_ex: f_flush_ex,
         },
+        volume,
         path,
         entry,
         pos: 0,
@@ -65,10 +67,21 @@ unsafe fn obj<'a>(p: *mut file::Protocol) -> &'a mut FileObj {
     unsafe { &mut *(p as *mut FileObj) }
 }
 
-unsafe extern "efiapi" fn open_volume(_: *mut sfs::Protocol, out: *mut *mut file::Protocol) -> Status {
+/// The file system of a volume that has one.
+pub fn volume_fs(volume: usize) -> &'static mut crate::disk::VolumeFs {
+    st().volumes[volume].fs.as_mut().expect("volume without a file system")
+}
+
+#[repr(C)]
+struct FsObj {
+    proto: sfs::Protocol,
+    volume: usize,
+}
+
+unsafe extern "efiapi" fn open_volume(this: *mut sfs::Protocol, out: *mut *mut file::Protocol) -> Status {
     super::trace("OpenVolume");
-    let esp = st().esp.as_mut().unwrap();
-    unsafe { *out = new_file(String::new(), esp.root()) };
+    let volume = unsafe { &*(this as *const FsObj) }.volume;
+    unsafe { *out = new_file(volume, String::new(), volume_fs(volume).root()) };
     Status::SUCCESS
 }
 
@@ -82,10 +95,9 @@ unsafe extern "efiapi" fn f_open(this: *mut file::Protocol, out: *mut *mut file:
         return Status::WRITE_PROTECTED;
     }
     let path = norm(&me.path, &rel);
-    let esp = st().esp.as_mut().unwrap();
-    match esp.lookup(&path) {
+    match volume_fs(me.volume).lookup(&path) {
         Ok(e) => {
-            unsafe { *out = new_file(path, e) };
+            unsafe { *out = new_file(me.volume, path, e) };
             Status::SUCCESS
         }
         Err(_) => Status::NOT_FOUND,
@@ -119,10 +131,10 @@ fn info_bytes(e: &DirEntry, name: &str) -> Vec<u8> {
 
 unsafe extern "efiapi" fn f_read(this: *mut file::Protocol, size: *mut usize, buf: *mut c_void) -> Status {
     let me = unsafe { obj(this) };
-    let esp = st().esp.as_mut().unwrap();
+    let fs = volume_fs(me.volume);
     if me.entry.is_dir {
         if me.listing.is_none() {
-            me.listing = esp.read_dir(&me.entry).ok();
+            me.listing = fs.read_dir(&me.entry).ok();
         }
         let list = me.listing.as_ref().unwrap();
         let Some(e) = list.get(me.next) else {
@@ -143,7 +155,7 @@ unsafe extern "efiapi" fn f_read(this: *mut file::Protocol, size: *mut usize, bu
     }
     let want = unsafe { *size };
     let dst = unsafe { core::slice::from_raw_parts_mut(buf as *mut u8, want) };
-    match esp.read_at(&me.entry, me.pos, dst) {
+    match fs.read_at(&me.entry, me.pos, dst) {
         Ok(n) => {
             me.pos += n as u64;
             unsafe { *size = n };
@@ -219,13 +231,9 @@ unsafe extern "efiapi" fn f_flush_ex(_: *mut file::Protocol, _: *mut file::IoTok
     super::unimplemented("File.FlushEx")
 }
 
-/// Creates the ESP handle (Simple File System + device path). `dp` is the ESP's device path.
-pub fn install_esp(dp: Vec<u8>) {
-    let h = protocols::new_handle();
-    st().esp_handle = h;
-    let sfs_proto = Box::leak(Box::new(sfs::Protocol { revision: sfs::REVISION, open_volume }));
-    protocols::install(h, &sfs::PROTOCOL_GUID, sfs_proto as *mut _ as *mut c_void);
-    protocols::install(h, &device_path::PROTOCOL_GUID, devpath::leak(dp) as *mut c_void);
+pub fn install_file_system(h: Handle, volume: usize) {
+    let fs = Box::leak(Box::new(FsObj { proto: sfs::Protocol { revision: sfs::REVISION, open_volume }, volume }));
+    protocols::install(h, &sfs::PROTOCOL_GUID, fs as *mut _ as *mut c_void);
 }
 
 // ---- initrd via LoadFile2 ----
@@ -236,7 +244,7 @@ unsafe extern "efiapi" fn initrd_load_file(_: *mut load_file2::Protocol, _path: 
         return Status::UNSUPPORTED;
     }
     let s = st();
-    let Some(entry) = s.initrd.clone() else { return Status::NOT_FOUND };
+    let Some((volume, entry)) = s.initrd.clone() else { return Status::NOT_FOUND };
     if size.is_null() {
         return Status::INVALID_PARAMETER;
     }
@@ -248,7 +256,7 @@ unsafe extern "efiapi" fn initrd_load_file(_: *mut load_file2::Protocol, _path: 
         }
     }
     let dst = unsafe { core::slice::from_raw_parts_mut(buf as *mut u8, total) };
-    match s.esp.as_mut().unwrap().read_at(&entry, 0, dst) {
+    match volume_fs(volume).read_at(&entry, 0, dst) {
         Ok(n) if n == total => {
             unsafe { *size = total };
             Status::SUCCESS
@@ -258,8 +266,8 @@ unsafe extern "efiapi" fn initrd_load_file(_: *mut load_file2::Protocol, _path: 
 }
 
 /// Publishes `entry` as the Linux initrd (LINUX_EFI_INITRD_MEDIA_GUID + LoadFile2).
-pub fn install_initrd(entry: DirEntry) {
-    st().initrd = Some(entry);
+pub fn install_initrd(volume: usize, entry: DirEntry) {
+    st().initrd = Some((volume, entry));
     let h = protocols::new_handle();
     let mut dp = devpath::vendor_media(&guids::LINUX_EFI_INITRD_MEDIA);
     dp.extend(devpath::end());

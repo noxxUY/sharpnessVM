@@ -78,7 +78,8 @@ unsafe extern "efiapi" fn get_memory_map(
         }
         let runtime_regions = crate::ENABLE_RUNTIME_REGIONS;
         for (i, d) in m.descs().iter().enumerate() {
-            let mut attr = d.attr;
+            // RAM can be mapped in any way (UC, WC, WT, WB).
+            let mut attr = if d.attr & ATTR_WB != 0 { d.attr | 0xF } else { d.attr };
             if runtime_regions && (d.ty == T_RT_CODE || d.ty == T_RT_DATA) {
                 attr |= efi::MEMORY_RUNTIME;
             }
@@ -159,7 +160,7 @@ fn find_event(e: Event) -> Option<&'static mut EventRec> {
 /// Updates and reports whether the event is signaled (timers, key input).
 fn poll_event(e: &mut EventRec) -> bool {
     if e.is_key {
-        return crate::console::key_pending();
+        return super::console::key_pending();
     }
     if let Some(d) = e.deadline_us {
         let now = crate::time::now_us();
@@ -294,6 +295,9 @@ unsafe extern "efiapi" fn exit_boot_services(handle: Handle, key: usize) -> Stat
             }
         }
     }
+    for v in &s.volumes {
+        v.disk.borrow().shut_down();
+    }
     s.exited_boot_services = true;
     let sys = unsafe { &mut *super::system_table() };
     sys.boot_services = core::ptr::null_mut();
@@ -333,12 +337,9 @@ unsafe extern "efiapi" fn disconnect_controller(_: Handle, _: Handle, _: Handle)
     Status::NOT_FOUND
 }
 unsafe extern "efiapi" fn open_protocol_information(_: Handle, _: *mut Guid, _: *mut *mut efi::OpenProtocolInformationEntry, _: *mut usize) -> Status {
-    unimplemented("OpenProtocolInformation")
+    super::trace("OpenProtocolInformation");
+    Status::NOT_FOUND
 }
-unsafe extern "efiapi" fn uninstall_multiple(_: Handle, _: *mut c_void, _: *mut c_void) -> Status {
-    unimplemented("UninstallMultipleProtocolInterfaces")
-}
-
 unsafe extern "efiapi" fn calculate_crc32(data: *mut c_void, len: usize, out: *mut u32) -> Status {
     if data.is_null() || out.is_null() {
         return Status::INVALID_PARAMETER;
@@ -404,7 +405,7 @@ pub fn init_table() {
         locate_protocol: protocols::locate_protocol,
         // Variadic in the spec: our version reads up to four (GUID, interface) pairs.
         install_multiple_protocol_interfaces: unsafe { transmute(protocols::install_multiple as *const ()) },
-        uninstall_multiple_protocol_interfaces: uninstall_multiple,
+        uninstall_multiple_protocol_interfaces: unsafe { transmute(protocols::uninstall_multiple as *const ()) },
         calculate_crc32,
         copy_mem,
         set_mem,

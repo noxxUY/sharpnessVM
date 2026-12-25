@@ -1,6 +1,10 @@
 //! Runtime Services.
-use crate::port::{self, outb};
+//!
+//! They keep working after `SetVirtualAddressMap`, when nothing is at its link address any more: code here reaches its
+//! statics RIP-relative (the crate is built as position independent code) and must not touch the heap, print or panic.
+use crate::port::{self, Global, outb};
 use core::ffi::c_void;
+use fwcore::vars::{VarError, VarStore};
 use r_efi::efi::{self, Status};
 
 unsafe extern "efiapi" fn get_time(t: *mut efi::Time, caps: *mut efi::TimeCapabilities) -> Status {
@@ -30,13 +34,13 @@ unsafe extern "efiapi" fn get_time(t: *mut efi::Time, caps: *mut efi::TimeCapabi
 }
 
 unsafe extern "efiapi" fn set_time(_: *mut efi::Time) -> Status {
-    super::unimplemented("SetTime")
+    Status::UNSUPPORTED
 }
 unsafe extern "efiapi" fn get_wakeup_time(_: *mut efi::Boolean, _: *mut efi::Boolean, _: *mut efi::Time) -> Status {
-    super::unimplemented("GetWakeupTime")
+    Status::UNSUPPORTED
 }
 unsafe extern "efiapi" fn set_wakeup_time(_: efi::Boolean, _: *mut efi::Time) -> Status {
-    super::unimplemented("SetWakeupTime")
+    Status::UNSUPPORTED
 }
 
 /// Converts the function pointers of the runtime table to the new virtual addresses.
@@ -77,6 +81,12 @@ unsafe extern "efiapi" fn set_virtual_address_map(map_size: usize, desc_size: us
     for f in fields {
         unsafe { *f = convert(*f as u64) as usize };
     }
+    super::set_crc(&mut rt.hdr, core::mem::size_of::<efi::RuntimeServices>());
+    let sys = unsafe { &mut *super::system_table() };
+    sys.firmware_vendor = convert(sys.firmware_vendor as u64) as *mut u16;
+    sys.runtime_services = convert(sys.runtime_services as u64) as *mut _;
+    sys.configuration_table = convert(sys.configuration_table as u64) as *mut _;
+    super::set_crc(&mut sys.hdr, core::mem::size_of::<efi::SystemTable>());
     Status::SUCCESS
 }
 
@@ -84,15 +94,104 @@ unsafe extern "efiapi" fn convert_pointer(_: usize, p: *mut *mut c_void) -> Stat
     if p.is_null() { Status::INVALID_PARAMETER } else { Status::SUCCESS }
 }
 
-unsafe extern "efiapi" fn get_variable(_: *mut u16, _: *mut efi::Guid, _: *mut u32, _: *mut usize, _: *mut c_void) -> Status {
-    Status::NOT_FOUND
+const STORE: usize = 128 << 10;
+/// Largest name in bytes.
+const MAX_NAME: usize = 1024;
+
+static VARS: Global<VarStore<STORE>> = Global::new(VarStore::new());
+
+/// The bytes of a NUL-terminated UTF-16 string, without the NUL.
+unsafe fn name_bytes<'a>(p: *const u16) -> Option<&'a [u8]> {
+    if p.is_null() {
+        return None;
+    }
+    let mut n = 0;
+    while unsafe { p.add(n).read_unaligned() } != 0 {
+        n += 1;
+        if n * 2 > MAX_NAME {
+            return None;
+        }
+    }
+    Some(unsafe { core::slice::from_raw_parts(p as *const u8, n * 2) })
 }
-unsafe extern "efiapi" fn get_next_variable_name(_: *mut usize, _: *mut u16, _: *mut efi::Guid) -> Status {
-    Status::NOT_FOUND
+
+fn var_status(e: VarError) -> Status {
+    match e {
+        VarError::NotFound => Status::NOT_FOUND,
+        VarError::TooSmall(_) => Status::BUFFER_TOO_SMALL,
+        VarError::Full => Status::OUT_OF_RESOURCES,
+        VarError::Invalid => Status::INVALID_PARAMETER,
+    }
 }
-unsafe extern "efiapi" fn set_variable(_: *mut u16, _: *mut efi::Guid, _: u32, _: usize, _: *mut c_void) -> Status {
-    Status::UNSUPPORTED
+
+/// Copies byte by byte: `memcpy` would be fine too, this keeps the destination's alignment irrelevant.
+unsafe fn copy_out(src: &[u8], dst: *mut u8) {
+    for (i, b) in src.iter().enumerate() {
+        unsafe { dst.add(i).write_volatile(*b) };
+    }
 }
+
+unsafe extern "efiapi" fn get_variable(name: *mut u16, guid: *mut efi::Guid, attrs: *mut u32, size: *mut usize, data: *mut c_void) -> Status {
+    let (Some(n), false, false) = (unsafe { name_bytes(name) }, guid.is_null(), size.is_null()) else { return Status::INVALID_PARAMETER };
+    let g = unsafe { &*(guid as *const [u8; 16]) };
+    let Some((a, value)) = VARS.get().get(g, n, super::st().exited_boot_services) else { return Status::NOT_FOUND };
+    unsafe {
+        if !attrs.is_null() {
+            *attrs = a;
+        }
+        let room = core::mem::replace(&mut *size, value.len());
+        if room < value.len() {
+            return Status::BUFFER_TOO_SMALL;
+        }
+        if data.is_null() {
+            return Status::INVALID_PARAMETER;
+        }
+        copy_out(value, data as *mut u8);
+    }
+    Status::SUCCESS
+}
+
+unsafe extern "efiapi" fn get_next_variable_name(size: *mut usize, name: *mut u16, guid: *mut efi::Guid) -> Status {
+    let (Some(n), false, false) = (unsafe { name_bytes(name) }, guid.is_null(), size.is_null()) else { return Status::INVALID_PARAMETER };
+    let g = unsafe { &*(guid as *const [u8; 16]) };
+    match VARS.get().next(g, n, super::st().exited_boot_services) {
+        Ok((next_guid, next)) => unsafe {
+            let room = core::mem::replace(&mut *size, next.len() + 2);
+            if room < next.len() + 2 {
+                return Status::BUFFER_TOO_SMALL;
+            }
+            copy_out(next, name as *mut u8);
+            copy_out(&[0, 0], (name as *mut u8).add(next.len()));
+            copy_out(next_guid, guid as *mut u8);
+            Status::SUCCESS
+        },
+        Err(e) => var_status(e),
+    }
+}
+
+unsafe extern "efiapi" fn set_variable(name: *mut u16, guid: *mut efi::Guid, attrs: u32, size: usize, data: *mut c_void) -> Status {
+    let (Some(n), false) = (unsafe { name_bytes(name) }, guid.is_null()) else { return Status::INVALID_PARAMETER };
+    if size != 0 && data.is_null() {
+        return Status::INVALID_PARAMETER;
+    }
+    if attrs & 0x38 != 0 {
+        return Status::UNSUPPORTED; // authenticated variables: no Secure Boot here
+    }
+    let value: &[u8] = if size == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data as *const u8, size) } };
+    match VARS.get().set(unsafe { &*(guid as *const [u8; 16]) }, n, attrs, value, super::st().exited_boot_services) {
+        Ok(()) => Status::SUCCESS,
+        Err(e) => var_status(e),
+    }
+}
+
+/// Sets a variable from the firmware itself, before the OS starts.
+pub fn define(name: &str, attrs: u32, data: &[u8]) {
+    let name: alloc::vec::Vec<u8> = name.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    if let Err(e) = VARS.get().set(super::guids::GLOBAL_VARIABLE.as_bytes(), &name, attrs, data, false) {
+        crate::println!("variable store: {e:?}");
+    }
+}
+
 unsafe extern "efiapi" fn get_next_high_mono_count(c: *mut u32) -> Status {
     if c.is_null() {
         return Status::INVALID_PARAMETER;
@@ -120,13 +219,22 @@ unsafe extern "efiapi" fn reset_system(kind: u32, _status: Status, _size: usize,
 }
 
 unsafe extern "efiapi" fn update_capsule(_: *mut *mut efi::CapsuleHeader, _: usize, _: u64) -> Status {
-    super::unimplemented("UpdateCapsule")
+    Status::UNSUPPORTED
 }
 unsafe extern "efiapi" fn query_capsule_capabilities(_: *mut *mut efi::CapsuleHeader, _: usize, _: *mut u64, _: *mut u32) -> Status {
-    super::unimplemented("QueryCapsuleCapabilities")
+    Status::UNSUPPORTED
 }
-unsafe extern "efiapi" fn query_variable_info(_: u32, _: *mut u64, _: *mut u64, _: *mut u64) -> Status {
-    super::unimplemented("QueryVariableInfo")
+unsafe extern "efiapi" fn query_variable_info(_: u32, max: *mut u64, free: *mut u64, largest: *mut u64) -> Status {
+    if max.is_null() || free.is_null() || largest.is_null() {
+        return Status::INVALID_PARAMETER;
+    }
+    let left = VARS.get().free() as u64;
+    unsafe {
+        *max = STORE as u64;
+        *free = left;
+        *largest = left.saturating_sub(MAX_NAME as u64);
+    }
+    Status::SUCCESS
 }
 
 pub fn init_table() {

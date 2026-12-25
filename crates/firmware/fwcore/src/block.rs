@@ -11,6 +11,14 @@ pub trait BlockRead {
     fn sectors(&self) -> u64;
     /// Reads `buf.len() / 512` sectors starting at `lba`. `buf.len()` is a multiple of 512.
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), IoError>;
+    /// Writes `buf.len() / 512` sectors starting at `lba`.
+    fn write(&mut self, _lba: u64, _buf: &[u8]) -> Result<(), IoError> {
+        Err(IoError)
+    }
+    /// Makes finished writes durable.
+    fn flush(&mut self) -> Result<(), IoError> {
+        Ok(())
+    }
 }
 
 /// In-memory device (tests, or a sub-range wrapper).
@@ -75,5 +83,11 @@ impl<D: BlockRead> BlockRead for alloc::rc::Rc<core::cell::RefCell<D>> {
     }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         self.borrow_mut().read(lba, buf)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.borrow_mut().write(lba, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.borrow_mut().flush()
     }
 }
