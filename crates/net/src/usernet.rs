@@ -27,6 +27,7 @@ use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpListenEndpoint};
 
 use crate::dhcp::{self, DhcpParams};
+use crate::e1000e::{Core, E1000e, RxOutcome};
 use crate::frames::{self, Endpoints, PROTO_ICMP, PROTO_TCP, PROTO_UDP};
 use crate::host;
 use crate::virtio_net::{FrameBackend, VirtioNet};
@@ -48,6 +49,11 @@ const OUT_LIMIT: usize = 512;
 const MAX_GUEST_QUEUE: usize = 4096;
 const RX_HIGH_WATER: usize = 256;
 const MAX_PINGS: usize = 16;
+/// Frames copied to an e1000e receive ring per lock hold.
+const E1000E_RX_BATCH: usize = 64;
+const E1000E_MAX_BACKLOG: usize = 1024;
+/// Interrupt delays shorter than this are waited for without sleeping (the poll timeout has 1 ms steps).
+const E1000E_SPIN: Duration = Duration::from_millis(1);
 
 /// Host→guest port forward (TCP only).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,6 +302,11 @@ impl UserNet {
 
     pub fn has_tx(&self) -> bool {
         !self.out.is_empty() || !self.device.outgoing.is_empty()
+    }
+
+    /// Guest frames accepted but not processed yet (the TCP engine stops while its replies pile up).
+    fn backlog(&self) -> usize {
+        self.pending_in.len() + self.device.incoming.len()
     }
 
     /// Address of the virtual DNS server (guest-visible).
@@ -1013,4 +1024,65 @@ pub fn attach(
         }
     })?;
     Ok((handle, NetHandle { stop, waker, worker: Some(worker) }))
+}
+
+/// Like [`attach`], with an Intel 82574L (`e1000e`) instead of virtio-net, for guests without virtio drivers.
+/// The worker thread also does the card's descriptor ring work.
+pub fn attach_e1000e(
+    mac: [u8; 6],
+    config: UserNetConfig,
+    mem: Arc<dyn GuestMemoryAccess>,
+    irq: Arc<dyn InterruptSink>,
+) -> io::Result<(E1000e, NetHandle)> {
+    let mut config = config;
+    config.mac = mac;
+    let mut net = UserNet::new(config)?;
+    let waker = net.waker();
+    let nic = E1000e::new(Core::new(mac, mem, irq, true), waker.clone());
+    let card = nic.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = thread::Builder::new().name("sharpnessvm-usernet".into()).spawn(move || {
+        let mut from_guest = Vec::new();
+        let mut held: Option<Vec<u8>> = None;
+        while !worker_stop.load(Ordering::Acquire) {
+            card.begin_work();
+            // A guest that sends without taking replies must not grow our queues: leave its frames in its ring.
+            // The backlog only builds up while replies wait, so sending resumes when the guest takes them.
+            let mut busy = net.backlog() < E1000E_MAX_BACKLOG && card.with_core(|c| c.transmit(&mut from_guest));
+            for f in from_guest.drain(..) {
+                net.receive(f);
+            }
+            net.process();
+            // Bounded: the guest's frames get their turn again after one ring's worth or so.
+            for _ in 0..RX_HIGH_WATER / E1000E_RX_BATCH {
+                let blocked = card.with_core(|c| {
+                    for _ in 0..E1000E_RX_BATCH {
+                        let Some(f) = held.take().or_else(|| net.take_tx()) else { return true };
+                        if c.receive(&f) == RxOutcome::Full {
+                            held = Some(f);
+                            return true;
+                        }
+                    }
+                    false
+                });
+                if blocked {
+                    break;
+                }
+            }
+            let due = card.with_core(|c| {
+                c.finish_receive();
+                c.run_timers()
+            });
+            // A frame still held means the ring is full: the guest's next RDT write wakes us.
+            busy |= held.is_none() && net.has_tx();
+            let mut wait = if busy { Duration::ZERO } else { net.next_timeout() };
+            if let Some(due) = due {
+                let left = due.saturating_duration_since(Instant::now());
+                wait = wait.min(if left < E1000E_SPIN { Duration::ZERO } else { left });
+            }
+            net.wait(Some(wait));
+        }
+    })?;
+    Ok((nic, NetHandle { stop, waker, worker: Some(worker) }))
 }
