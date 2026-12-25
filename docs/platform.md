@@ -85,6 +85,17 @@ u16 pm_base          = 0x600
 | `00:xx.0` (after the virtio devices) | **Display**, Bochs/QEMU "std VGA" (dispi interface): vendor `0x1234`, device `0x1111`, revision 2, class `03/00/00`. Absent with `--no-display`. See "Display" below |
 | `00:xx.0` (after the display) | **virtio-input tablet** (`1af4:1052`), absent with `--no-display`. See "Input" below |
 
+### Guests without virtio drivers (Windows)
+
+A VM with a SATA disk or a DVD drive (`--sata`, `--cdrom`; `bus = "sata"` / `"cdrom"` of a `[[disks]]` entry in `vm.toml`) gets
+devices that Windows has drivers for in the box. All three use MSI(-X); INTx is not wired. See `docs/windows.md`.
+
+| Instead of | Device |
+|---|---|
+| virtio-blk | **AHCI** (`8086:2922`, class 01/06/01, BAR5, `devices::ahci`): up to 6 disks (NCQ, TRIM frees space in the sparse image) and ATAPI DVD drives. Virtio disks can be there too |
+| virtio-net | **Intel 82574L** (`8086:10d3`, `net::e1000e`) on the same user-mode NAT |
+| virtio-input | **xHCI** (`1b36:000d`, class 0C/03/30, 64-bit BAR0, `devices::xhci`) with a USB HID tablet always plugged into port 1. Same host side, `PointerInput` |
+
 The firmware enumerates bus 0, sizes and assigns BARs, enables memory decoding and bus mastering.
 Linux re-uses the firmware's assignments. Interrupts for virtio: MSI-X (preferred); INTx not wired.
 
@@ -169,25 +180,29 @@ Implementation: `crates/devices/src/virtio/input.rs`; class `09/80/00`; two queu
 
 The **firmware** builds the ACPI tables (shared `no_std` crate `crates/acpi`) from fw_cfg data and
 installs them as an EFI configuration table: RSDP (rev 2) → XSDT → FADT (+ DSDT), MADT
-(one LAPIC entry per CPU, IOAPIC with GSI base 0, ISA IRQ0→GSI2 override), MCFG (ECAM). DSDT contains
+(one LAPIC entry per CPU, with a processor device `\_SB.Cxxx` in the DSDT, IOAPIC with GSI base 0, ISA IRQ0→GSI2 override), MCFG (ECAM). DSDT contains
 `\_SB.PCI0` (`PNP0A08`/`PNP0A03`, `_CRS` with the windows above), `\_SB.COM1` (`PNP0501`),
 `\_SB.KBD` (`PNP0303`, I/O `0x60` and `0x64`, IRQ 1) and `\_SB.MOU` (`PNP0F13`, IRQ 12); ISA IRQs map 1:1 to
 GSIs (only IRQ 0 → GSI 2 is overridden). FADT `IAPC_BOOT_ARCH` = `0x0016`: 8042 present, no legacy VGA, no ASPM control.
-FADT: hardware-reduced = no; PM1a_EVT/CNT and PM_TMR at the ports above; reset register = 0xCF9.
+FADT: hardware-reduced = no; PM1a_EVT/CNT and PM_TMR at the ports above; reset register = 0xCF9. Every register
+address carries its access size: Windows stops with 0x5C (`HAL_INITIALIZATION_FAILED`) when it is 0.
 
 ## Boot flow
 
 1. Reset vector stub (16-bit) → protected mode → long mode with identity-mapped page tables
    covering at least 0–4 GiB + the 64-bit MMIO window; jump into Rust.
 2. Serial init, read fw_cfg, build memory map, set up allocator.
-3. PCI enumeration + BAR assignment; find virtio-blk devices.
-4. Read GPT, find the EFI System Partition (FAT32), read the boot config.
+3. PCI enumeration + BAR assignment; find virtio-blk and AHCI drives.
+4. For each disk, read the GPT, find the EFI System Partition (FAT12/16/32) and list what boots: the entries of the boot config, else
+   `\EFI\Microsoft\Boot\bootmgfw.efi`, else `\EFI\BOOT\BOOTX64.EFI`. DVDs (El Torito, EFI image) come after the disks; "Press any key
+   to boot from CD" is answered by the firmware.
 5. Boot menu (timeout), on the serial console and, with a display, on the screen: the GOP mode is programmed first and the menu is
    drawn into the framebuffer with an 8x8 font. Keys come from COM1 and from the **PS/2 keyboard** (polled i8042, set 1): Up/Down,
    Home/End, digits (an unambiguous digit selects its entry, longer numbers for more than 9 entries), Enter boots, any key stops the
    countdown. Then load the selected `.efi` (Linux kernel EFI stub) through a minimal
    UEFI implementation (Boot Services, Runtime Services, LoadImage/StartImage, Simple File System,
-   LoadFile2 initrd media for the initrd, memory map, ExitBootServices, ACPI configuration table).
+   LoadFile2 initrd media for the initrd, Block I/O and Disk I/O, memory map, ExitBootServices, ACPI and SMBIOS 3 configuration tables).
+   Runtime services survive `SetVirtualAddressMap`. UEFI variables live in RAM: a reset or power off forgets them.
 
 ## Boot configuration on the ESP
 
