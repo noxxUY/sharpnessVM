@@ -39,6 +39,10 @@ fn main() {
     if !debug {
         cmd.arg("--release");
     }
+    // Shortcuts someone set for the other crates must not change what goes into the ROM.
+    for (name, _) in std::env::vars().filter(|(n, _)| n.starts_with("CARGO_PROFILE_") || n.ends_with("RUSTFLAGS")) {
+        cmd.env_remove(name);
+    }
     assert!(cmd.status().expect("failed to run cargo").success(), "firmware build failed");
     let profile = if debug { "debug" } else { "release" };
     let elf_path = root.join("target/x86_64-unknown-none").join(profile).join("sharpnessvm-fw");

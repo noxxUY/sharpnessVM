@@ -9,7 +9,7 @@ fsutil file createnew disk0.img 0 & fsutil sparse setflag disk0.img     (then gr
 sharpnessvm run --mem 4G --cpus 4 --sata disk0.img --cdrom Win11.iso --cdrom answers.iso
 ```
 
-`answers.iso` is optional: any ISO with `guest/windows/autounattend.xml` (and `check.ps1`) in its root. Setup then asks nothing: it **wipes
+`answers.iso` is optional: any ISO with `docs/windows/autounattend.xml` (and `check.ps1`) in its root. Setup then asks nothing: it **wipes
 disk 0**, installs image 5 of the ISO (Pro on the multi-edition ones), accepts the licence, sets Spanish with a US keyboard and the
 Montevideo time zone, and creates the local administrator `Usuario` without a password. No product key is given, so Windows runs unactivated.
 The VM has no TPM and no Secure Boot, so the file sets Setup's `LabConfig` switches; without it, set them by hand (Shift+F10, `regedit`).

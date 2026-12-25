@@ -187,6 +187,7 @@ enum PendingRead {
     Io { size: u8, rax: u64, next_rip: u64 },
     Mmio { dst: Register, size: u8, sign_extend: bool, next_rip: u64 },
     Copy { size: u8, rep: bool, next_rip: u64 },
+    IoString { size: u8, rep: bool, next_rip: u64 },
 }
 
 pub struct WhpVcpu {
@@ -261,10 +262,25 @@ impl WhpVcpu {
         let string_op = info & (1 << 4) != 0;
         let next_rip = ctx.VpContext.Rip + (ctx.VpContext._bitfield & 0xF) as u64;
         if string_op {
-            return Err(Error::Unsupported(format!(
-                "string I/O (ins/outs) on port {:#x} at rip {:#x}",
-                io.PortNumber, ctx.VpContext.Rip
-            )));
+            // `ins`/`outs`, one element at a time.
+            let rep = info & (1 << 5) != 0;
+            if unsafe { ctx.VpContext.Cs.Anonymous.Attributes } & (1 << 13) == 0 {
+                let e = format!("string I/O on port {:#x} outside 64-bit code at rip {:#x}", io.PortNumber, ctx.VpContext.Rip);
+                return Err(Error::Unsupported(e));
+            }
+            // AMD processors exit before they look at the count.
+            if rep && self.get64(WHvX64RegisterRcx)? == 0 {
+                self.set(&[(WHvX64RegisterRip, next_rip)])?;
+                return Ok(Exit::Canceled);
+            }
+            if !is_write {
+                self.pending = Some(PendingRead::IoString { size, rep, next_rip });
+                return Ok(Exit::IoIn { port: io.PortNumber, size });
+            }
+            let mut data = [0u8; 4];
+            self.guest_memory(self.get64(WHvX64RegisterRsi)?, &mut data[..size as usize], false)?;
+            self.next_element(size, rep, true, false, next_rip)?;
+            return Ok(Exit::IoOut { port: io.PortNumber, size, data: u32::from_le_bytes(data) });
         }
         if is_write {
             self.set(&[(WHvX64RegisterRip, next_rip)])?;
@@ -316,18 +332,26 @@ impl WhpVcpu {
         Ok(())
     }
 
-    /// Moves the pointers and the count of a string instruction past one element. With a `rep` prefix the guest
-    /// runs the instruction again, and it ends by itself once the count is zero.
-    fn next_element(&self, size: u8, rep: bool, copy: bool, next_rip: u64) -> Result<()> {
+    /// Moves the pointers and the count of a string instruction past one element. The guest runs the instruction again
+    /// while a `rep` count is left.
+    fn next_element(&self, size: u8, rep: bool, source: bool, destination: bool, next_rip: u64) -> Result<()> {
         let names = [WHvX64RegisterRcx, WHvX64RegisterRsi, WHvX64RegisterRdi, WHvX64RegisterRflags];
         let v = self.get(&names)?;
         let [rcx, rsi, rdi, rflags] = std::array::from_fn(|i| unsafe { v[i].Reg64 });
         let step = if rflags & 1 << 10 != 0 { -i64::from(size) } else { i64::from(size) };
-        let mut regs = vec![(WHvX64RegisterRdi, rdi.wrapping_add_signed(step))];
-        if copy {
+        let mut regs = Vec::with_capacity(4);
+        if destination {
+            regs.push((WHvX64RegisterRdi, rdi.wrapping_add_signed(step)));
+        }
+        if source {
             regs.push((WHvX64RegisterRsi, rsi.wrapping_add_signed(step)));
         }
-        regs.push(if rep { (WHvX64RegisterRcx, rcx.wrapping_sub(1)) } else { (WHvX64RegisterRip, next_rip) });
+        if rep {
+            regs.push((WHvX64RegisterRcx, rcx.wrapping_sub(1)));
+        }
+        if !rep || rcx == 1 {
+            regs.push((WHvX64RegisterRip, next_rip));
+        }
         self.set(&regs)
     }
 
@@ -383,12 +407,12 @@ impl WhpVcpu {
             MmioOp::Copy { size, rep } => {
                 let mut data = [0u8; 8];
                 self.guest_memory(self.get64(WHvX64RegisterRsi)?, &mut data[..size as usize], false)?;
-                self.next_element(size, rep, true, next_rip)?;
+                self.next_element(size, rep, true, true, next_rip)?;
                 Ok(Exit::MmioWrite { gpa: mem.Gpa, size, data: u64::from_le_bytes(data) })
             }
             MmioOp::Fill { size, rep } => {
                 let data = mmio::extend(self.get64(WHvX64RegisterRax)?, size, false);
-                self.next_element(size, rep, false, next_rip)?;
+                self.next_element(size, rep, false, true, next_rip)?;
                 Ok(Exit::MmioWrite { gpa: mem.Gpa, size, data })
             }
         }
@@ -440,7 +464,11 @@ impl Vcpu for WhpVcpu {
             }
             Some(PendingRead::Copy { size, rep, next_rip }) => {
                 self.guest_memory(self.get64(WHvX64RegisterRdi)?, &mut value.to_le_bytes()[..size as usize], true)?;
-                self.next_element(size, rep, true, next_rip)
+                self.next_element(size, rep, true, true, next_rip)
+            }
+            Some(PendingRead::IoString { size, rep, next_rip }) => {
+                self.guest_memory(self.get64(WHvX64RegisterRdi)?, &mut value.to_le_bytes()[..size as usize], true)?;
+                self.next_element(size, rep, false, true, next_rip)
             }
             None => Err(Error::Unsupported("complete_read without a pending read".into())),
         }

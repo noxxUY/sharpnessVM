@@ -181,8 +181,8 @@ Implementation: `crates/devices/src/virtio/input.rs`; class `09/80/00`; two queu
 The **firmware** builds the ACPI tables (shared `no_std` crate `crates/acpi`) from fw_cfg data and
 installs them as an EFI configuration table: RSDP (rev 2) → XSDT → FADT (+ DSDT), MADT
 (one LAPIC entry per CPU, with a processor device `\_SB.Cxxx` in the DSDT, IOAPIC with GSI base 0, ISA IRQ0→GSI2 override), MCFG (ECAM). DSDT contains
-`\_SB.PCI0` (`PNP0A08`/`PNP0A03`, `_CRS` with the windows above), `\_SB.COM1` (`PNP0501`),
-`\_SB.KBD` (`PNP0303`, I/O `0x60` and `0x64`, IRQ 1) and `\_SB.MOU` (`PNP0F13`, IRQ 12); ISA IRQs map 1:1 to
+`\_SB.PCI0` (`PNP0A08`/`PNP0A03`, `_CRS` with the windows above), and inside it, because its I/O window covers their ports, `COM1` (`PNP0501`),
+`KBD` (`PNP0303`, I/O `0x60` and `0x64`, IRQ 1) and `MOU` (`PNP0F13`, IRQ 12); ISA IRQs map 1:1 to
 GSIs (only IRQ 0 → GSI 2 is overridden). FADT `IAPC_BOOT_ARCH` = `0x0016`: 8042 present, no legacy VGA, no ASPM control.
 FADT: hardware-reduced = no; PM1a_EVT/CNT and PM_TMR at the ports above; reset register = 0xCF9. Every register
 address carries its access size: Windows stops with 0x5C (`HAL_INITIALIZATION_FAILED`) when it is 0.

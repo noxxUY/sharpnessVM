@@ -168,7 +168,9 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     pci.extend(aml::name_int("_UID", 0));
     pci.extend(aml::name_obj("_CRS", &aml::buffer(&crs)));
 
-    // \_SB.COM1
+    // The devices with legacy ports go inside PCI0, whose window covers their ports: next to it they would conflict
+    // with it, and Windows leaves them without a driver.
+    // \_SB.PCI0.COM1
     let mut com = Vec::new();
     com.extend(res::io(0x3F8, 8));
     com.extend(res::irq(4));
@@ -178,7 +180,7 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     com1.extend(aml::name_int("_UID", 1));
     com1.extend(aml::name_obj("_CRS", &aml::buffer(&com)));
 
-    // \_SB.KBD: i8042 keyboard (PS/2 ports 0x60/0x64, IRQ 1), \_SB.MOU: its mouse (IRQ 12).
+    // \_SB.PCI0.KBD: i8042 keyboard (PS/2 ports 0x60/0x64, IRQ 1), \_SB.PCI0.MOU: its mouse (IRQ 12).
     let mut kb = Vec::new();
     kb.extend(res::io(0x60, 1));
     kb.extend(res::io(0x64, 1));
@@ -205,11 +207,11 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     mbrd.extend(aml::name_int("_UID", 1));
     mbrd.extend(aml::name_obj("_CRS", &aml::buffer(&mb)));
 
+    pci.extend(aml::device("COM1", &com1));
+    pci.extend(aml::device("KBD", &kbd));
+    pci.extend(aml::device("MOU", &mou));
     let mut sb = Vec::new();
     sb.extend(aml::device("PCI0", &pci));
-    sb.extend(aml::device("COM1", &com1));
-    sb.extend(aml::device("KBD", &kbd));
-    sb.extend(aml::device("MOU", &mou));
     sb.extend(aml::device("MBRD", &mbrd));
 
     // \_SB.C000...: processor devices, matched to the MADT by _UID.

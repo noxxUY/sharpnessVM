@@ -84,6 +84,10 @@ enum Command {
         /// Steps: `wait:MS`, `up down left right home end enter esc backspace space tab`, `0`-`9`, `a`-`z`.
         #[arg(long, hide = true, value_name = "STEPS", value_parser = keys::parse)]
         inject_keys: Option<keys::Steps>,
+        /// Test hook: run every line of `--inject-keys` steps that gets appended to this file. Adds `win+r` (keys held
+        /// together), `move:X:Y` (thousandths of the screen), `click` and `rightclick`.
+        #[arg(long, hide = true, value_name = "FILE")]
+        remote: Option<PathBuf>,
     },
     /// Check that Windows Hypervisor Platform is usable.
     Check,
@@ -142,7 +146,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
             let virtio = disks.iter().map(|p| (p, vmm::DiskBus::Virtio, read_only, cpus as usize));
             let sata = sata.iter().map(|p| (p, vmm::DiskBus::Sata, read_only, 1));
             let cdroms = cdroms.iter().map(|p| (p, vmm::DiskBus::Cdrom, true, 1));
@@ -206,7 +210,11 @@ fn real_main() -> Result<i32> {
                 target.attach(machine.serial_input(), machine.control());
                 if let Some(steps) = inject_keys.clone() {
                     let (ps2, control) = (machine.ps2_input(), machine.control());
-                    std::thread::spawn(move || keys::run(steps, ps2, control));
+                    std::thread::spawn(move || keys::run(steps, &ps2, None, &control));
+                }
+                if let Some(path) = remote.clone() {
+                    let (ps2, pointer, control) = (machine.ps2_input(), machine.pointer_input(), machine.control());
+                    std::thread::spawn(move || keys::follow(&path, &ps2, pointer.as_ref(), &control));
                 }
                 if let (Some(delay), Some(pointer)) = (pointer_demo, machine.pointer_input()) {
                     let control = machine.control();

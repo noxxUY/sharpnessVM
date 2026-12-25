@@ -2,6 +2,7 @@
 //!
 //! They keep working after `SetVirtualAddressMap`, when nothing is at its link address any more: code here reaches its
 //! statics RIP-relative (the crate is built as position independent code) and must not touch the heap, print or panic.
+//! Calls the linker could not make direct go through the GOT, which `SetVirtualAddressMap` relocates.
 use crate::port::{self, Global, outb};
 use core::ffi::c_void;
 use fwcore::vars::{VarError, VarStore};
@@ -41,6 +42,11 @@ unsafe extern "efiapi" fn get_wakeup_time(_: *mut efi::Boolean, _: *mut efi::Boo
 }
 unsafe extern "efiapi" fn set_wakeup_time(_: efi::Boolean, _: *mut efi::Time) -> Status {
     Status::UNSUPPORTED
+}
+
+unsafe extern "C" {
+    static mut __got_start: [u64; 0];
+    static mut __got_end: [u64; 0];
 }
 
 /// Converts the function pointers of the runtime table to the new virtual addresses.
@@ -87,6 +93,14 @@ unsafe extern "efiapi" fn set_virtual_address_map(map_size: usize, desc_size: us
     sys.runtime_services = convert(sys.runtime_services as u64) as *mut _;
     sys.configuration_table = convert(sys.configuration_table as u64) as *mut _;
     super::set_crc(&mut sys.hdr, core::mem::size_of::<efi::SystemTable>());
+    // Last: this function still runs at the old addresses, so nothing may be called through the GOT from here on.
+    let (mut entry, end) = (&raw mut __got_start as *mut u64, &raw mut __got_end as *mut u64);
+    while entry < end {
+        unsafe {
+            entry.write_volatile(convert(entry.read_volatile()));
+            entry = entry.add(1);
+        }
+    }
     Status::SUCCESS
 }
 

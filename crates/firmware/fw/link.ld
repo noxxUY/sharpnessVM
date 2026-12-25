@@ -24,7 +24,10 @@ SECTIONS
 
     .rodata : ALIGN(64) {
         *(.rodata .rodata.*)
+        . = ALIGN(8);
+        __got_start = .;
         *(.got .got.*)
+        __got_end = .;
     } > RAM AT> ROM
 
     .data : ALIGN(64) {
