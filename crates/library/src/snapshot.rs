@@ -90,7 +90,7 @@ fn snapshot_dir(vm: &Vm, id: &str) -> Result<PathBuf> {
 /// writing (VM off, or paused for the whole call). `progress` gets (bytes done, bytes total).
 pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn FnMut(u64, u64)) -> Result<Snapshot> {
     validate_snapshot_name(name)?;
-    let disks: Vec<_> = vm.config.disks.iter().filter(|d| !d.read_only).collect();
+    let disks: Vec<_> = vm.config.disks.iter().filter(|d| !d.read_only && d.bus != crate::DiskBus::Cdrom).collect();
     ensure!(!disks.is_empty(), "esta VM no tiene discos que se puedan guardar");
     let now = chrono::Local::now();
     let base = now.format("%Y%m%d-%H%M%S").to_string();
@@ -286,9 +286,9 @@ mod tests {
         disk::RawImage::create_sparse(&outside, 3 << 20).unwrap();
         disk::RawImage::create_sparse(vm.dir.join("ro.img"), 1 << 20).unwrap();
         vm.config.disks = vec![
-            DiskEntry { path: "a.img".into(), read_only: false },
-            DiskEntry { path: outside, read_only: false },
-            DiskEntry { path: "ro.img".into(), read_only: true },
+            DiskEntry { path: "a.img".into(), read_only: false, bus: Default::default() },
+            DiskEntry { path: outside, read_only: false, bus: Default::default() },
+            DiskEntry { path: "ro.img".into(), read_only: true, bus: Default::default() },
         ];
         vm.save().unwrap();
         vm

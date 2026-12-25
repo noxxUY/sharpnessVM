@@ -18,6 +18,25 @@ pub struct DiskEntry {
     pub path: PathBuf,
     #[serde(default)]
     pub read_only: bool,
+    /// How the VM sees it. Windows needs `sata` (it has no virtio drivers) and installs from a `cdrom`.
+    #[serde(default, skip_serializing_if = "DiskBus::is_default")]
+    pub bus: DiskBus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskBus {
+    #[default]
+    Virtio,
+    Sata,
+    /// A DVD drive; `path` is an ISO image, always read-only.
+    Cdrom,
+}
+
+impl DiskBus {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,7 +249,7 @@ impl Library {
                 spec.modloop = Some(alpine.join("modloop-virt"));
                 spec.cmdline = ALPINE_CMDLINE.into();
                 disk::create_boot_disk(&spec)?;
-                config.disks.push(DiskEntry { path: "disk0.img".into(), read_only: false });
+                config.disks.push(DiskEntry { path: "disk0.img".into(), read_only: false, bus: DiskBus::Virtio });
             }
             let vm = Vm { dir: dir.clone(), config };
             vm.save()?;
@@ -271,7 +290,7 @@ mod tests {
         let mut vm = lib.load("beta").unwrap();
         assert_eq!((vm.config.memory_mib, vm.config.cpus), (512, 2));
         vm.config.memory_mib = 2048;
-        vm.config.disks.push(DiskEntry { path: "d.img".into(), read_only: true });
+        vm.config.disks.push(DiskEntry { path: "d.img".into(), read_only: true, bus: DiskBus::Cdrom });
         lib.save(&vm).unwrap();
         let again = lib.load("beta").unwrap();
         assert_eq!(again.config, vm.config);
