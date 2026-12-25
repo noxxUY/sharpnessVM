@@ -70,6 +70,18 @@ impl Hypervisor for Whp {
         if config.enlightenments {
             enable_enlightenments(handle);
         }
+        let topology = one_package(config.cpu_count);
+        if !topology.is_empty() {
+            let size = std::mem::size_of_val(topology.as_slice());
+            if let Err(e) = set(WHvPartitionPropertyCodeCpuidResultList2, topology.as_ptr().cast(), size, "set CpuidResultList2") {
+                log::warn!("{e}: every vCPU is its own processor package");
+            }
+            // The core number differs per vCPU, which the list above cannot say before the vCPUs exist.
+            let exits = WHV_EXTENDED_VM_EXITS { AsUINT64: 1 }; // CPUID
+            set(WHvPartitionPropertyCodeExtendedVmExits, (&raw const exits).cast(), size_of_val(&exits), "set ExtendedVmExits")?;
+            let leaves = [CORE_LEAF];
+            set(WHvPartitionPropertyCodeCpuidExitList, leaves.as_ptr().cast(), size_of_val(&leaves), "set CpuidExitList")?;
+        }
         // Model-specific MSRs the hypervisor doesn't implement (e.g. AMD HWCR/NB_CFG, which
         // Linux probes on Zen) read as zero and ignore writes instead of raising #GP.
         let msr_action = WHvMsrActionIgnoreWriteReadZero;
@@ -85,6 +97,38 @@ impl Hypervisor for Whp {
         Ok(WhpVm { partition })
     }
 }
+
+/// CPUID overrides that make the vCPUs the cores of one processor with a common L3 cache. By default WHP describes
+/// each as a package of its own, and Windows 11 Pro uses only two packages.
+/// AMD hosts only: Intel describes the topology in other leaves (4 and 0xB), untested here.
+fn one_package(cpus: u32) -> Vec<WHV_X64_CPUID_RESULT2> {
+    let vendor = std::arch::x86_64::__cpuid(0);
+    if cpus < 2 || vendor.ebx.to_le_bytes() != *b"Auth" {
+        return Vec::new();
+    }
+    let all = WHV_X64_CPUID_RESULT2_FLAGS(0);
+    let entry = |leaf, index, flags, output, mask| WHV_X64_CPUID_RESULT2 {
+        Function: leaf,
+        Index: index,
+        VpIndex: 0,
+        Flags: flags,
+        Output: output,
+        Mask: mask,
+    };
+    let regs = |eax, ebx, ecx, edx| WHV_CPUID_OUTPUT { Eax: eax, Ebx: ebx, Ecx: ecx, Edx: edx };
+    let id_bits = cpus.next_power_of_two().trailing_zeros();
+    vec![
+        // Logical processors in the package, and the flag that says the field counts.
+        entry(1, 0, all, regs(0, cpus << 16, 0, 1 << 28), regs(0, 0xFF << 16, 0, 1 << 28)),
+        // Cores in the package, bits of the APIC ID that number them.
+        entry(0x8000_0008, 0, all, regs(0, 0, id_bits << 12 | (cpus - 1), 0), regs(0, 0, 0xF0FF, 0)),
+        // Logical processors that share the L3 cache.
+        entry(0x8000_001D, 3, WHvX64CpuidResult2FlagSubleafSpecific, regs((cpus - 1) << 14, 0, 0, 0), regs(0xFFF << 14, 0, 0, 0)),
+    ]
+}
+
+/// AMD: APIC ID, core number and threads per core. Answered by [`WhpVcpu::handle_cpuid`].
+const CORE_LEAF: u32 = 0x8000_001E;
 
 struct Partition(WHV_PARTITION_HANDLE);
 
@@ -222,6 +266,14 @@ fn gpr_name(reg: Register) -> Result<WHV_REGISTER_NAME> {
 }
 
 impl WhpVcpu {
+    /// EAX, EBX, ECX, EDX of a CPUID leaf as this vCPU sees it.
+    pub fn cpuid(&self, leaf: u32, subleaf: u32) -> Result<[u32; 4]> {
+        let out = api("WHvGetVirtualProcessorCpuidOutput", unsafe {
+            WHvGetVirtualProcessorCpuidOutput(self.partition.0, self.index, leaf, subleaf)
+        })?;
+        Ok([out.Eax, out.Ebx, out.Ecx, out.Edx])
+    }
+
     fn get(&self, names: &[WHV_REGISTER_NAME]) -> Result<Vec<WHV_REGISTER_VALUE>> {
         let mut values = vec![WHV_REGISTER_VALUE::default(); names.len()];
         api("WHvGetVirtualProcessorRegisters", unsafe {
@@ -252,6 +304,20 @@ impl WhpVcpu {
 
     fn get64(&self, name: WHV_REGISTER_NAME) -> Result<u64> {
         Ok(unsafe { self.get(&[name])?[0].Reg64 })
+    }
+
+    fn handle_cpuid(&self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
+        let c = unsafe { &ctx.Anonymous.CpuidAccess };
+        // Core number in the low byte, then "threads per core - 1".
+        let ebx = if c.Rax as u32 == CORE_LEAF { u64::from(self.index & 0xFF) } else { c.DefaultResultRbx };
+        self.set(&[
+            (WHvX64RegisterRax, c.DefaultResultRax),
+            (WHvX64RegisterRbx, ebx),
+            (WHvX64RegisterRcx, c.DefaultResultRcx),
+            (WHvX64RegisterRdx, c.DefaultResultRdx),
+            (WHvX64RegisterRip, ctx.VpContext.Rip + (ctx.VpContext._bitfield & 0xF) as u64),
+        ])?;
+        Ok(Exit::Canceled)
     }
 
     fn handle_io(&mut self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
@@ -436,6 +502,7 @@ impl Vcpu for WhpVcpu {
         match ctx.ExitReason {
             WHvRunVpExitReasonX64IoPortAccess => self.handle_io(&ctx),
             WHvRunVpExitReasonMemoryAccess => self.handle_mmio(&ctx),
+            WHvRunVpExitReasonX64Cpuid => self.handle_cpuid(&ctx),
             WHvRunVpExitReasonX64Halt => Ok(Exit::Halt),
             WHvRunVpExitReasonCanceled => Ok(Exit::Canceled),
             WHvRunVpExitReasonUnrecoverableException => {
