@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>README de SharpnessVM, vista previa</title>
+<link rel="icon" href="svg/favicon.svg">
+<style>
+:root{--bg:#fff;--fg:#1f2328;--soft:#59636e;--line:#d1d9e0;--code:#f6f8fa;--link:#0969da}
+[data-theme=dark]{--bg:#0d1117;--fg:#f0f6fc;--soft:#9198a1;--line:#3d444d;--code:#151b23;--link:#4493f8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}
+.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;max-width:1012px;margin:0 auto;padding:16px}
+.bar p{margin:0;color:var(--soft)}
+button{font:inherit;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:6px;background:var(--code);color:var(--fg);cursor:pointer}
+button:hover{border-color:var(--soft)}button:active{background:var(--line)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+main{max-width:1012px;margin:0 auto 64px;padding:32px;border:1px solid var(--line);border-radius:6px}
+h2{margin:32px 0 16px;padding-bottom:.3em;border-bottom:1px solid var(--line);font-size:24px;line-height:1.25}
+p,.t,pre{margin:0 0 16px}
+img{max-width:100%;height:auto;vertical-align:middle}
+a,.lnk{color:var(--link)}
+code{font:85% ui-monospace,Consolas,monospace;background:var(--code);padding:.2em .4em;border-radius:6px}
+pre{background:var(--code);padding:16px;border-radius:6px;overflow:auto}pre code{padding:0;background:none}
+.t{overflow-x:auto}table{border-collapse:collapse}
+th,td{padding:6px 13px;border:1px solid var(--line);text-align:left;vertical-align:top}
+thead:not(:has(th:not(:empty))){display:none}
+[data-theme=light] .d,[data-theme=dark] .l{display:none}
+@media(max-width:600px){main{padding:16px;border-width:1px 0;border-radius:0}}
+</style>
+</head>
+<body>
+<header class="bar"><p>Así se vería el README en GitHub</p><button type="button" id="t">Ver en tema oscuro</button></header>
+<main>
+<h1 style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">SharpnessVM</h1>
+{{README}}
+</main>
+<script>
+const b=document.getElementById('t'),r=document.documentElement
+b.onclick=()=>{const d=r.dataset.theme==='light';r.dataset.theme=d?'dark':'light';b.textContent=d?'Ver en tema claro':'Ver en tema oscuro'}
+</script>
+</body></html>

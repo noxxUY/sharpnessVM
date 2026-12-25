@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharpnessVM, guía de marca</title>
+<link rel="icon" href="svg/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@100,800&family=Special+Gothic:wdth,wght@75..100,400..700&display=swap">
+<link rel="stylesheet" href="tokens.css">
+<style>
+/* Los dientes del borde miden 32 × 40: el mismo ángulo que el símbolo */
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--noche);font:18px/1.5 "Special Gothic",Arial,sans-serif}
+h1,h2{font-family:Anybody,"Arial Black",sans-serif;font-weight:800;margin:0;text-wrap:balance}
+h2{font-size:clamp(26px,3.2vw,42px);line-height:1.06}h3{margin:0;font-size:20px}
+p{margin:0;max-width:60ch}img,svg{display:block;max-width:100%;height:auto}figure{margin:0}figcaption{margin-top:14px}
+a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:2px;cursor:pointer;display:inline-block;padding:10px 0}
+a:hover{background:var(--menta);color:var(--noche)}a:active{background:#9FE3B4}:focus-visible{outline:3px solid currentColor;outline-offset:3px}
+.w{max-width:1280px;margin:0 auto;padding-inline:clamp(20px,5vw,72px)}
+section{padding-block:clamp(56px,8vw,112px)}
+.green{background:var(--bosque);color:var(--menta)}.night{background:var(--noche);color:var(--menta)}
+.saw{position:relative;margin-bottom:40px}
+.teeth{position:absolute;left:0;top:calc(100% - 1px);width:100%;height:41px;max-width:none}
+.hero .w{display:grid;grid-template-columns:7fr 5fr;gap:48px;align-items:center;padding-block:clamp(48px,7vw,96px)}
+.hero h1{font-size:clamp(36px,5.6vw,80px);line-height:1}.hero p{margin-top:22px;font-size:clamp(18px,1.7vw,24px);line-height:1.35;color:#fff;max-width:28ch}
+.hero .w svg{width:100%}
+#cut{animation:cut 1.1s cubic-bezier(.6,0,.2,1) .2s both}@keyframes cut{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+@media(prefers-reduced-motion:reduce){#cut{animation:none}}
+.intro{display:grid;grid-template-columns:5fr 6fr;gap:24px 48px;margin-bottom:48px}
+.build{display:grid;grid-template-columns:1fr 1fr 2fr;gap:40px;align-items:end}
+.vars{display:grid;grid-template-columns:3fr 2fr}
+.vars>div{padding:clamp(28px,5vw,64px);display:flex;flex-direction:column;justify-content:space-between;gap:44px}
+.vars .big{grid-row:span 2}.vars a+a{margin-left:18px}
+.sizes{display:flex;flex-wrap:wrap;gap:32px 48px;align-items:flex-end}.sizes img{max-width:none}
+.pal{display:grid;grid-template-columns:6fr 3fr 2fr 2fr;min-height:340px}.pal>div{padding:24px;display:flex;flex-direction:column;justify-content:flex-end}
+.type{display:grid;grid-template-columns:7fr 5fr;gap:48px;align-items:center}
+.spec{font:800 clamp(44px,8vw,112px)/.92 Anybody,"Arial Black",sans-serif;color:var(--bosque)}
+.use{display:grid;gap:56px}footer .w{display:flex;flex-wrap:wrap;gap:0 32px;padding-block:32px}
+@media(max-width:820px){.hero .w,.intro,.vars,.type{grid-template-columns:1fr}.hero .w svg{max-width:280px}.build{grid-template-columns:1fr 1fr}.build figure:last-child{grid-column:span 2}.pal{grid-template-columns:1fr 1fr}.pal>div{min-height:150px}.pal>div:first-child{grid-column:span 2;min-height:220px}}
+</style>
+</head>
+<body>
+<header class="hero green saw"><div class="w">
+  <div><h1>SharpnessVM</h1><p>Una V y una M cortadas en un solo trazo, como los dientes de una sierra.</p></div>
+  <svg viewBox="0 0 16 16" role="img" aria-label="Símbolo de SharpnessVM"><path id="cut" fill="#C4F7D2" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/></svg>
+</div>
+<svg class="teeth" aria-hidden="true"><pattern id="d" width="32" height="41" patternUnits="userSpaceOnUse"><path fill="#00513F" d="M0 0H32V1L16 41L0 1Z"/></pattern><rect width="100%" height="41" fill="url(#d)"/></svg></header>
+<main>
+<section class="w">
+  <div class="intro"><h2>Dos letras, una sola sierra</h2><p>La V y la M comparten una pata, así que el trazo nunca se corta. Todos los dientes tienen el mismo ángulo y cada punta cae justo en una grilla de 16 por 16.</p></div>
+  <div class="build">
+    <figure><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="#C4F7D2" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/><path fill="#00513F" d="M0 0L4 10L8 0V6L4 16L0 6Z"/></svg><figcaption>La V</figcaption></figure>
+    <figure><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="#C4F7D2" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/><path fill="#00513F" d="M4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16Z"/></svg><figcaption>La M</figcaption></figure>
+    <figure><svg id="grid" viewBox="-.1 -.1 16.2 16.2" aria-hidden="true"><path fill="#00513F" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/></svg><figcaption>El símbolo completo sobre su grilla</figcaption></figure>
+  </div>
+</section>
+<div class="vars">
+  <div class="big" style="background:var(--papel)"><img src="svg/logo-on-light.svg" width="720" height="98" alt="Logo verde sobre fondo claro"><div><p>Sobre claro. Es la versión principal.</p><a href="svg/logo-on-light.svg" download>Bajar logo SVG</a><a href="svg/mark-on-light.svg" download>Bajar símbolo SVG</a></div></div>
+  <div class="night"><img src="svg/logo-on-dark.svg" width="420" height="57" alt="Logo menta sobre fondo oscuro"><div><p>Sobre oscuro o sobre verde</p><a href="svg/logo-on-dark.svg" download>Bajar logo SVG</a></div></div>
+  <div style="background:#fff;color:#000"><img src="svg/logo-mono.svg" width="420" height="57" alt="Logo de un solo color, en negro"><div><p>Un solo color, para imprimir o grabar</p><a href="svg/logo-mono.svg" download>Bajar logo SVG</a></div></div>
+</div>
+<section class="w">
+  <div class="intro"><h2>Hasta en la barra de tareas</h2><p>De 48 px para arriba el ícono lleva margen. En 16 y 32 px el símbolo ocupa casi todo, para que los dientes se sigan contando.</p></div>
+  <div class="sizes">
+    <figure><img src="svg/app-icon-green.svg" width="192" height="192" alt="Ícono verde"><figcaption>App</figcaption></figure>
+    <figure><img src="svg/app-icon-mint.svg" width="128" height="128" alt="Ícono menta"><figcaption>Alternativo</figcaption></figure>
+    <figure><img src="png/icon-64.png" width="64" height="64" alt="Ícono de 64 px"><figcaption>64 px</figcaption></figure>
+    <figure><img src="png/icon-48.png" width="48" height="48" alt="Ícono de 48 px"><figcaption>48 px</figcaption></figure>
+    <figure><img src="png/icon-32.png" width="32" height="32" alt="Ícono de 32 px"><figcaption>32 px</figcaption></figure>
+    <figure><img src="png/icon-16.png" width="16" height="16" alt="Ícono de 16 px"><figcaption>16 px</figcaption></figure>
+  </div>
+</section>
+<section style="padding-block-start:0">
+  <div class="w intro"><h2>Verde de máquina</h2><p>El verde de los tornos y las sierras de taller. El oscuro va en superficies grandes y la menta marca lo que está encendido. La menta no se usa como texto sobre blanco.</p></div>
+  <div class="pal"><div class="green"><h3>Bosque</h3>#00513F</div><div class="night"><h3>Noche</h3>#0A1F1A</div><div style="background:var(--menta)"><h3>Menta</h3>#C4F7D2</div><div style="background:var(--papel)"><h3>Papel</h3>#EEF5F0</div></div>
+</section>
+<section class="w" style="padding-block-start:0">
+  <div class="type"><div class="spec" aria-hidden="true">Arranca en 1,84 s</div>
+  <div><h2>Anybody y Special Gothic</h2><p style="margin-top:20px">Anybody, bien pesada, es para el nombre y los títulos. Special Gothic es para leer: botones, listas y textos.</p><p style="margin-top:16px">Las dos son gratis y de uso libre. En los logos el texto ya está convertido en trazos.</p></div></div>
+</section>
+<section style="background:var(--papel)">
+  <div class="w use"><div class="intro" style="margin:0"><h2>El borde de sierra</h2><p>Es la firma de la marca: un borde inferior cortado en dientes, con el mismo ángulo que el símbolo. Uno por pantalla alcanza.</p></div>
+    <figure><img src="svg/banner.svg" width="1280" height="420" alt="Banner verde con el nombre, el símbolo y el borde inferior en dientes"><figcaption>El fondo del banner es transparente debajo de los dientes, así que funciona en los dos temas de GitHub. <a href="readme.html">Ver el README completo</a></figcaption></figure>
+    <figure><img src="svg/social-preview.svg" width="640" height="320" alt="Imagen para compartir el repositorio"><figcaption>La imagen que aparece al compartir el enlace del repo</figcaption></figure>
+  </div>
+</section>
+</main>
+<footer class="night"><div class="w"><a href="readme.html">README</a><a href="app.html">La app</a><a href="tokens.css" download>Bajar colores (CSS)</a></div></footer>
+<script>
+let g='';for(let i=0;i<=16;i++)g+=`M${i} 0V16M0 ${i}H16`
+document.getElementById('grid').insertAdjacentHTML('beforeend',`<path d="${g}" stroke="#7F918A" stroke-width=".03" fill="none"/>`)
+</script>
+</body></html>
