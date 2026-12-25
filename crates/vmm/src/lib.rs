@@ -50,7 +50,8 @@ pub struct MachineConfig {
     pub doorbells: bool,
     /// Paravirtual clock/timer interfaces for the guest (see `hv::VmConfig`).
     pub enlightenments: bool,
-    /// Virtio-net NIC with user-mode NAT networking; `None` leaves the VM without a NIC.
+    /// NIC with user-mode NAT networking; `None` leaves the VM without one. It is virtio-net, or an Intel
+    /// 82574L (e1000e) when the VM has SATA drives: such guests (Windows) come without virtio drivers.
     pub net: Option<net::UserNetConfig>,
     /// Bochs/QEMU std-VGA display (PCI `1234:1111`); `false` leaves the VM without a screen.
     pub display: bool,
@@ -333,6 +334,7 @@ impl<H: Hypervisor> Machine<H> {
         if sata.len() > devices::ahci::MAX_DRIVES {
             bail!("at most {} SATA disks and DVDs", devices::ahci::MAX_DRIVES);
         }
+        let intel_nic = !sata.is_empty();
         if !sata.is_empty() {
             let drives = sata
                 .into_iter()
@@ -359,9 +361,16 @@ impl<H: Hypervisor> Machine<H> {
         let net_handle = match cfg.net {
             Some(net_cfg) => {
                 let mac = net_cfg.mac;
-                let (function, handle) = net::attach(mac, net_cfg, mem_access.clone(), irq.clone())
-                    .context("starting user-mode networking")?;
-                pci.lock().unwrap().add(Box::new(function));
+                let (function, handle): (Box<dyn devices::pci::PciFunction>, _) = if intel_nic {
+                    let (f, h) = net::attach_e1000e(mac, net_cfg, mem_access.clone(), irq.clone())
+                        .context("starting user-mode networking")?;
+                    (Box::new(f), h)
+                } else {
+                    let (f, h) = net::attach(mac, net_cfg, mem_access.clone(), irq.clone())
+                        .context("starting user-mode networking")?;
+                    (Box::new(f), h)
+                };
+                pci.lock().unwrap().add(function);
                 Some(handle)
             }
             None => None,

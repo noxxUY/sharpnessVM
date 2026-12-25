@@ -154,6 +154,7 @@ fn data_object(b: &[u8]) -> usize {
         0x0B => 3,
         0x0C => 5,
         0x0E => 9,
+        0x0D => 2 + b[1..].iter().position(|&c| c == 0).expect("unterminated string"),
         0x11 => {
             let (len, n) = read_pkg_len(&b[1..]);
             check_resources(&b[1 + n..1 + len]);

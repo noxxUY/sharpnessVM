@@ -275,6 +275,46 @@ impl WhpVcpu {
         }
     }
 
+    /// Completes the instruction bytes at `rip` when they end exactly at a page boundary.
+    /// Returns false if they do not (so there is nothing to add).
+    fn fetch_next_page(&self, cs_base: u64, rip: u64, bitness: u32, bytes: &mut Vec<u8>) -> Result<bool> {
+        const MAX_INSTRUCTION: usize = 15;
+        let linear = if bitness == 64 { rip } else { cs_base.wrapping_add(rip) & 0xFFFF_FFFF };
+        let next = linear.wrapping_add(bytes.len() as u64);
+        if next & 0xFFF != 0 || bytes.len() >= MAX_INSTRUCTION {
+            return Ok(false);
+        }
+        let mut result = WHV_TRANSLATE_GVA_RESULT::default();
+        let mut gpa = 0u64;
+        api("WHvTranslateGva", unsafe {
+            WHvTranslateGva(
+                self.partition.0,
+                self.index,
+                next,
+                WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
+                &mut result,
+                &mut gpa,
+            )
+        })?;
+        if result.ResultCode != WHvTranslateGvaResultSuccess {
+            return Err(Error::Unsupported(format!("instruction continues on unmapped page {next:#x}")));
+        }
+        let have = bytes.len();
+        bytes.resize(MAX_INSTRUCTION, 0);
+        let rest = &mut bytes[have..];
+        api("WHvReadGpaRange", unsafe {
+            WHvReadGpaRange(
+                self.partition.0,
+                self.index,
+                gpa,
+                WHV_ACCESS_GPA_CONTROLS::default(),
+                rest.as_mut_ptr() as *mut c_void,
+                rest.len() as u32,
+            )
+        })?;
+        Ok(true)
+    }
+
     fn handle_mmio(&mut self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
         let mem = unsafe { &ctx.Anonymous.MemoryAccess };
         let access_type = unsafe { mem.AccessInfo.AsUINT32 } & 0x3;
@@ -294,7 +334,17 @@ impl WhpVcpu {
         } else {
             16
         };
-        let decoded = mmio::decode(bytes, bitness, rip).map_err(|e| Error::Unsupported(format!("{e} at rip {rip:#x}")))?;
+        let decoded = mmio::decode(bytes, bitness, rip)
+            .or_else(|e| {
+                // WHP stops at the end of the page the instruction starts in; fetch the rest from the next one.
+                let mut whole = bytes.to_vec();
+                match self.fetch_next_page(ctx.VpContext.Cs.Base, rip, bitness, &mut whole) {
+                    Ok(true) => mmio::decode(&whole, bitness, rip),
+                    Ok(false) => Err(e),
+                    Err(fetch) => Err(format!("{e} ({fetch})")),
+                }
+            })
+            .map_err(|e| Error::Unsupported(format!("{e} at rip {rip:#x}")))?;
         let next_rip = rip + decoded.len as u64;
         match decoded.op {
             MmioOp::Store { src, size } => {
