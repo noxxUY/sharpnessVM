@@ -9,7 +9,7 @@
 //! `VIRGL_LOG=debug` raises the log level (stderr). Protocol version 0 only: the later ones pass file descriptors.
 
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use virgl::{Box3, Renderer, ResourceCreate, Transfer};
 
 const CTX: u32 = 1;
@@ -58,7 +58,10 @@ fn transfer(p: &[u32]) -> Transfer {
     Transfer { level: p[1], stride: p[2], layer_stride: p[3], offset: 0, region }
 }
 
-fn serve(r: &mut Renderer, input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
+/// Count and total time of each vtest command, pipe included.
+type Times = [(u32, Duration); 16];
+
+fn serve(r: &mut Renderer, times: &mut Times, input: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
     let (mut fence, mut done) = (0u64, 0u64);
     loop {
         let header = match dwords(input, 2) {
@@ -66,6 +69,7 @@ fn serve(r: &mut Renderer, input: &mut impl Read, out: &mut impl Write) -> io::R
             h => h?,
         };
         let (len, cmd) = (header[0] as usize, header[1]);
+        let began = Instant::now();
         match cmd {
             // GET_CAPS, GET_CAPS2
             1 | 9 => {
@@ -147,6 +151,8 @@ fn serve(r: &mut Renderer, input: &mut impl Read, out: &mut impl Write) -> io::R
             }
             _ => return Err(invalid(&format!("vtest command {cmd}"))),
         }
+        let t = &mut times[cmd as usize & 15];
+        *t = (t.0 + 1, t.1 + began.elapsed());
     }
 }
 
@@ -161,9 +167,13 @@ fn main() {
         }
     };
     log::info!("{}", r.gl_info());
+    let mut times = Times::default();
     let result = r.ctx_create(CTX, "vtest").map_err(io::Error::other).and_then(|()| {
-        serve(&mut r, &mut BufReader::with_capacity(1 << 20, io::stdin()), &mut BufWriter::new(io::stdout()))
+        serve(&mut r, &mut times, &mut BufReader::with_capacity(1 << 20, io::stdin()), &mut BufWriter::new(io::stdout()))
     });
+    for (cmd, (n, t)) in times.iter().enumerate().filter(|(_, t)| t.0 > 0) {
+        log::debug!("vtest command {cmd}: {n} times, {t:?}");
+    }
     if let Err(e) = result {
         log::error!("{e}");
         std::process::exit(1);

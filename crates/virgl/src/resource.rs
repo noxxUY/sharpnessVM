@@ -292,7 +292,7 @@ fn check_texture(a: &ResourceCreate, f: &GlFormat, l: &Limits) -> Result<(), Err
         fail(!matches!(a.target, TEX_2D | TEX_2D_ARRAY) || a.last_level > 0, "multisample texture target")?;
     }
     let d = desc(a.format).ok_or(Error::Invalid("resource format"))?;
-    fail(d.is_compressed() && matches!(a.target, TEX_1D | TEX_1D_ARRAY | TEX_RECT), "compressed texture target")
+    fail(d.is_compressed() && matches!(a.target, TEX_1D | TEX_1D_ARRAY), "compressed texture target")
 }
 
 pub fn gl_target(a: &ResourceCreate, rect: bool) -> GLenum {

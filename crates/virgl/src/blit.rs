@@ -35,8 +35,8 @@ pub struct Side {
 impl Side {
     /// Far edges, or an error when the coordinates are nonsense.
     fn check(&self) -> Result<(), Error> {
-        let sane = |v: i32| v.unsigned_abs() <= 1 << 20;
-        if ![self.x, self.y, self.w, self.h].into_iter().all(sane) {
+        let sane = |at: i32, n: i32| at.checked_add(n).is_some() && n != i32::MIN;
+        if !sane(self.x, self.w) || !sane(self.y, self.h) {
             return bad("blit box");
         }
         let last = self.z.checked_add(self.d);
@@ -262,7 +262,9 @@ impl Sub {
             let resize_ms = s.res.is_ms() && (s.w != d.w || s.h != d.h);
             let mut mask = 0;
             if b.mask & MASK_Z != 0 && s.res.desc.has_depth() && d.res.desc.has_depth() {
-                if same && !resize_ms && s.d == d.d {
+                // glBlitFramebuffer has no filtering for depth.
+                let filtered = b.linear && !s.res.is_ms() && (s.w != d.w || s.h != d.h);
+                if same && !resize_ms && !filtered && s.d == d.d {
                     mask |= gl::DEPTH_BUFFER_BIT;
                 } else {
                     self.blit_shader(b, true)?;
@@ -374,7 +376,7 @@ impl Sub {
         } else {
             ""
         };
-        let filter = if b.linear && ty.is_empty() && !depth { gl::LINEAR } else { gl::NEAREST } as GLint;
+        let filter = if b.linear && ty.is_empty() { gl::LINEAR } else { gl::NEAREST } as GLint;
         // SAFETY: `view` is ours; multisample textures have no sampling parameters.
         unsafe {
             if !ms {
