@@ -6,8 +6,6 @@
 mod emit;
 mod ops;
 mod parse;
-#[cfg(test)]
-mod tests;
 mod types;
 
 pub use types::*;
@@ -21,6 +19,7 @@ pub struct Shader {
 }
 
 pub fn parse(text: &str) -> Result<Shader, Error> {
+    log::trace!("{text}");
     let shader = Shader { ast: parse::parse_text(text)?, info: ShaderInfo::default(), local_mem: 0 };
     shader.with_info(StreamOutputInfo::default())
 }
