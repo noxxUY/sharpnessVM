@@ -150,8 +150,11 @@ impl Shared {
         match offset {
             0x1000 => u32::from(s.rings[0].is_some()),
             0x100C => s.rings[0].as_ref().map_or(0, |r| r.read),
-            0x1014 => std::mem::take(&mut s.displays),
-            0x1018 => std::mem::take(&mut s.stamps),
+            0x1014 | 0x1018 => {
+                let v = std::mem::take(if offset == 0x1014 { &mut s.displays } else { &mut s.stamps });
+                log::trace!("macgpu: read {offset:#x} = {v:#x}");
+                v
+            }
             0x101C => s.root_page,
             0x1034 => s.version,
             0x103C => if s.rings[0].is_some() { HEALTHY } else { 0 },
@@ -164,6 +167,7 @@ impl Shared {
     fn write(&self, offset: u64, v: u32) {
         let mut s = self.lock();
         let running = s.rings[0].is_some();
+        log::trace!("macgpu: write {offset:#x} = {v:#x}");
         match offset {
             0x1000 if v == 0 => self.stop(s),
             0x1000 if !running => {
@@ -307,6 +311,7 @@ impl Worker {
         let shared = self.shared.clone();
         let mut turn = 0;
         loop {
+            let mut late = false;
             let mut s = shared.lock();
             let command = loop {
                 if s.closed {
@@ -323,6 +328,9 @@ impl Worker {
                 // Each time another ring goes first, or a busy one would leave the rest without a turn.
                 let next = (0..RINGS).find_map(|i| shared.take(&mut s, (turn + i) % RINGS));
                 if let Some(c) = next {
+                    if late {
+                        log::debug!("macgpu: ring {} had a command nobody told about", c.ring);
+                    }
                     turn = c.ring + 1;
                     break c;
                 }
@@ -332,7 +340,8 @@ impl Worker {
                     s = shared.lock();
                 }
                 // The driver enables events without telling; the limit is for those.
-                s = shared.changed.wait_timeout(s, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+                let (again, limit) = shared.changed.wait_timeout(s, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner());
+                (s, late) = (again, limit.timed_out());
             };
             s.busy = true;
             drop(s);
@@ -348,6 +357,7 @@ impl Worker {
             s.busy = false;
             shared.changed.notify_all();
             shared.interrupt(s);
+            log::debug!("macgpu: ring {} stamp {:#x} done", command.ring, command.stamp);
         }
     }
 
@@ -491,6 +501,10 @@ impl PciFunction for MacGpu {
     }
     fn capabilities_pointer(&self) -> u8 {
         CAP_MSI as u8
+    }
+    /// The driver listens to the first interrupt macOS finds, and a line comes before the messages.
+    fn has_line(&self) -> bool {
+        false
     }
 
     fn config_read(&mut self, offset: u16, data: &mut [u8]) {

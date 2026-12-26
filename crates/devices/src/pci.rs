@@ -29,6 +29,10 @@ pub trait PciFunction: Send {
     fn capabilities_pointer(&self) -> u8 {
         0
     }
+    /// False for a card that only has message interrupts: it must not say that it has a line too.
+    fn has_line(&self) -> bool {
+        true
+    }
     /// Reads from config space at `offset >= 0x40` (capabilities area).
     fn config_read(&mut self, offset: u16, data: &mut [u8]);
     fn config_write(&mut self, offset: u16, data: &[u8]);
@@ -106,7 +110,7 @@ impl Slot {
             0x10..=0x24 => self.bar_regs[((offset & !3) - 0x10) as usize / 4],
             0x2C => (self.ids.subsystem as u32) << 16 | self.ids.subsystem_vendor as u32,
             0x34 => self.cap_ptr as u32,
-            0x3C => 0x0100 | self.interrupt_line as u32, // INTA#
+            0x3C => u32::from(self.func.has_line()) << 8 | self.interrupt_line as u32, // INTA# or none
             _ => 0,
         }
     }

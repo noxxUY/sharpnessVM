@@ -147,7 +147,7 @@ fn parse_size(s: &str) -> Result<u64, String> {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).format_timestamp_micros().init();
     let code = match real_main() {
         Ok(code) => code,
         Err(e) => {

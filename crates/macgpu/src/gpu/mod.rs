@@ -62,18 +62,22 @@ pub struct Gpu {
     complaints: HashSet<String>,
     /// Folder for a picture of every texture that is drawn or read, to look for mistakes.
     pub notes: Option<std::path::PathBuf>,
-    pub times: Times,
+    times: Times,
 }
 
 /// Where the time goes.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Times {
-    pub works: u32,
-    pub draws: u32,
-    pub record: std::time::Duration,
-    pub card: std::time::Duration,
-    pub back: std::time::Duration,
-    pub pipelines: std::time::Duration,
+struct Times {
+    since: Option<std::time::Instant>,
+    works: u32,
+    draws: u32,
+    /// Bytes copied from the guest: buffers and textures.
+    buffers: u64,
+    textures: u64,
+    record: std::time::Duration,
+    card: std::time::Duration,
+    back: std::time::Duration,
+    pipelines: std::time::Duration,
 }
 
 /// `Rc` stays inside: the worker owns everything, and is one thread.
@@ -206,6 +210,10 @@ impl Gpu {
         self.times.record += recorded - start;
         self.times.card += ran - recorded;
         self.times.back += ran.elapsed();
+        if self.times.since.get_or_insert(start).elapsed().as_secs() >= 5 {
+            log::debug!("macgpu: {:?}", self.times);
+            self.times = Times::default();
+        }
         Some(())
     }
 
@@ -324,6 +332,7 @@ impl Gpu {
             // The card is idle until this work is sent.
             let copy = unsafe { b.copy.bytes() };
             copy[..b.before.len()].copy_from_slice(&b.before);
+            self.times.buffers += b.before.len() as u64;
         }
         b.loaded_in = work;
         Some(b.copy)
@@ -371,6 +380,7 @@ impl Gpu {
         }
         let (work, i) = (self.work, self.images.get_mut(&name)?);
         if !i.ready || i.shared && i.loaded_in != work {
+            self.times.textures += u64::from(i.size.0) * u64::from(i.size.1) * 4;
             i.load(&mut self.vk, &mut self.arena, self.before, guest.task, guest.kernel);
         }
         i.loaded_in = work;
