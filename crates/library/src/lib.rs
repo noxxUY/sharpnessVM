@@ -409,9 +409,8 @@ pub enum Source {
     Alpine,
     /// An empty SATA disk and the installer of Windows 11, see [`windows::write_answers_iso`].
     Windows { iso: PathBuf, unattended: bool },
-    /// An empty SATA disk and what macOS needs to install itself: raw images of a disk with OpenCore, which is copied,
-    /// and of Apple's recovery system, used where it is.
-    Macos { opencore: PathBuf, recovery: PathBuf },
+    /// An empty SATA disk and what installs macOS, downloaded from Apple and the OpenCore project ([`disk::macos`]).
+    Macos,
     /// An empty disk and an installer.
     Iso(PathBuf),
     /// A raw disk image, used where it is.
@@ -422,6 +421,10 @@ pub enum Source {
 
 /// The installer and what it unpacks need some 40 GB for a while.
 pub const MACOS_DISK_MIB: u64 = 48 << 10;
+
+fn macos_disk(file: &str) -> DiskEntry {
+    DiskEntry { path: file.into(), read_only: false, bus: DiskBus::Sata, connected: true }
+}
 
 /// Refuses the formats of other programs: a disk here is a raw image.
 pub fn check_disk_image(path: &Path) -> Result<()> {
@@ -543,15 +546,16 @@ impl Library {
                     config.disks.push(dvd(iso.clone()));
                     config.disks.push(dvd("respuestas.iso".into()));
                 }
-                Source::Macos { opencore, recovery } => {
-                    check_disk_image(opencore)?;
-                    check_disk_image(recovery)?;
+                Source::Macos => {
                     ensure!(opts.disk_size_mib >= MACOS_DISK_MIB, tr("macOS necesita un disco de al menos 48 GB"));
-                    let sata = |path: PathBuf| DiskEntry { path, read_only: false, bus: DiskBus::Sata, connected: true };
-                    copy_sparse(opencore, &dir.join("opencore.img"), &mut |_| {})?;
                     new_disk(DiskBus::Sata)?;
-                    config.disks.insert(0, sata("opencore.img".into())); // the firmware starts the first one it can
-                    config.disks.push(sata(recovery.clone()));
+                    disk::macos::prepare(&self.root.join(".cache").join("macos"), dir, &mut |step| match step {
+                        disk::macos::Step::OpenCore => progress(tr("Descargando el arranque de macOS…")),
+                        disk::macos::Step::Recovery(percent) => progress(&trf!("Descargando el instalador de macOS de Apple… {} %", percent)),
+                        disk::macos::Step::Unpacking => progress(tr("Preparando el instalador de macOS…")),
+                    })?;
+                    config.disks.insert(0, macos_disk("opencore.img")); // the firmware starts the first one it can
+                    config.disks.push(macos_disk("recovery.img"));
                     config.macos = true;
                 }
                 Source::Iso(iso) => {
@@ -801,11 +805,8 @@ mod tests {
         assert_eq!(b.config.disks[1].path, iso);
         assert_eq!(lib.load("b").unwrap().config, b.config);
         assert!(lib.duplicate(&a, "b", &mut |_, _| {}).is_err());
-        let mac = |disk_size_mib| NewVm { source: Source::Macos { opencore: img.clone(), recovery: img.clone() }, disk_size_mib, ..opts("mac") };
-        assert!(lib.create(mac(1024), &mut |_| {}).is_err());
-        let m = lib.create(mac(MACOS_DISK_MIB), &mut |_| {}).unwrap();
-        assert!(lib.load("mac").unwrap().config.macos && m.config.disks.iter().all(|d| d.bus == DiskBus::Sata));
-        assert_eq!(m.config.disks.iter().map(|d| d.path.clone()).collect::<Vec<_>>(), [PathBuf::from("opencore.img"), "disk0.img".into(), img.clone()]);
+        // Refused before it downloads anything.
+        assert!(lib.create(NewVm { source: Source::Macos, disk_size_mib: 1024, ..opts("mac") }, &mut |_| {}).is_err());
         a.config.net.forwards.push(PortForward { host: 2222, guest: 80 });
         assert!(a.save().is_err());
     }

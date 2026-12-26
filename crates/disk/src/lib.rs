@@ -7,6 +7,7 @@ use std::{
 
 mod cache;
 use cache::CachedRange;
+pub mod macos;
 mod sparse;
 
 const ALPINE_ROOT: &str = "https://dl-cdn.alpinelinux.org/alpine";
@@ -45,6 +46,23 @@ fn get(url: &str) -> anyhow::Result<impl io::Read + use<>> {
     });
     let response = agent.get(url).call().with_context(|| format!("downloading {url}"))?;
     Ok(response.into_parts().1.into_reader())
+}
+
+/// A GET, or a POST of `body`, with a cookie. The body of the answer may take hours: it is for big downloads.
+fn request(url: &str, cookie: &str, body: Option<&str>) -> anyhow::Result<ureq::http::Response<ureq::Body>> {
+    use std::time::Duration;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(12 * 3600)))
+        .user_agent("InternetRecovery/1.0")
+        .build()
+        .into();
+    let answer = match body {
+        Some(b) => agent.post(url).header("Cookie", cookie).header("Content-Type", "text/plain").send(b),
+        None => agent.get(url).header("Cookie", cookie).call(),
+    };
+    answer.with_context(|| format!("downloading {url}"))
 }
 
 /// Text files here are small; the limit is for a server that sends something else.

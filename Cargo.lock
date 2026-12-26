@@ -1323,6 +1323,8 @@ dependencies = [
  "crc32fast",
  "fatfs",
  "flate2",
+ "fwcore",
+ "rsa",
  "serde",
  "serde_yaml",
  "sha2 0.10.9",

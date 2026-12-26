@@ -4,28 +4,28 @@
 macOS Sonoma 14.6 starts to its window, with screen, mouse, keyboard, disks and internet, and its installer reaches
 the licence agreement. **An installation has not been completed yet.**
 
-## What you must bring
+## Installing
 
-SharpnessVM contains nothing from Apple and downloads nothing from Apple. Apple's licence allows macOS only on Apple
-computers; whether you may run it is your decision.
+New machine, macOS, Create. The app (`disk::macos`) then
 
-- A disk with [OpenCore](https://github.com/acidanthera/OpenCorePkg) and the kexts
-  [Lilu](https://github.com/acidanthera/Lilu) and [VirtualSMC](https://github.com/acidanthera/VirtualSMC) (tried: 1.0.8,
-  1.7.2, 1.3.8). Unpack the three releases and run `python guest/macos/opencore.py <OpenCore> <Lilu> <VirtualSMC> opencore.img`.
-  EFI folders made for physical PCs do not work: they patch the kernel for one processor and one graphics card.
-- The macOS recovery system. `Utilities/macrecovery` of OpenCore downloads `BaseSystem.dmg` from Apple;
-  `python guest/macos/undmg.py BaseSystem.dmg recovery.img` turns it into a disk.
-- macOS 26 is the last version for Intel processors, and so the last one that can run here.
+- downloads [OpenCore](https://github.com/acidanthera/OpenCorePkg), [Lilu](https://github.com/acidanthera/Lilu) and
+  [VirtualSMC](https://github.com/acidanthera/VirtualSMC) from their releases, checks their hashes, and makes the disk that
+  starts macOS, with one configuration for every PC and a random UUID for each VM;
+- downloads the recovery system of macOS Sonoma from the server Macs get it from. That transfer is not encrypted, so the
+  signature of Apple is checked, and then every piece;
+- makes the empty disk and sets up the machine.
 
-In the app: New machine, macOS, and choose both images. OpenCore is copied into the folder of the machine and the
-recovery image is used where it is. From the command line:
+In the VM: Disk Utility, View, Show All Devices, erase the empty disk as APFS with a GUID partition map; close it, choose
+Reinstall macOS and accept Apple's licence. It downloads some 13 GB more. The recovery disk can be removed afterwards.
+
+SharpnessVM contains nothing from Apple. Apple's licence allows macOS only on Apple computers; whether you may run it is
+your decision. macOS 26 is the last version for Intel processors, and so the last one that can run here.
+
+From the command line, with the disks of such a VM:
 
 ```
-sharpnessvm run --mac --nvram mac.nvram --firmware <fw> --mem 4G --cpus 4 --sata opencore.img --sata target.img --sata recovery.img
+sharpnessvm run --mac --nvram nvram.bin --mem 4G --cpus 4 --sata opencore.img --sata disk0.img --sata recovery.img
 ```
-
-Then, in the recovery window: Disk Utility, View, Show All Devices, erase the empty disk as APFS with a GUID partition
-map; close it and choose Reinstall macOS. It downloads some 13 GB. The recovery disk can be removed afterwards.
 
 ## Why it does not depend on the PC
 
@@ -55,6 +55,6 @@ The window for 64-bit device memory follows the address width of the host, becau
 
 ## Finding out why it stopped
 
-- `opencore.py` with the argument `"-v keepsyms=1 debug=0x100 serial=3"` sends the log and any panic to the serial port.
+- `guest/macos/config.py` with the arguments `"-v keepsyms=1 debug=0x100 serial=3"` makes a configuration that sends the log and any panic to the serial port.
 - `SHARPNESSVM_CRASH=<file>` saves the first GiB of memory when the machine stops, or when `<file>.now` appears.
 - `SHARPNESSVM_MSR_LOG=1` prints each access to a processor register that Hyper-V lacks.

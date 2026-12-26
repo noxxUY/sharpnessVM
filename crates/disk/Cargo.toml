@@ -19,7 +19,9 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 fatfs = "0.3"
 crc32fast = "1"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+rsa = { version = "0.9.10", default-features = false }
+fwcore = { path = "../firmware/fwcore", features = ["std"] }
 ureq = { version = "3", features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"

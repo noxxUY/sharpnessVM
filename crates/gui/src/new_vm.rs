@@ -42,8 +42,6 @@ struct NewVmForm {
     hardware: Hardware,
     /// ISO or disk image.
     file: Option<PathBuf>,
-    /// Disk with OpenCore, for macOS.
-    opencore: Option<PathBuf>,
     unattended: bool,
     disk_gb: Entity<InputState>,
     /// Names already used.
@@ -59,7 +57,6 @@ impl NewVmForm {
             hardware: Hardware::new(&base, window, cx),
             base,
             file: None,
-            opencore: None,
             unattended: true,
             disk_gb: cx.new(|cx| InputState::new(window, cx).default_value(disk)),
             taken,
@@ -98,21 +95,13 @@ impl NewVmForm {
         let source = match (self.os, self.start) {
             (Os::Alpine, _) => Source::Alpine,
             (Os::Windows, _) => Source::Windows { iso: file(tr("la ISO de Windows 11"))?, unattended: self.unattended },
-            (Os::Macos, _) => Source::Macos {
-                opencore: self.opencore.clone().ok_or_else(|| trf!("Elegí {}", tr("el disco con OpenCore")))?,
-                recovery: file(tr("la imagen de recuperación de macOS"))?,
-            },
+            (Os::Macos, _) => Source::Macos,
             (_, Start::Iso) => Source::Iso(file(tr("la ISO del instalador"))?),
             (_, Start::Image) => Source::Image(file(tr("la imagen de disco"))?),
             (_, Start::Empty) => Source::Empty,
         };
         match &source {
             Source::Windows { iso, .. } | Source::Iso(iso) => library::windows::check_iso(iso).map_err(|e| format!("{e:#}"))?,
-            Source::Macos { opencore, recovery } => {
-                for p in [opencore, recovery] {
-                    library::check_disk_image(p).map_err(|e| format!("{e:#}"))?;
-                }
-            }
             Source::Image(p) => library::check_disk_image(p).map_err(|e| format!("{e:#}"))?,
             _ => {}
         }
@@ -134,12 +123,8 @@ impl NewVmForm {
     }
 
     fn file_row(&self, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-        self.picker("pick-file", label, |f| &mut f.file, &self.file, cx)
-    }
-
-    fn picker(&self, id: &'static str, label: &'static str, field: fn(&mut Self) -> &mut Option<PathBuf>, now: &Option<PathBuf>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (text, color) = match now {
+        let (text, color) = match &self.file {
             Some(p) => (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), theme.foreground),
             None => (tr("Ningún archivo elegido").to_string(), theme.muted_foreground),
         };
@@ -149,7 +134,7 @@ impl NewVmForm {
                 .gap_2()
                 .items_center()
                 .child(div().flex_1().min_w_0().truncate().text_color(color).child(text))
-                .child(Button::new(id).label(tr("Elegir archivo…")).small().on_click(cx.listener(move |_, _, _w, cx| pick_file(cx, move |this, path, _| *field(this) = Some(path))))),
+                .child(Button::new("pick-file").label(tr("Elegir archivo…")).small().on_click(cx.listener(|_, _, _w, cx| pick_file(cx, |this, path, _| this.file = Some(path))))),
         )
     }
 }
@@ -217,10 +202,10 @@ impl Render for NewVmForm {
                     },
                     cx,
                 )),
-            Os::Macos => form
-                .child(self.picker("pick-opencore", tr("Disco de OpenCore"), |f| &mut f.opencore, &self.opencore, cx))
-                .child(self.file_row(tr("Recuperación"), cx))
-                .child(help(tr("Experimental y sin aceleración 3D. Las dos imágenes las ponés vos: docs/macos.md explica cómo hacerlas. La licencia de Apple solo permite macOS en computadoras Apple."), cx)),
+            Os::Macos => form.child(help(
+                tr("macOS Sonoma, experimental y sin aceleración 3D. Descarga lo necesario y lo configura solo; después instalás macOS desde su propia ventana. La licencia de Apple solo permite macOS en computadoras Apple."),
+                cx,
+            )),
             Os::Other => {
                 let form = form.child(row(
                     tr("Empezar con"),
