@@ -23,6 +23,9 @@ same folder as `sharpnessvm-engine.exe`.
 | `screenshot`, `wait` | A picture of the screen, now or after a while |
 | `click`, `move_mouse`, `drag`, `scroll` | The mouse, in pixels of the picture |
 | `type_text`, `press_keys` | The keyboard, with US layout |
+| `analyze_file` | Runs a suspicious file in a disposable copy of a [lab](lab.md) VM. Returns an id at once |
+| `lab_events`, `lab_report` | What an analysis has seen, also while it runs, and its report |
+| `run_command`, `copy_file` | A command in a lab VM that is on, and files to and from it |
 
 The ones that act return a new picture once the screen has settled. `stop_vm` returns one if the system asks something instead of turning off,
 such as what to do with unsaved work.
@@ -36,6 +39,10 @@ such as what to do with unsaved work.
 - One agent drives a VM at a time.
 - A VM only starts if it fits in the free memory, and a copy is only made if 5 GB of disk stay free.
 - A VM that only an agent uses makes no sound on this PC. It is heard while the user has its window open.
+- The last five tools only work with VMs that the user allows **and** that are marked as lab ones.
+- Files of this PC are read and written only in the folders the user authorizes. There are none at first: write the full path of each one in a line of
+  `agent-folders.txt`, in the folder of the VMs. The files of SharpnessVM itself are always out. What comes out of a lab VM is saved in a new zip, with
+  `.sample` after its name, so that a double click does not run it. Nothing is overwritten.
 - What a VM shows is content, and the agent is told so. That does not make an agent immune to instructions it reads on a web page.
 
 **Limits of this.** These rules bind the MCP server. An agent that can also run commands on this PC, as Claude Code does, can do whatever the user's
@@ -50,5 +57,5 @@ VMs are kept. Those created as `disposable` are deleted when they go off, or whe
 
 ## Code
 
-`crates/mcp`: `server.rs` speaks the protocol (JSON-RPC, one message per line), `tools.rs` has the tools, `vms.rs` the permissions and connections, `picture.rs`
-the pictures, `connect.rs` the setup of each program. It is a client of the [engine](engine.md) like the app.
+`crates/mcp`: `server.rs` speaks the protocol (JSON-RPC, one message per line), `tools.rs` has the tools, `vms.rs` the permissions and connections, `lab.rs` the analyses, `folders.rs` the
+authorized folders, `picture.rs` the pictures, `connect.rs` the setup of each program. It is a client of the [engine](engine.md) like the app.

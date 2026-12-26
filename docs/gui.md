@@ -1,6 +1,6 @@
 # SharpnessVM GUI
 
-`cargo build --release -p gui -p engine -p mcp` produces `target/release/sharpnessvm-gui.exe` and the engine it needs next to it (release builds need `fxc.exe`
+`cargo build --release -p gui -p engine -p mcp -p guest-helper` produces `target/release/sharpnessvm-gui.exe` and the engine it needs next to it (release builds need `fxc.exe`
 from the Windows SDK; set `GPUI_FXC_PATH` if it is not found).
 
 VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `SHARPNESSVM_HOME`).

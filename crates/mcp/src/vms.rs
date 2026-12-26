@@ -13,6 +13,7 @@ use engine::agent::{self, Claim};
 use engine::client::{self, Control, Event, Keyboard, Pointer, Session};
 use library::{AgentAccess, AgentConfig, Library, NewVm, Vm};
 
+use crate::lab::{self, Lab, Open, Order, Run};
 use crate::picture::Shot;
 
 /// Memory that stays free for this PC when a VM starts.
@@ -103,6 +104,8 @@ pub struct Vms {
     lib: Library,
     claims: HashMap<String, Claim>,
     live: HashMap<String, Live>,
+    pub lab: Lab,
+    open: Open,
 }
 
 fn how_it_ended(r: Result<StopReason, String>) -> String {
@@ -114,9 +117,22 @@ fn how_it_ended(r: Result<StopReason, String>) -> String {
     }
 }
 
+fn check_memory(vm: &Vm) -> Result<()> {
+    let (need, free) = (vm.config.memory_mib + SPARE_MEMORY_MIB, engine::host::memory_mib().1);
+    ensure!(need <= free, "not enough free memory on this PC: \"{}\" has {} MiB and only {free} MiB are free. Stop another VM, or ask the user to close something", vm.config.name, vm.config.memory_mib);
+    Ok(())
+}
+
+/// The connection to the helper of a VM. The serial port is of others again when this is dropped.
+pub struct Helper {
+    pub client: lab_core::Client<Box<dyn lab::Stream>>,
+    _guest: Box<dyn lab::Guest>,
+}
+
 impl Vms {
     pub fn new(lib: Library) -> Self {
-        let this = Self { lib, claims: HashMap::new(), live: HashMap::new() };
+        let lab = Lab::new(lib.root());
+        let this = Self { lib, claims: HashMap::new(), live: HashMap::new(), lab, open: Arc::new(lab::open) };
         // Disposable ones whose agent left before they were off.
         for vm in this.lib.list() {
             if vm.config.agents.disposable && !engine::is_running(&vm.dir) && !agent::is_claimed(&vm.dir) {
@@ -142,8 +158,73 @@ impl Vms {
         Ok(vm)
     }
 
+    /// The folder of the VMs.
+    pub fn root(&self) -> &std::path::Path {
+        self.lib.root()
+    }
+
+    /// The same as [`Vms::get`], only for VMs of the lab.
+    fn get_lab(&self, name: &str) -> Result<Vm> {
+        let vm = self.get(name)?;
+        ensure!(vm.config.lab.is_some(), "\"{name}\" is not a VM of the malware analysis lab. Ask the user: they make one with `sharpnessvm-mcp lab \"{name}\"` (docs/lab.md)");
+        Ok(vm)
+    }
+
+    /// Analyzes a file in a copy of the template `name`, in the background. `seconds`: those of the template if not given.
+    pub fn analyze(&mut self, name: &str, file: String, data: Vec<u8>, command: Option<String>, seconds: Option<u32>) -> Result<Arc<Run>> {
+        let template = self.get_lab(name)?;
+        let config = template.config.lab.unwrap_or_default();
+        ensure!(config.template, "\"{name}\" is a VM of the lab but not a template. list_vms shows which ones are");
+        let seconds = seconds.unwrap_or(config.seconds);
+        let max = library::LabConfig::MAX_SECONDS;
+        ensure!((1..=max).contains(&seconds), "`seconds` goes from 1 to {max}");
+        ensure!(!engine::is_running(&template.dir), "\"{name}\" is on, and it can only be copied while it is off");
+        ensure!(!self.lab.is_copying(&template.config.name), "\"{name}\" is being copied for another analysis; try again in a while");
+        self.check_space(&template)?;
+        check_memory(&template)?;
+        let claim = if self.claims.contains_key(&template.config.name) {
+            None
+        } else {
+            Some(agent::claim(&template.dir).with_context(|| format!("another agent is using \"{name}\" right now"))?)
+        };
+        self.lab.start(self.open.clone(), Order { template, claim, name: file, data, command, seconds })
+    }
+
+    /// Gets to the helper of a VM of the lab that is on.
+    pub fn helper(&mut self, name: &str, cancelled: &Arc<AtomicBool>) -> Result<Helper> {
+        let vm = self.get_lab(name)?;
+        ensure!(self.lab.using(&vm.config.name).is_none(), "an analysis is using \"{name}\"; its results come from lab_events and lab_report");
+        self.join(&vm)?;
+        let mut guest = (self.open)(&vm, false)?;
+        let client = lab_core::Client::new(guest.stream()?, |_| {}).cancelled_by(cancelled.clone());
+        Ok(Helper { client, _guest: guest })
+    }
+
+    /// Connects to a VM that has to be on, as [`Vms::desk`] does.
+    #[cfg(not(test))]
+    fn join(&mut self, vm: &Vm) -> Result<()> {
+        let name = &vm.config.name;
+        ensure!(engine::is_running(&vm.dir), "\"{name}\" is off; turn it on with start_vm");
+        self.start(name).map(drop)
+    }
+
+    /// The fake VMs of the tests have no engine.
+    #[cfg(test)]
+    fn join(&mut self, _: &Vm) -> Result<()> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn with_fake(lib: Library, open: Open) -> Self {
+        Self { open, ..Self::new(lib) }
+    }
+
     fn claim(&mut self, vm: &Vm) -> Result<()> {
         let name = &vm.config.name;
+        // The analysis has it, in this same program: looking at its screen does no harm.
+        if self.lab.using(name).is_some() {
+            return Ok(());
+        }
         if !self.claims.contains_key(name) {
             let claim = agent::claim(&vm.dir).with_context(|| format!("another agent is using \"{name}\" right now"))?;
             self.claims.insert(name.clone(), claim);
@@ -181,18 +262,24 @@ impl Vms {
         let source = self.get(from)?;
         self.check_new_name(name)?;
         ensure!(!engine::is_running(&source.dir), "\"{from}\" is on; its disks can only be copied while it is off");
+        ensure!(self.lab.using(&source.config.name).is_none(), "an analysis is using \"{from}\"");
         let mine = self.claims.contains_key(&source.config.name);
         self.claim(&source)?;
         let result = (|| {
-            let used: u64 = source.config.disks.iter().filter_map(|d| library::snapshot::allocated_size(&source.resolve_disk(d))).sum();
-            let free = engine::host::free_disk(self.lib.root()).unwrap_or(u64::MAX);
-            ensure!(used + SPARE_DISK <= free, "not enough free disk space on this PC: the copy needs {} GB and there are {} GB left", used >> 30, free >> 30);
+            self.check_space(&source)?;
             self.lib.duplicate(&source, name, progress)
         })();
         if !mine {
             self.claims.remove(&source.config.name);
         }
         self.adopt(result?, network, disposable)
+    }
+
+    fn check_space(&self, source: &Vm) -> Result<()> {
+        let used: u64 = source.config.disks.iter().filter_map(|d| library::snapshot::allocated_size(&source.resolve_disk(d))).sum();
+        let free = engine::host::free_disk(self.lib.root()).unwrap_or(u64::MAX);
+        ensure!(used + SPARE_DISK <= free, "not enough free disk space on this PC: the copy needs {} GB and there are {} GB left", used >> 30, free >> 30);
+        Ok(())
     }
 
     /// Turns the VM on, or connects to it if it is on. True if it was off.
@@ -202,13 +289,14 @@ impl Vms {
         if self.live.contains_key(&vm.config.name) {
             return Ok(false);
         }
+        let was_on = engine::is_running(&vm.dir);
+        ensure!(was_on || self.lab.using(&vm.config.name).is_none(), "\"{name}\" is the copy of an analysis, which turns it on and off by itself");
+        ensure!(!self.lab.is_copying(&vm.config.name), "\"{name}\" is being copied for an analysis; try again in a while");
         let mine = self.claims.contains_key(&vm.config.name);
         self.claim(&vm)?;
-        let was_on = engine::is_running(&vm.dir);
         let result = (|| {
             if !was_on {
-                let (need, free) = (vm.config.memory_mib + SPARE_MEMORY_MIB, engine::host::memory_mib().1);
-                ensure!(need <= free, "not enough free memory on this PC: \"{name}\" has {} MiB and only {free} MiB are free. Stop another VM, or ask the user to close something", vm.config.memory_mib);
+                check_memory(&vm)?;
             }
             self.connect(&vm, was_on)
         })();
@@ -262,7 +350,8 @@ impl Vms {
             sleep(Duration::from_millis(50));
         }
         self.claims.remove(&vm.config.name);
-        if vm.config.agents.disposable {
+        // An analysis still has to read the disk of its copy, and deletes it itself.
+        if vm.config.agents.disposable && self.lab.using(&vm.config.name).is_none() {
             self.dispose(vm);
         }
     }
@@ -298,6 +387,10 @@ impl Vms {
     /// is still on.
     pub fn stop(&mut self, name: &str, force: bool, cancelled: &AtomicBool) -> Result<Result<String, String>> {
         let vm = self.get(name)?;
+        if let Some(run) = self.lab.using(&vm.config.name) {
+            run.cancel();
+            return Ok(Ok(format!("The analysis {} was told to end now. It turns its VM off, deletes it, and makes a report of what it saw.", run.id)));
+        }
         if let Some(how) = self.catch_up(&vm) {
             return Ok(Ok(format!("\"{name}\" was off already: {how}.")));
         }

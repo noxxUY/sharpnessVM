@@ -85,7 +85,7 @@ They are random, not guided by coverage: they find careless mistakes, not a bug 
 
 ## A VM for malware
 
-Leave out everything the analysis does not need:
+Leave out everything the analysis does not need. With a `[lab]` section in `vm.toml` ([lab.md](lab.md)) the engine does it by itself, and `analyze_file` uses a disposable copy:
 
 - **3D (`gpu`): always off.** It is the largest attack surface by far.
 - **Network: none, or the simulated internet** (`lab-network.md`). Never `host_access`, `lan_access` or port forwards.

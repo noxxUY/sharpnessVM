@@ -1,9 +1,17 @@
 //! `sharpnessvm-mcp [--home <folder of the VMs>]`: the MCP server, started by the agent's program.
 //! `sharpnessvm-mcp [--home <folder of the VMs>] connect <claude | codex | cursor>`: tells that program about it.
+//! `sharpnessvm-mcp [--home <folder of the VMs>] lab <VM>`: makes that VM, which must be off, a template of the malware lab.
 
 use std::path::PathBuf;
 
 use mcp::connect::Program;
+
+fn prepare_lab(name: &str) -> anyhow::Result<()> {
+    i18n::set(i18n::Lang::En);
+    let mut vm = library::Library::default_location().load(name)?;
+    anyhow::ensure!(!engine::is_running(&vm.dir), "\"{name}\" is on; shut it down first");
+    library::lab::prepare(&mut vm, &engine::launch::sibling(engine::launch::HELPER)?)
+}
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).target(env_logger::Target::Stderr).init();
@@ -26,8 +34,15 @@ fn main() {
                 }
             }
         }
+        ["lab", name] => match prepare_lab(name) {
+            Ok(()) => println!("\"{name}\" is a lab template now. Turn it on, run SETUP.CMD of its new DVD as administrator, and shut it down. See docs/lab.md."),
+            Err(e) => {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            }
+        },
         _ => {
-            eprintln!("sharpnessvm-mcp [--home <folder of the VMs>] [connect <claude | codex | cursor>]");
+            eprintln!("sharpnessvm-mcp [--home <folder of the VMs>] [connect <claude | codex | cursor> | lab <VM>]");
             std::process::exit(2);
         }
     }

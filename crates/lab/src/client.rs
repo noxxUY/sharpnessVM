@@ -82,6 +82,12 @@ impl<S: Read + Write> Client<S> {
         Self { stream, decoder: Decoder::default(), next_id: 1, events: Box::new(events), cancel: Arc::default() }
     }
 
+    /// Uses `flag` for [`Client::cancel`].
+    pub fn cancelled_by(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = flag;
+        self
+    }
+
     /// Setting it to true ends the call in progress with [`Error::Cancelled`].
     pub fn cancel(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
