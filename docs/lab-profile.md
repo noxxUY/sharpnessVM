@@ -74,8 +74,35 @@ a PC, and the usual limit of these checks is 1,000. WHP can also stop the guest 
 is deliberately not done: each `RDTSC` would cost about 20,000 cycles, and the time would disagree with the ACPI timer and between
 processors, which is easier to notice and breaks Windows' clock. **There is no fix for this check.**
 
-## Windows
+## Windows, and what it costs
 
-**Windows does not start with this profile yet, as far as it was tested.** Without the enlightenments, the Windows 11 23H2 installer stopped
-at the logo with one processor busy, polling the ACPI timer. The clock chip had no periodic interrupt then; `vmm::rtc` adds it to analysis
-machines, and whether that is enough is still to be checked.
+Without the enlightenments, Windows 11 used to stop at the logo: it takes its timer from the periodic interrupt of the clock chip (IRQ 8),
+which ordinary VMs do not have. `vmm::rtc` gives it to analysis machines. The Windows 11 23H2 installer now reaches its first screen and takes keys.
+
+Each figure is one run on a PC in use, with 4 virtual processors:
+
+| | Ordinary VM | Lab profile |
+|---|---|---|
+| Windows installer at its first screen, host processors | 0.99 and 0.92 | 0.82 and 1.08 |
+| Alpine at a shell, host processors | 0.74 and 0.78 | 0.51 and 0.71 |
+| Exits per second on the busiest processor, Windows installer | 930 and 1,090 | 4,078 and 4,149 |
+| Guest seconds between two `time` commands typed 14.1 s apart | 14.23 and 14.26 | 14.25 and 14.23 |
+| Reading the clock in Linux | 32 ns | 58 ns |
+
+So no extra processor use at rest shows above the noise, although Windows makes about four times as many exits. **Not tested:** an installed Windows (only
+its installer), long sessions, speed under load, and Intel hosts.
+
+## What still gives it away
+
+A determined sample can still tell. At least:
+
+- The time `CPUID` takes (above).
+- The identities still fixed in `crates/devices` and `crates/sound`: host bridge, disk and DVD model, USB tablet, monitor and sound codec.
+- Behaviour that does not match the names: a display with NVIDIA's id that does nothing NVIDIA's does, sensors that never change, processor MSRs that read zero
+  (Linux says "TSC doesn't count with P0 frequency").
+- On an Intel host, zeros in leaf `0x40000000`: a real Intel processor repeats its highest basic leaf there.
+- The simulated network, if the sample asks for something only the real internet can answer.
+- The guest itself: uptime of a few minutes, a mouse that does not move, no documents or history, a user called "user" or "malware", a file called
+  `sample.exe`, a Windows without a licence. Prepare the guest's image with this in mind.
+
+If a sample does nothing here, that does not mean it is harmless.
