@@ -114,7 +114,7 @@ fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn 
             cpus: cfg.cpus,
             firmware,
             serial_out: serial,
-            debugcon_out: Box::new(std::io::sink()),
+            debugcon_out: None,
             boot_timeout_ms: cfg.boot_timeout_ms,
             disks: disks
                 .iter()

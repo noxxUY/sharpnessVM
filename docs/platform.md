@@ -29,7 +29,7 @@ The vCPU starts in the architectural reset state: real mode, `CS.base = 0xFFFF_0
 | `0x3F8–0x3FF` | COM1, 16550A UART, ISA IRQ 4. Absent if the VM has its serial port off; the firmware then leaves it out of the ACPI tables. Firmware + Linux console |
 | `0x60` / `0x64` | **i8042 PS/2 controller**: data at `0x60`, status/command at `0x64`. Keyboard on IRQ 1, mouse (aux port) on IRQ 12. See "Input" below |
 | `0x70–0x71` | CMOS/RTC (MC146818). Index 0x00–0x09 time/date in BCD, 0x0B status B |
-| `0x402` | Debug console (QEMU "debugcon" compatible): every byte written goes to the host log |
+| `0x402` | Optional debug console (QEMU "debugcon" compatible); absent ports read as `0xFF` |
 | `0x501` | Debug exit (QEMU `isa-debug-exit` compatible): writing value v stops the VM with exit code `(v << 1) | 1` |
 | `0x510` (u16 write) / `0x511` (u8 read) | **fw_cfg**, QEMU-compatible legacy I/O interface (see below) |
 | `0x600–0x67F` | ACPI PM block (ICH9 layout): `0x600` PM1a_EVT (4 bytes), `0x604` PM1a_CNT (2 bytes; SLP_EN with SLP_TYP=5 → power off), `0x608` PM timer (24-bit, 3.579545 MHz) |

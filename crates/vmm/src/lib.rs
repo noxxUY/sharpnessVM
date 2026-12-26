@@ -45,7 +45,7 @@ pub struct MachineConfig {
     /// Flat firmware image; its last 16 bytes hold the reset vector.
     pub firmware: Vec<u8>,
     pub serial_out: Box<dyn Write + Send>,
-    pub debugcon_out: Box<dyn Write + Send>,
+    pub debugcon_out: Option<Box<dyn Write + Send>>,
     pub boot_timeout_ms: Option<u32>,
     pub disks: Vec<DiskConfig>,
     /// Use hypervisor doorbells for virtio queue notifications (fewer vCPU exits).
@@ -339,7 +339,9 @@ impl<H: Hypervisor> Machine<H> {
             pio.insert(0x3F8, 8, serial);
         }
         pio.insert(0x70, 2, shared(devices::cmos::Cmos::new(cfg.setup.clock_offset)));
-        pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(cfg.debugcon_out)));
+        if let Some(debugcon_out) = cfg.debugcon_out {
+            pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(Box::new(output::AsyncWriter::new(debugcon_out)))));
+        }
         pio.insert(0x501, 1, shared(devices::debug::DebugExit::new(control.clone())));
         pio.insert(PM_BASE as u64, 0x80, shared(devices::pm::AcpiPm::new(control.clone())));
         pio.insert(0xCF9, 1, shared(devices::pm::ResetPort::new(control.clone())));
@@ -782,7 +784,7 @@ mod tests {
             cpus: 2,
             firmware: vec![0; 16],
             serial_out: Box::new(std::io::sink()),
-            debugcon_out: Box::new(std::io::sink()),
+            debugcon_out: None,
             boot_timeout_ms: None,
             disks: Vec::new(),
             doorbells: false,

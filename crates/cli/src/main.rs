@@ -191,9 +191,9 @@ fn real_main() -> Result<i32> {
             // SHARPNESSVM_PIPE_ESCAPES: handle Ctrl+A keys (and Enter as CR) on piped stdin too, for scripted tests
             let target = console::spawn_input_thread(console.is_raw() || std::env::var_os("SHARPNESSVM_PIPE_ESCAPES").is_some());
             let reason = loop {
-                let debugcon_out: Box<dyn std::io::Write + Send> = match &debugcon_file {
-                    Some(f) => Box::new(SharedWriter(f.clone())),
-                    None => Box::new(std::io::sink()),
+                let debugcon_out: Option<Box<dyn std::io::Write + Send>> = match &debugcon_file {
+                    Some(f) => Some(Box::new(SharedWriter(f.clone()))),
+                    None => None,
                 };
                 let machine = Machine::new(
                     &whp,
