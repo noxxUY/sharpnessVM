@@ -491,7 +491,7 @@ impl ScreenView {
         self.mode = Some(scan.mode);
         let (w, h) = (scan.mode.width, scan.mode.height);
         let Some(img) = RgbaImage::from_raw(w, h, data) else { return false };
-        let img = Arc::new(RenderImage::new(SmallVec::<[Frame; 1]>::from_elem(Frame::new(img), 1)));
+        let img = Arc::new(RenderImage::new(SmallVec::<[Frame; 1]>::from_buf([Frame::new(img)])));
         self.image = Some(img);
         self.changed = Instant::now();
         self.frames += 1;

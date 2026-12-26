@@ -139,7 +139,7 @@ impl FbDemo {
             // Copy the guest framebuffer (what a real display device would do on each update).
             let data = self.shared.pixels.lock().unwrap().clone();
             let img = RgbaImage::from_raw(W, H, data).expect("size");
-            let img = Arc::new(RenderImage::new(SmallVec::<[Frame; 1]>::from_elem(Frame::new(img), 1)));
+            let img = Arc::new(RenderImage::new(SmallVec::<[Frame; 1]>::from_buf([Frame::new(img)])));
             previous = self.current.replace(img);
             self.last_seq = seq;
         }
