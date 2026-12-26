@@ -591,6 +591,44 @@ mod tests {
     }
 
     #[test]
+    fn scattered_segments_larger_than_bounce_buffer_report_full_used_length() {
+        let mem = TestMemory::new(3 * 1024 * 1024);
+        let segments = 257usize;
+        let bytes = segments * 4096;
+        let backend = Arc::new(Backend { bytes: Mutex::new(vec![0; bytes]), calls: AtomicUsize::new(0) });
+        let core = BlkCore { backend: backend.clone(), read_only: false, id: [0; 20] };
+        mem.write_u32(0, T_OUT).unwrap();
+        mem.write_bytes(8, &0u64.to_le_bytes()).unwrap();
+        let mut descs = vec![super::super::queue::Descriptor { addr: 0, len: 16, write: false }];
+        for i in 0..segments {
+            let addr = 0x1000 + i as u64 * 8192;
+            mem.write_bytes(addr, &vec![i as u8; 4096]).unwrap();
+            descs.push(super::super::queue::Descriptor { addr, len: 4096, write: false });
+        }
+        descs.push(super::super::queue::Descriptor { addr: 0x200, len: 1, write: true });
+        let chain = DescChain { head: 0, descs };
+        assert_eq!(core.handle(&chain, &mem), (S_OK, 1));
+        let stored = backend.bytes.lock().unwrap();
+        for i in 0..segments {
+            assert!(stored[i * 4096..(i + 1) * 4096].iter().all(|&b| b == i as u8));
+        }
+        drop(stored);
+
+        backend.bytes.lock().unwrap().iter_mut().enumerate().for_each(|(i, b)| *b = (i / 4096) as u8);
+        mem.write_u32(0, T_IN).unwrap();
+        let read_chain = DescChain {
+            head: 0,
+            descs: chain.descs.iter().map(|d| super::super::queue::Descriptor { write: d.addr != 0, ..*d }).collect(),
+        };
+        assert_eq!(core.handle(&read_chain, &mem), (S_OK, bytes as u32 + 1));
+        for i in 0..segments {
+            let mut page = vec![0; 4096];
+            mem.read_bytes(0x1000 + i as u64 * 8192, &mut page).unwrap();
+            assert!(page.iter().all(|&b| b == i as u8));
+        }
+    }
+
+    #[test]
     fn overflowing_sector_is_rejected_before_backend_access() {
         let mem = TestMemory::new(0x4000);
         let backend = Arc::new(Backend { bytes: Mutex::new(vec![0; 4096]), calls: AtomicUsize::new(0) });
