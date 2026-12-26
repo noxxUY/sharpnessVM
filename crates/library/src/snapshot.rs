@@ -484,6 +484,55 @@ mod tests {
         assert_eq!(progress, [len]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn sparse_copy_keeps_unflushed_compressed_file_data() {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn DeviceIoControl(
+                device: *mut std::ffi::c_void,
+                control: u32,
+                input: *const std::ffi::c_void,
+                input_len: u32,
+                output: *mut std::ffi::c_void,
+                output_len: u32,
+                returned: *mut u32,
+                overlapped: *mut std::ffi::c_void,
+            ) -> i32;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("compressed.img");
+        let dst = tmp.path().join("compressed-copy.img");
+        let mut file = std::fs::File::create(&src).unwrap();
+        file.set_len(1 << 20).unwrap();
+        let format = 1u16;
+        let mut returned = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle() as _,
+                639040,
+                (&format as *const u16).cast(),
+                size_of::<u16>() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            eprintln!("skipped: this volume does not support NTFS file compression");
+            return;
+        }
+        use std::io::{Seek, SeekFrom, Write};
+        file.seek(SeekFrom::Start(512 * 1024)).unwrap();
+        file.write_all(b"written without flushing").unwrap();
+        drop(file);
+        copy_sparse(&src, &dst, &mut |_| {}).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(&dst).unwrap());
+    }
+
     #[test]
     fn sparse_copy_reports_holes_and_handles_empty_files() {
         let tmp = tempfile::tempdir().unwrap();

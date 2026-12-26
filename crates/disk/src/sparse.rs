@@ -7,6 +7,7 @@ pub(super) fn allocated_ranges(_file: &File, len: u64) -> io::Result<Vec<Range<u
 
 #[cfg(windows)]
 pub(super) fn allocated_ranges(file: &File, len: u64) -> io::Result<Vec<Range<u64>>> {
+    use std::os::windows::fs::MetadataExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_SUPPORTED, HANDLE},
@@ -18,6 +19,9 @@ pub(super) fn allocated_ranges(file: &File, len: u64) -> io::Result<Vec<Range<u6
 
     if len == 0 || len > i64::MAX as u64 {
         return Ok((len != 0).then_some(0..len).into_iter().collect());
+    }
+    if file.metadata().map_or(true, |metadata| metadata.file_attributes() & 0x800 != 0) {
+        return Ok(vec![0..len]);
     }
     let handle = HANDLE(file.as_raw_handle());
     let mut ranges: Vec<Range<u64>> = Vec::new();
@@ -48,7 +52,7 @@ pub(super) fn allocated_ranges(file: &File, len: u64) -> io::Result<Vec<Range<u6
             {
                 return Ok((len != 0).then_some(0..len).into_iter().collect());
             }
-            Err(e) => return Err(io::Error::from_raw_os_error(e.code().0)),
+            Err(e) => return Err(io::Error::other(e)),
         };
         let count = returned as usize / size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
         if count == 0 {
