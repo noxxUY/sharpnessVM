@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-use engine::{launch, server, tray};
+use engine::{launch, sandbox, server, tray};
 
 /// Windows slows down programs without a window to save power; a VM is not background work.
 #[cfg(windows)]
@@ -75,8 +75,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["start", dir] => {
-            let started = launch::engine(Path::new(dir)).unwrap_or(false);
-            std::process::exit(if started { 0 } else { 1 });
+            std::process::exit(match launch::engine(Path::new(dir)) {
+                Ok(true) => 0,
+                Ok(false) => 1,
+                Err(e) => {
+                    let _ = std::fs::write(Path::new(dir).join(server::LOG_FILE), format!("the engine did not start: {e}\n"));
+                    launch::NOT_STARTED as i32
+                }
+            });
         }
         ["run", dir] => {
             if engine::is_running(Path::new(dir)) {
@@ -85,14 +91,15 @@ fn main() {
             log_to(File::create(Path::new(dir).join(server::LOG_FILE)).ok());
             #[cfg(windows)]
             full_speed();
-            // There is only one tray: a second one leaves by itself.
-            if std::env::var_os("SHARPNESSVM_NO_TRAY").is_none()
-                && let Err(e) = std::env::current_exe().and_then(|exe| launch::detached(&exe, &["tray"]))
-            {
-                log::warn!("no tray icon: {e}");
-            }
+            sandbox::log_what_is_missing();
             server::run(Path::new(dir))
         }
+        // Only the launcher knows what to say here.
+        #[cfg(windows)]
+        [sandbox::RUN_LAB, letter, answer] => sandbox::run_lab(letter, answer, |log| {
+            log_to(Some(log));
+            full_speed();
+        }),
         ["tray"] => {
             log_to(None);
             tray::run()

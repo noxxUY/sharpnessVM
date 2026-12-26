@@ -16,6 +16,7 @@ use i18n::app::tr;
 
 use crate::machine::{self, Handles};
 use crate::pipe::{Listener, Pipe};
+use crate::sandbox::Handed;
 use crate::proto::{Cursor, Exit, FromEngine, Picture, ToEngine, VERSION};
 
 /// Messages of the engine, in the VM directory.
@@ -332,17 +333,33 @@ impl Drop for Counted {
 pub fn run(dir: &Path) -> Result<()> {
     let dir = std::path::absolute(dir)?;
     // First of all: whoever started this process waits for the pipe, and hears about any later error over it.
-    let mut listener = Listener::new(&crate::vm_pipe(&dir)).context("the VM is already running")?;
+    let listener = Listener::new(&crate::vm_pipe(&dir)).context("the VM is already running")?;
+    let root = dir.parent().context("the VM directory has no parent")?;
+    let run = |hub: &Arc<Hub>, name: &str| {
+        let vm = library::Library::new(root).load(name)?;
+        machine::run(&vm, &hub.listeners, || Box::new(SerialSink(hub.clone())), |h| hub.ready(h))
+    };
+    serve_while(&dir, vec![listener], run)
+}
+
+/// Runs a VM of the lab until it stops. `listeners` and `handed` come from the launcher, and an error of it instead of `handed` goes
+/// to the clients.
+pub fn run_lab(vm: &library::Vm, listeners: Vec<Listener>, handed: Result<Handed>) -> Result<()> {
+    serve_while(&vm.dir, listeners, |hub, _| machine::run_lab(vm, handed?, || Box::new(SerialSink(hub.clone())), |h| hub.ready(h)))
+}
+
+/// Serves the clients that come through `listeners` for as long as `run`, which gets the name of the VM too, runs it.
+fn serve_while(dir: &Path, listeners: Vec<Listener>, run: impl FnOnce(&Arc<Hub>, &str) -> Result<StopReason>) -> Result<()> {
     let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let hub = Arc::new(Hub::new(&name, &dir));
+    let hub = Arc::new(Hub::new(&name, dir));
     thread::Builder::new().name("serial".into()).spawn({
         let hub = hub.clone();
         move || hub.flush_late()
     })?;
     let (now, ever) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-    thread::Builder::new().name("clients".into()).spawn({
+    for mut listener in listeners {
         let (hub, now, ever) = (hub.clone(), now.clone(), ever.clone());
-        move || {
+        thread::Builder::new().name("clients".into()).spawn(move || {
             loop {
                 match listener.accept() {
                     Ok(pipe) => {
@@ -360,12 +377,9 @@ pub fn run(dir: &Path) -> Result<()> {
                     }
                 }
             }
-        }
-    })?;
-    let root = dir.parent().context("the VM directory has no parent")?;
-    let result = library::Library::new(root)
-        .load(&name)
-        .and_then(|vm| machine::run(&vm, &hub.listeners, || Box::new(SerialSink(hub.clone())), |h| hub.ready(h)));
+        })?;
+    }
+    let result = run(&hub, &name);
     log::info!("the VM ended: {result:?}");
     hub.exited(result.map_err(|e| format!("{e:#}")).into());
     // Clients leave when they hear it. One that never came (a very fast failure) gets some time to do so.
@@ -460,7 +474,7 @@ fn watch_screen(hub: &Hub, tx: &SyncSender<FromEngine>, gone: &AtomicBool, holds
                 let map = s.memory().mapping();
                 Picture {
                     hold: next_hold,
-                    section: map.name().into(),
+                    section: crate::sandbox::public_name(map.name()),
                     size: map.size() as u64,
                     offset: s.offset() as u64,
                     width: s.mode.width,

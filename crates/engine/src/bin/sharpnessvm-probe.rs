@@ -1,5 +1,5 @@
 //! Drives a VM through its engine, for tests and measurements:
-//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | keys:<names with commas> | text | wait:<ms> | shot:<file.bmp> | type:<text> | chord:<scancodes in hex, e0 first if extended, joined by +> | click:<x>,<y in thousandths> | frames:<ms> | pause | resume | reset | power | stop]...`
+//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | keys:<names with commas> | text | wait:<ms> | shot:<file.bmp> | type:<text> | chord:<scancodes in hex, e0 first if extended, joined by +> | click:<x>,<y in thousandths> | frames:<ms> | listen | pause | resume | reset | power | stop]...`
 //! It starts the VM if it is off and leaves it as it is at the end.
 
 use std::path::Path;
@@ -70,6 +70,7 @@ fn main() {
             "wait" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
             "pause" => println!("{:>7.2?} pause: {}", t0.elapsed(), control.pause()),
             "resume" => control.resume(),
+            "listen" => control.listen(true),
             "reset" => control.reset(),
             "power" => println!("{:>7.2?} power button: {}", t0.elapsed(), control.power_button()),
             "stop" => {

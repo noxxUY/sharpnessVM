@@ -367,8 +367,11 @@ fn reach(dir: &Path, may_start: bool) -> Result<Arc<Pipe>> {
         thread::sleep(Duration::from_millis(20));
     }
     let starter = launch::detached(&launch::sibling(launch::ENGINE)?, &["start", &dir.to_string_lossy()]).context(tr("no se pudo iniciar el motor"))?;
-    if starter.wait(Duration::from_secs(25)) != Some(0) {
-        bail!("{}", trf!("el motor se cerró al empezar (ver {})", dir.join(crate::server::LOG_FILE).display()));
+    let log = dir.join(crate::server::LOG_FILE);
+    match starter.wait(Duration::from_secs(25)) {
+        Some(0) => {}
+        Some(launch::NOT_STARTED) => bail!("{}", trf!("el motor no se pudo iniciar con los permisos que le tocan, así que la máquina no se enciende (ver {})", log.display())),
+        _ => bail!("{}", trf!("el motor se cerró al empezar (ver {})", log.display())),
     }
     Ok(connect(&name)?.0)
 }

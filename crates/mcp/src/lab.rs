@@ -536,6 +536,7 @@ pub mod fake {
                 seen.lock().unwrap().started.push(vm.config.name.clone());
                 let event = r#"{"ms":5,"flow":1,"kind":"dns_query","protocol":"udp","src":"192.168.1.34","src_port":5,"dst":"192.168.1.2","dst_port":53,"name":"evil.test","sent":0,"received":0}"#;
                 std::fs::write(netlog::events_file(&vm.dir), format!("{{\"start\":{{\"us\":1000000}}}}\n{{\"event\":{event}}}\n"))?;
+                std::fs::create_dir_all(netlog::pcap_file(&vm.dir).parent().unwrap())?;
                 std::fs::write(netlog::pcap_file(&vm.dir), "pcap")?;
             }
             let ((to_guest, guest_in), (to_host, host_in)) = (channel(), channel());

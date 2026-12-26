@@ -4,19 +4,21 @@
 
 use std::collections::HashSet;
 use std::io::{self, ErrorKind};
+use std::os::windows::io::{FromRawHandle, IntoRawHandle, OwnedHandle};
 use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects};
 use windows::core::{HSTRING, PWSTR};
@@ -29,6 +31,14 @@ struct Handle(HANDLE);
 // Kernel handles work from any thread.
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
+
+impl Handle {
+    fn again(&self) -> io::Result<HANDLE> {
+        let mut h = HANDLE::default();
+        unsafe { DuplicateHandle(GetCurrentProcess(), self.0, GetCurrentProcess(), &mut h, 0, false, DUPLICATE_SAME_ACCESS) }?;
+        Ok(h)
+    }
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -46,12 +56,14 @@ pub struct Pipe {
     writing: Handle,
     /// Set by [`Pipe::shutdown`]; ends every wait.
     closed: Handle,
+    /// Its end tells a fixed [`Listener`] that nobody uses the pipe any more. Last, so that it goes after the rest.
+    _in_use: Option<Sender<()>>,
 }
 
 impl Pipe {
     fn new(handle: HANDLE) -> io::Result<Self> {
         let handle = Handle(handle);
-        Ok(Self { handle, reading: event(true)?, writing: event(true)?, closed: event(true)? })
+        Ok(Self { handle, reading: event(true)?, writing: event(true)?, closed: event(true)?, _in_use: None })
     }
 
     /// Opens the pipe `name`, waiting for a free instance at most a moment.
@@ -121,32 +133,65 @@ impl Pipe {
     }
 }
 
-/// Accepts clients of one pipe name. Only one listener can exist per name.
+/// Accepts clients of one pipe name. Only one listener can exist per name, or one set of [`instances`].
 pub struct Listener {
     path: HSTRING,
     next: Pipe,
+    /// Has only this instance, which serves every client.
+    fixed: bool,
+    /// Fails once the last client of a fixed instance is done with it.
+    before: Option<Receiver<()>>,
 }
 
 impl Listener {
     pub fn new(name: &str) -> io::Result<Self> {
         let path = HSTRING::from(format!("{ROOT}{name}"));
         let next = instance(&path, true)?;
-        Ok(Self { path, next })
+        Ok(Self { path, next, fixed: false, before: None })
+    }
+
+    /// A listener for one client at a time, over an instance of [`instances`]. It creates nothing, so it works without the right to.
+    pub fn of(instance: OwnedHandle) -> io::Result<Self> {
+        Ok(Self { path: HSTRING::new(), next: Pipe::new(HANDLE(instance.into_raw_handle()))?, fixed: true, before: None })
     }
 
     /// Waits for the next client.
     pub fn accept(&mut self) -> io::Result<Pipe> {
+        if let Some(before) = self.before.take() {
+            let _ = before.recv();
+            // What that client has not read yet would be lost. It returns when the client has read it or left.
+            let _ = unsafe { FlushFileBuffers(self.next.handle.0) };
+            let _ = unsafe { DisconnectNamedPipe(self.next.handle.0) };
+        }
         let mut ov = OVERLAPPED { hEvent: self.next.reading.0, ..Default::default() };
         let started = unsafe { ConnectNamedPipe(self.next.handle.0, Some(&mut ov)) };
         // The client may have connected between the creation of the instance and this call.
         if !matches!(&started, Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult()) {
             self.next.finish(started, &ov, None)?;
         }
+        if self.fixed {
+            let (tx, rx) = channel();
+            self.before = Some(rx);
+            let mut client = Pipe::new(self.next.handle.again()?)?;
+            client._in_use = Some(tx);
+            return Ok(client);
+        }
         Ok(std::mem::replace(&mut self.next, instance(&self.path, false)?))
     }
 }
 
+/// Pipes called `name`, each for one client at a time, for a process that will listen on them with [`Listener::of`].
+pub fn instances(name: &str, count: usize) -> io::Result<Vec<OwnedHandle>> {
+    let path = HSTRING::from(format!("{ROOT}{name}"));
+    // SAFETY: the handle is new and nobody else has it.
+    (0..count).map(|i| Ok(unsafe { OwnedHandle::from_raw_handle(create(&path, i == 0)?.0) })).collect()
+}
+
 fn instance(path: &HSTRING, first: bool) -> io::Result<Pipe> {
+    Pipe::new(create(path, first)?)
+}
+
+fn create(path: &HSTRING, first: bool) -> io::Result<HANDLE> {
     let mut open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
     if first {
         open |= FILE_FLAG_FIRST_PIPE_INSTANCE;
@@ -158,16 +203,12 @@ fn instance(path: &HSTRING, first: bool) -> io::Result<Pipe> {
     if h.is_invalid() {
         return Err(io::Error::last_os_error());
     }
-    Pipe::new(h)
+    Ok(h)
 }
 
-/// A security descriptor that lets in this user and nobody else. (By default everyone may read a named pipe.)
-fn only_this_user() -> io::Result<PSECURITY_DESCRIPTOR> {
-    static CACHE: OnceLock<usize> = OnceLock::new();
-    if let Some(&p) = CACHE.get() {
-        return Ok(PSECURITY_DESCRIPTOR(p as *mut _));
-    }
-    let descriptor = unsafe {
+/// The SID of this user, in text.
+pub(crate) fn user_sid() -> io::Result<String> {
+    unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
         let token = Handle(token);
@@ -178,12 +219,21 @@ fn only_this_user() -> io::Result<PSECURITY_DESCRIPTOR> {
         GetTokenInformation(token.0, TokenUser, Some(buf.as_mut_ptr().cast()), len, &mut len)?;
         let mut sid = PWSTR::null();
         ConvertSidToStringSidW((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut sid)?;
-        let sddl = format!("D:P(A;;GA;;;{})", sid.to_string().map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?);
+        let text = sid.to_string().map_err(|e| io::Error::new(ErrorKind::InvalidData, e));
         LocalFree(Some(HLOCAL(sid.0.cast())));
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(sddl), SDDL_REVISION_1, &mut sd, None)?;
-        sd
-    };
+        text
+    }
+}
+
+/// A security descriptor that lets in this user and nobody else. (By default everyone may read a named pipe.)
+fn only_this_user() -> io::Result<PSECURITY_DESCRIPTOR> {
+    static CACHE: OnceLock<usize> = OnceLock::new();
+    if let Some(&p) = CACHE.get() {
+        return Ok(PSECURITY_DESCRIPTOR(p as *mut _));
+    }
+    let sddl = HSTRING::from(format!("D:P(A;;GA;;;{})", user_sid()?));
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut descriptor, None) }?;
     // Kept for the life of the process.
     Ok(PSECURITY_DESCRIPTOR(*CACHE.get_or_init(|| descriptor.0 as usize) as *mut _))
 }

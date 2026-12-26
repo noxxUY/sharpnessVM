@@ -13,6 +13,10 @@ use serde::de::DeserializeOwned;
 mod os;
 
 pub use os::{Listener, Pipe, names};
+#[cfg(windows)]
+pub use os::instances;
+#[cfg(windows)]
+pub(crate) use os::user_sid;
 
 const MAX_MESSAGE: usize = 16 << 20;
 
@@ -84,5 +88,29 @@ mod tests {
         c.shutdown();
         assert!(reader.join().unwrap());
         drop(server.join().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fixed_listeners_serve_one_client_after_another() {
+        let name = name("fixed");
+        let two = instances(&name, 2).unwrap();
+        assert!(instances(&name, 1).is_err() && Listener::new(&name).is_err());
+        for mut l in two.into_iter().map(|i| Listener::of(i).unwrap()) {
+            std::thread::spawn(move || {
+                while let Ok(p) = l.accept() {
+                    // Leaves right after answering: the client must get the answer all the same.
+                    if let Ok(n) = p.receive::<u32>(None) {
+                        p.send(&(n + 1)).unwrap();
+                    }
+                }
+            });
+        }
+        for i in 0..50 {
+            let both = [Pipe::connect(&name).unwrap(), Pipe::connect(&name).unwrap()];
+            both.iter().for_each(|c| c.send(&i).unwrap());
+            std::thread::sleep(Duration::from_millis(1));
+            both.iter().for_each(|c| assert_eq!(c.receive::<u32>(Some(Duration::from_secs(5))).unwrap(), i + 1));
+        }
     }
 }

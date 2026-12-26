@@ -12,6 +12,7 @@ mod machine;
 pub mod netlog;
 pub mod pipe;
 mod proto;
+pub mod sandbox;
 pub mod server;
 pub mod tray;
 

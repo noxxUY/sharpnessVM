@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use vmm::{EventReader, NetEvent, PcapOptions, RecordOptions, Recorder};
 
 const EVENTS: &str = "lab-network.jsonl";
+/// The packets are in a folder of their own: it is the only one where the engine may create a file.
+const FOLDER: &str = "lab-network";
 const PCAP: &str = "lab-network.pcap";
 /// The guest decides how much there is to write.
 const MAX_EVENTS: u64 = 64 << 20;
@@ -24,7 +26,19 @@ pub fn events_file(dir: &Path) -> PathBuf {
 }
 
 pub fn pcap_file(dir: &Path) -> PathBuf {
-    dir.join(PCAP)
+    dir.join(FOLDER).join(PCAP)
+}
+
+/// Starts over the files in `dir`: returns the one of the events. `folder` has to create the folder of the packets, whose file
+/// [`Recording::start`] creates.
+#[cfg_attr(not(windows), allow(dead_code))] // no lab there yet
+pub(crate) fn prepare(dir: &Path, folder: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<File> {
+    let packets = dir.join(FOLDER);
+    match std::fs::remove_dir_all(&packets) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => folder(&packets)?,
+    }
+    File::create(events_file(dir))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,17 +66,9 @@ pub(crate) struct Recording {
 }
 
 impl Recording {
-    /// Starts over the files in `dir`.
-    pub fn start(dir: &Path) -> io::Result<Self> {
-        Self::with_limit(dir, MAX_EVENTS)
-    }
-
-    fn with_limit(dir: &Path, limit: u64) -> io::Result<Self> {
-        match std::fs::remove_file(pcap_file(dir)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let mut file = BufWriter::new(File::create(events_file(dir))?);
+    /// `events` is what [`prepare`] returned for `dir`.
+    pub fn start(dir: &Path, events: File) -> io::Result<Self> {
+        let mut file = BufWriter::new(events);
         let (start, now) = (Instant::now(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default());
         write_line(&mut file, &Line::Start { us: now.as_micros() as u64 })?;
         file.flush()?;
@@ -71,7 +77,7 @@ impl Recording {
         let finished = Arc::new(AtomicBool::new(false));
         let writer = std::thread::Builder::new().name("lab-network".into()).spawn({
             let finished = finished.clone();
-            move || write(&mut file, &events, &finished, limit)
+            move || write(&mut file, &events, &finished, MAX_EVENTS)
         })?;
         Ok(Self { recorder, finished, writer: Some(writer) })
     }
@@ -186,7 +192,8 @@ mod tests {
     fn a_recording_starts_over_and_ends() {
         let tmp = tempfile::tempdir().unwrap();
         for _ in 0..2 {
-            let r = Recording::start(tmp.path()).unwrap();
+            let events = prepare(tmp.path(), |d| std::fs::create_dir(d)).unwrap();
+            let r = Recording::start(tmp.path(), events).unwrap();
             let _machine = r.recorder();
             // The clone that a kept configuration holds does not keep it from ending.
             drop(r);

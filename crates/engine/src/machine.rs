@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use devices::virtio::blk::FileBackend;
 use devices::{StopReason, VmControl};
 use hv::Native;
@@ -13,6 +13,7 @@ use library::{DiskEntry, Vm, setup};
 use vmm::{DiskConfig, Machine, MachineConfig, Profile, Recorder, SetupConfig, UserNetConfig};
 
 use crate::netlog::Recording;
+use crate::sandbox::Handed;
 
 /// The host side of a machine that is about to run.
 #[derive(Clone)]
@@ -76,12 +77,12 @@ fn utc_offset() -> i64 {
 }
 
 /// What this PC can give to a VM. The same limits as in the settings of the app.
-fn host_limits(hv: &Native) -> setup::Host {
+pub(crate) fn host_limits(can_virtualize: bool) -> setup::Host {
     let (total, _) = crate::host::memory_mib();
     setup::Host {
         memory_max_mib: (total * 3 / 4 / 128 * 128).max(1024),
         cpus_max: std::thread::available_parallelism().map_or(1, |n| n.get() as u32).min(64),
-        can_virtualize: hv.can_nest(),
+        can_virtualize,
         utc_offset: utc_offset(),
         ..Default::default()
     }
@@ -89,16 +90,48 @@ fn host_limits(hv: &Native) -> setup::Host {
 
 type Disks = Vec<(DiskEntry, Arc<FileBackend>)>;
 
-fn open_disks(vm: &Vm) -> Result<Disks> {
+pub(crate) type DiskFiles = Vec<std::fs::File>;
+
+/// Opens the disks that are connected, in order.
+pub(crate) fn open_disk_files(vm: &Vm) -> Result<Vec<DiskFiles>> {
     let connected = vm.config.disks.iter().filter(|d| d.connected);
     connected
         .map(|d| {
             let path = vm.resolve_disk(d);
-            let read_only = d.read_only || d.bus == library::DiskBus::Cdrom;
-            let f = FileBackend::open(&path, read_only, vm.config.cpus as usize).with_context(|| trf!("No se pudo abrir el disco {}", path.display()))?;
+            FileBackend::open_files(&path, is_read_only(d), vm.config.cpus as usize).with_context(|| trf!("No se pudo abrir el disco {}", path.display()))
+        })
+        .collect()
+}
+
+fn is_read_only(d: &DiskEntry) -> bool {
+    d.read_only || d.bus == library::DiskBus::Cdrom
+}
+
+/// `files` are what [`open_disk_files`] gave for `vm`.
+fn take_disks(vm: &Vm, files: Vec<DiskFiles>) -> Result<Disks> {
+    let connected = vm.config.disks.iter().filter(|d| d.connected);
+    connected
+        .zip(files)
+        .map(|(d, files)| {
+            let f = FileBackend::from_files(files, is_read_only(d)).with_context(|| trf!("No se pudo abrir el disco {}", vm.resolve_disk(d).display()))?;
             Ok((d.clone(), Arc::new(f)))
         })
         .collect()
+}
+
+/// The firmware, and what it is told in [`setup::FILE`].
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Firmware {
+    pub image: Vec<u8>,
+    pub settings: String,
+}
+
+impl Firmware {
+    pub fn load(vm: &Vm, host: &setup::Host) -> Result<Self> {
+        let path = vm.firmware_path();
+        let image = std::fs::read(&path).with_context(|| trf!("No se pudo leer el firmware ({}). Compilalo o configurá la ruta en vm.toml", path.display()))?;
+        Ok(Self { image, settings: setup::encode(vm, host)? })
+    }
 }
 
 /// The network card of a VM. That of the lab never reaches a real network, whatever the settings say.
@@ -112,7 +145,8 @@ fn network(cfg: &library::VmConfig, record: Option<Recorder>) -> Option<UserNetC
 }
 
 /// Leaves a VM of the lab without what an analysis does not need: each is a way for the guest to attack this PC (`docs/security.md`).
-fn harden(cfg: &mut library::VmConfig) {
+#[cfg_attr(not(windows), allow(dead_code))] // no lab there yet
+pub(crate) fn harden(cfg: &mut library::VmConfig) {
     if cfg.lab.is_some() {
         (cfg.gpu, cfg.sound, cfg.virtualization) = (false, false, false);
         // The helper talks through it.
@@ -120,11 +154,18 @@ fn harden(cfg: &mut library::VmConfig) {
     }
 }
 
-fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Arc<AtomicU32>, serial: Box<dyn Write + Send>, record: Option<Recorder>) -> Result<Machine<Native>> {
+/// What a machine is built on, besides the definition of its VM.
+struct Parts<'a> {
+    firmware: Firmware,
+    disks: &'a Disks,
+    listeners: &'a Arc<AtomicU32>,
+    serial: Box<dyn Write + Send>,
+    record: Option<Recorder>,
+}
+
+fn build(hv: &Native, vm: &Vm, host: &setup::Host, parts: Parts) -> Result<Machine<Native>> {
+    let Parts { firmware, disks, listeners, serial, record } = parts;
     let cfg = &vm.config;
-    let fw_path = vm.firmware_path();
-    let firmware = std::fs::read(&fw_path)
-        .with_context(|| trf!("No se pudo leer el firmware ({}). Compilalo o configurá la ruta en vm.toml", fw_path.display()))?;
     let resolution = cfg.resolution().map_err(|e| anyhow::anyhow!("{}", trf!("Resolución inválida en vm.toml: {}", format!("{:#}", e))))?;
     let on_save = {
         let (vm, host) = (vm.clone(), host.clone());
@@ -142,14 +183,17 @@ fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Ar
             }
         }
     };
-    limit_memory(cfg.memory_mib << 20);
+    // An engine of the lab was born with its limit.
+    if cfg.lab.is_none() {
+        limit_memory(cfg.memory_mib << 20);
+    }
     let profile = cfg.lab.map_or(Profile::Standard, |lab| Profile::Lab(Box::new(vmm::lab::identity(lab.seed.into()))));
     Machine::with_profile(
         hv,
         MachineConfig {
             mem_bytes: cfg.memory_mib << 20,
             cpus: cfg.cpus,
-            firmware,
+            firmware: firmware.image,
             serial_out: serial,
             debugcon_out: None,
             boot_timeout_ms: cfg.boot_timeout_ms,
@@ -175,24 +219,60 @@ fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Ar
                 nested: cfg.virtualization && host.can_virtualize,
                 serial: cfg.serial,
                 clock_offset: cfg.clock.offset_s + if cfg.clock.local { host.utc_offset } else { 0 },
-                channel: Some((setup::encode(vm, host)?, Box::new(on_save))),
+                channel: Some((firmware.settings, Box::new(on_save))),
             },
         },
         profile,
     )
 }
 
+fn hypervisor() -> Result<Native> {
+    Native::new().context(if cfg!(windows) { tr("Windows Hypervisor Platform no está disponible") } else { tr("KVM no está disponible") })
+}
+
+fn handles(machine: &Machine<Native>) -> Handles {
+    Handles {
+        control: machine.control(),
+        input: machine.serial_input(),
+        display: machine.display(),
+        ps2: machine.ps2_input(),
+        pointer: machine.pointer_input(),
+        power_button: machine.power_button(),
+    }
+}
+
+/// Runs a VM of the lab until it stops for good, with what the launcher opened for it: this process can open nothing. So the
+/// settings are the same after a reset of the guest.
+pub fn run_lab(vm: &Vm, handed: Handed, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
+    ensure!(vm.config.lab.is_some());
+    let recording = handed.events.map(|events| Recording::start(&vm.dir, events)).transpose();
+    let recording = recording.context(tr("No se pudo grabar la red del análisis"))?;
+    let hv = hypervisor()?;
+    let disks = take_disks(vm, handed.disks)?;
+    let (mut firmware, mut settings) = (handed.firmware, handed.settings_after_reset);
+    loop {
+        let parts = Parts { firmware: firmware.clone(), disks: &disks, listeners: &Arc::default(), serial: serial(), record: recording.as_ref().map(Recording::recorder) };
+        let machine = build(&hv, vm, &setup::Host::default(), parts)?;
+        ready(handles(&machine));
+        match machine.run() {
+            StopReason::Reset => {}
+            other => return Ok(other),
+        }
+        if let Some(s) = settings.take() {
+            firmware.settings = s;
+        }
+    }
+}
+
 /// Runs `vm` until it stops for good. `serial` makes the sink for COM1, and `ready` gets the handles of every machine
 /// that is built (a guest reset builds a new one, with the settings as they are then). It is heard while `listeners` is not 0.
 pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
+    // Those go through `run_lab`, in a process that is locked in.
+    ensure!(vm.config.lab.is_none(), tr("el motor no está encerrado, y sin eso una máquina del laboratorio no se enciende"));
     library::snapshot::check_whole(vm)?;
     let mut vm = vm.clone();
-    harden(&mut vm.config);
-    // One for all the machines of this run.
-    let recording = vm.config.lab.filter(|lab| lab.network).map(|_| Recording::start(&vm.dir)).transpose();
-    let recording = recording.context(tr("No se pudo grabar la red del análisis"))?;
-    let hv = Native::new().context(if cfg!(windows) { tr("Windows Hypervisor Platform no está disponible") } else { tr("KVM no está disponible") })?;
-    let mut host = host_limits(&hv);
+    let hv = hypervisor()?;
+    let mut host = host_limits(hv.can_nest());
     let mut disks: Option<(u32, Disks)> = None;
     // The last settings a machine could be built with.
     let mut good: Option<library::VmConfig> = None;
@@ -213,9 +293,10 @@ pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Wri
         }
         let built = (|| {
             if disks.is_none() {
-                disks = Some((vm.config.cpus, open_disks(&vm)?));
+                disks = Some((vm.config.cpus, take_disks(&vm, open_disk_files(&vm)?)?));
             }
-            build(&hv, &vm, &host, &disks.as_ref().unwrap().1, listeners, serial(), recording.as_ref().map(Recording::recorder))
+            let parts = Parts { firmware: Firmware::load(&vm, &host)?, disks: &disks.as_ref().unwrap().1, listeners, serial: serial(), record: None };
+            build(&hv, &vm, &host, parts)
         })();
         let machine = match (built, good.take()) {
             (Ok(m), _) => m,
@@ -230,25 +311,16 @@ pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Wri
         };
         host.notice.clear();
         good = Some(vm.config.clone());
-        ready(Handles {
-            control: machine.control(),
-            input: machine.serial_input(),
-            display: machine.display(),
-            ps2: machine.ps2_input(),
-            pointer: machine.pointer_input(),
-            power_button: machine.power_button(),
-        });
+        ready(handles(&machine));
         match machine.run() {
             StopReason::Reset => {}
             other => return Ok(other),
         }
         match vm.reload() {
             Ok(new) => {
-                // What runs in the lab stays in it.
-                let lab = vm.config.lab;
                 vm = new;
-                vm.config.lab = lab;
-                harden(&mut vm.config);
+                // It joins the lab the next time it is turned on, in a process that is locked in.
+                vm.config.lab = None;
             }
             Err(e) => log::error!("vm.toml cannot be read, going on with the settings from before: {e:#}"),
         }
