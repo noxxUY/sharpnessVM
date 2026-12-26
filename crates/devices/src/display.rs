@@ -206,18 +206,43 @@ impl Scanout {
         true
     }
 
-    /// True if the visible picture equals `packed` (as produced by [`Scanout::copy_packed`]).
-    /// Cheaper than copying first: no allocation, and it stops at the first difference.
-    pub fn eq_packed(&self, packed: &[u8]) -> bool {
+    /// Copies tightly packed rows while setting the unused byte of every pixel to opaque.
+    pub fn copy_opaque(&self) -> Option<Vec<u8>> {
         let m = &self.mode;
         let row = m.width as usize * m.format.bytes_per_pixel() as usize;
-        if row == 0 || packed.len() != row * m.height as usize || self.offset + m.visible_bytes() > self.memory.size() {
+        if self.offset + m.visible_bytes() > self.memory.size() || row == 0 {
+            return None;
+        }
+        let len = row * m.height as usize;
+        let mut dst: Vec<u8> = Vec::with_capacity(len);
+        let base = unsafe { self.memory.as_ptr().add(self.offset) };
+        for y in 0..m.height as usize {
+            let target = unsafe { dst.as_mut_ptr().add(y * row) };
+            unsafe { std::ptr::copy_nonoverlapping(base.add(y * m.stride as usize), target, row) };
+            for alpha in (3..row).step_by(4) {
+                unsafe { target.add(alpha).write(0xFF) };
+            }
+        }
+        unsafe { dst.set_len(len) };
+        Some(dst)
+    }
+
+    /// Compares visible BGR bytes, ignoring the unused fourth byte in each pixel.
+    pub fn eq_opaque(&self, image: &[u8]) -> bool {
+        let m = &self.mode;
+        let row = m.width as usize * m.format.bytes_per_pixel() as usize;
+        if row == 0 || image.len() != row * m.height as usize || self.offset + m.visible_bytes() > self.memory.size() {
             return false;
         }
         let base = unsafe { self.memory.as_ptr().add(self.offset) };
         (0..m.height as usize).all(|y| {
             let live = unsafe { std::slice::from_raw_parts(base.add(y * m.stride as usize), row) };
-            live == &packed[y * row..(y + 1) * row]
+            let (live, live_tail) = live.as_chunks::<4>();
+            let (image, image_tail) = image[y * row..(y + 1) * row].as_chunks::<4>();
+            live_tail == image_tail
+                && live.iter().zip(image).all(|(a, b)| {
+                    (u32::from_ne_bytes(*a) ^ u32::from_ne_bytes(*b)) & 0x00FF_FFFF == 0
+                })
         })
     }
 
@@ -275,4 +300,45 @@ pub trait MemoryMapper: Send + Sync {
     /// Maps `size` bytes of `host` at guest-physical `gpa`, read/write, no execute.
     fn map(&self, gpa: u64, host: *mut u8, size: u64) -> Result<(), String>;
     fn unmap(&self, gpa: u64, size: u64) -> Result<(), String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scanout() -> (Arc<FbMemory>, Scanout) {
+        let memory = Arc::new(FbMemory::new(40));
+        let mode = DisplayMode { width: 2, height: 2, stride: 12, format: PixelFormat::Bgrx8888 };
+        let scan = Scanout::new(mode, 0, memory.clone(), 4);
+        (memory, scan)
+    }
+
+    #[test]
+    fn copy_opaque_removes_stride_and_forces_alpha() {
+        let (memory, scan) = scanout();
+        unsafe {
+            std::ptr::copy_nonoverlapping([1, 2, 3, 4, 5, 6, 7, 8].as_ptr(), memory.as_ptr().add(4), 8);
+            std::ptr::copy_nonoverlapping([9, 10, 11, 12, 13, 14, 15, 16].as_ptr(), memory.as_ptr().add(16), 8);
+        }
+        assert_eq!(scan.copy_opaque().unwrap(), [1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255]);
+    }
+
+    #[test]
+    fn eq_opaque_ignores_alpha_and_checks_last_pixel_and_bounds() {
+        let (memory, scan) = scanout();
+        unsafe {
+            std::ptr::copy_nonoverlapping([1, 2, 3, 8, 5, 6, 7, 9].as_ptr(), memory.as_ptr().add(4), 8);
+            std::ptr::copy_nonoverlapping([9, 10, 11, 12, 13, 14, 15, 16].as_ptr(), memory.as_ptr().add(16), 8);
+        }
+        let mut image = vec![1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255];
+        assert!(scan.eq_opaque(&image));
+        image[15] = 0;
+        assert!(scan.eq_opaque(&image));
+        image[12] ^= 1;
+        assert!(!scan.eq_opaque(&image));
+        assert!(!scan.eq_opaque(&image[..15]));
+        let outside = Scanout::new(scan.mode, 0, memory, 30);
+        assert!(outside.copy_opaque().is_none());
+        assert!(!outside.eq_opaque(&image));
+    }
 }

@@ -59,11 +59,10 @@ pub struct ScreenView {
     /// The host key released the capture: drop keyboard focus on the next render.
     pending_blur: bool,
     mode: Option<DisplayMode>,
-    /// Last picture shown, tightly packed BGRX rows (only for displays that do not count frames).
-    raw: Vec<u8>,
     /// Last frame number shown, for displays that count them.
     frame: Option<u64>,
     compared: Instant,
+    changed: Instant,
     cursor_seen: Option<u64>,
     #[cfg(windows)]
     cursor: crate::cursor::GuestCursor,
@@ -120,9 +119,9 @@ impl ScreenView {
             hook_error: None,
             pending_blur: false,
             mode: None,
-            raw: Vec::new(),
             frame: None,
             compared: Instant::now(),
+            changed: Instant::now(),
             cursor_seen: None,
             #[cfg(windows)]
             cursor: Default::default(),
@@ -145,6 +144,7 @@ impl ScreenView {
     /// Connects a (new) machine; a guest reset calls this again with the rebuilt devices.
     pub fn attach(&mut self, display: Option<Arc<dyn Display>>, ps2: Keyboard, pointer: Option<Pointer>, cx: &mut Context<Self>) {
         self.display = display;
+        self.changed = Instant::now();
         self.ps2 = Some(ps2);
         self.pointer = pointer;
         self.reset_input();
@@ -223,7 +223,6 @@ impl ScreenView {
         self.image_rect = None;
         self.image = None;
         self.mode = None;
-        self.raw.clear();
         self.frame = None;
     }
 
@@ -467,7 +466,8 @@ impl ScreenView {
         if frame.is_some() && frame == self.frame {
             return false;
         }
-        if frame.is_none() && self.compared.elapsed() < COMPARE {
+        let interval = if self.changed.elapsed() < Duration::from_secs(1) { COMPARE } else { Duration::from_millis(48) };
+        if frame.is_none() && self.compared.elapsed() < interval {
             return false;
         }
         self.compared = Instant::now();
@@ -476,7 +476,8 @@ impl ScreenView {
             self.frame = frame;
             return had;
         };
-        if frame.is_none() && Some(scan.mode) == self.mode && scan.eq_packed(&self.raw) {
+        let previous = self.image.as_ref().and_then(|image| image.as_bytes(0));
+        if frame.is_none() && Some(scan.mode) == self.mode && previous.is_some_and(|bytes| scan.eq_opaque(bytes)) {
             return false;
         }
         if Some(scan.mode) != self.mode {
@@ -485,23 +486,14 @@ impl ScreenView {
             self.image_rect = None;
         }
         let started = Instant::now();
-        let mut data = Vec::new();
-        if !scan.copy_packed(&mut data) {
-            return self.clear_if_needed();
-        }
-        if frame.is_none() {
-            self.raw.clone_from(&data);
-        }
+        let Some(data) = scan.copy_opaque() else { return self.clear_if_needed() };
         self.frame = frame;
         self.mode = Some(scan.mode);
         let (w, h) = (scan.mode.width, scan.mode.height);
-        // GPUI images are BGRA; the guest's unused byte is usually 0, so force opaque alpha.
-        for px in data.chunks_exact_mut(4) {
-            px[3] = 0xFF;
-        }
         let Some(img) = RgbaImage::from_raw(w, h, data) else { return false };
         let img = Arc::new(RenderImage::new(SmallVec::<[Frame; 1]>::from_elem(Frame::new(img), 1)));
         self.image = Some(img);
+        self.changed = Instant::now();
         self.frames += 1;
         self.build_ns += started.elapsed().as_nanos() as u64;
         true
@@ -520,7 +512,7 @@ impl ScreenView {
         if self.frame.is_some() && !self.display.as_ref()?.scanout()?.copy_packed(&mut live) {
             return None;
         }
-        let raw = if self.frame.is_some() { &live } else { &self.raw };
+        let raw = if self.frame.is_some() { &live } else { self.image.as_ref()?.as_bytes(0)? };
         let lit = raw.chunks_exact(4).step_by(5).filter(|p| p[0] | p[1] | p[2] != 0).count();
         Some((m.width, m.height, lit))
     }
