@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/png/banner.png" alt="SharpnessVM">
+  <img src="docs/brand/svg/fetch.svg" alt="SharpnessVM in the style of fastfetch: the saw logo drawn with characters, next to the project's facts: virtual machines for Windows 11, 58,000 lines of Rust, its own UEFI firmware, Alpine Linux and Windows 11 guests, boot in 1.84 seconds">
 </p>
 
 <p align="center">

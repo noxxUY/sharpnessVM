@@ -6,6 +6,7 @@ Requiere: fonttools, uharfbuzz, resvg_py, pillow.
 El texto se convierte en trazos porque GitHub no carga fuentes dentro de un SVG.
 """
 import io
+import re
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from fontTools.varLib import instancer
 from PIL import Image
 
 import charts
+import fetch
 
 HERE = Path(__file__).parent
 FONTS = Path(sys.argv[1])
@@ -29,6 +31,9 @@ WHITE, BLACK, SOFT, PAPER = "#FFFFFF", "#000000", "#A6A6A6", "#F2F2F2"
 
 # Zigzag de trazo parejo: V y M comparten una pata. Todos los vértices en grilla de 16.
 SAW = "M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"
+
+
+GLYPHS = {}  # letra ya dibujada -> id, para no repetir el trazo
 
 
 class Face:
@@ -58,11 +63,12 @@ class Face:
         out = []
         for info, pos in zip(b.glyph_infos, b.glyph_positions):
             pen = SVGPathPen(self.glyphs, ntos=lambda v: f"{v:.2f}".rstrip("0").rstrip("."))
-            t = TransformPen(pen, (k, 0, 0, -k, x + pos.x_offset * k, y - pos.y_offset * k))
+            t = TransformPen(pen, (k, 0, 0, -k, 0, 0))
             self.glyphs[self.order[info.codepoint]].draw(t)
+            if d := pen.getCommands():
+                ref = GLYPHS.setdefault(d, f"g{len(GLYPHS)}")
+                out.append(f'<use href="#{ref}" x="{x + pos.x_offset * k:.1f}" y="{y - pos.y_offset * k:.1f}"/>')
             x += pos.x_advance * k + track * size
-            if pen.getCommands():
-                out.append(f'<path d="{pen.getCommands()}"/>')
         return f'<g fill="{fill}">{"".join(out)}</g>', width
 
 
@@ -76,6 +82,9 @@ def mark(x, y, size, fill):
 
 
 def save(name, w, h, body, title, png=None):
+    used = set(re.findall(r'href="#(g\d+)"', body))
+    if used:
+        body = "<defs>" + "".join(f'<path id="{i}" d="{d}"/>' for d, i in GLYPHS.items() if i in used) + "</defs>" + body
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:g} {h:g}" width="{w:g}" height="{h:g}" '
            f'role="img" aria-label="{title}"><title>{title}</title>{body}</svg>\n')
     (SVG / f"{name}.svg").write_text(svg, encoding="utf-8")
@@ -113,16 +122,16 @@ for px in (16, 20, 24, 32, 40, 48, 64, 128, 256):
 frames[-1].save(HERE / "sharpnessvm.ico", append_images=frames[:-1], bitmap_format="bmp", sizes=[f.size for f in frames])
 
 
-# --- banner del README y social preview: solo la sierra --------------------
+# --- social preview: solo la sierra --------------------
 def poster(name, w, h, size):
     save(name, w, h, black(w, h) + mark((w - size) / 2, (h - size) / 2, size, WHITE), "SharpnessVM", w * 2)
 
 
-poster("banner", 1280, 380, 208)
 poster("social-preview", 1280, 640, 320)
 
 # --- gráficos del README ----------------------------------------------------
 charts.draw(sys.modules[__name__])
+fetch.draw(sys.modules[__name__])
 
 (HERE / "tokens.css").write_text(f""":root {{
   --negro: {BLACK};  /* fondo */
