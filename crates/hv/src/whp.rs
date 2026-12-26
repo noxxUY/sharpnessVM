@@ -17,6 +17,9 @@ fn api<T>(op: &'static str, r: windows::core::Result<T>) -> Result<T> {
     r.map_err(|source| Error::Api { op, source })
 }
 
+#[repr(C, align(16))]
+struct Regs16<const N: usize>([WHV_REGISTER_VALUE; N]);
+
 /// Entry point of the WHP backend.
 pub struct Whp;
 
@@ -210,11 +213,11 @@ impl Vm for WhpVm {
         if index == 0 {
             // WHP's initial state uses the legacy alias CS.base = 0xF0000. Use the real
             // architectural reset state so the first fetch is at 0xFFFF_FFF0 (top of the ROM).
-            let mut cs = vcpu.get(&[WHvX64RegisterCs])?[0];
-            cs.Segment.Base = 0xFFFF_0000;
-            cs.Segment.Selector = 0xF000;
+            let mut cs = Regs16([vcpu.get(&[WHvX64RegisterCs])?[0]]);
+            cs.0[0].Segment.Base = 0xFFFF_0000;
+            cs.0[0].Segment.Selector = 0xF000;
             api("WHvSetVirtualProcessorRegisters", unsafe {
-                WHvSetVirtualProcessorRegisters(self.partition.0, index, &WHvX64RegisterCs, 1, &cs)
+                WHvSetVirtualProcessorRegisters(self.partition.0, index, &WHvX64RegisterCs, 1, cs.0.as_ptr())
             })?;
         }
         Ok(vcpu)
@@ -283,30 +286,35 @@ impl WhpVcpu {
         Ok([out.Eax, out.Ebx, out.Ecx, out.Edx])
     }
 
-    fn get(&self, names: &[WHV_REGISTER_NAME]) -> Result<Vec<WHV_REGISTER_VALUE>> {
-        let mut values = vec![WHV_REGISTER_VALUE::default(); names.len()];
+    fn get<const N: usize>(&self, names: &[WHV_REGISTER_NAME; N]) -> Result<[WHV_REGISTER_VALUE; N]> {
+        let mut values = Regs16([WHV_REGISTER_VALUE::default(); N]);
         api("WHvGetVirtualProcessorRegisters", unsafe {
             WHvGetVirtualProcessorRegisters(
                 self.partition.0,
                 self.index,
                 names.as_ptr(),
                 names.len() as u32,
-                values.as_mut_ptr(),
+                values.0.as_mut_ptr(),
             )
         })?;
-        Ok(values)
+        Ok(values.0)
     }
 
     fn set(&self, regs: &[(WHV_REGISTER_NAME, u64)]) -> Result<()> {
-        let names: Vec<_> = regs.iter().map(|r| r.0).collect();
-        let values: Vec<_> = regs.iter().map(|r| WHV_REGISTER_VALUE { Reg64: r.1 }).collect();
+        assert!(regs.len() <= 8, "WHP register batch exceeds fixed buffer");
+        let mut names = [WHvX64RegisterRax; 8];
+        let mut values = Regs16([WHV_REGISTER_VALUE::default(); 8]);
+        for (i, &(name, value)) in regs.iter().enumerate() {
+            names[i] = name;
+            values.0[i] = WHV_REGISTER_VALUE { Reg64: value };
+        }
         api("WHvSetVirtualProcessorRegisters", unsafe {
             WHvSetVirtualProcessorRegisters(
                 self.partition.0,
                 self.index,
                 names.as_ptr(),
-                names.len() as u32,
-                values.as_ptr(),
+                regs.len() as u32,
+                values.0.as_ptr(),
             )
         })
     }
@@ -414,20 +422,25 @@ impl WhpVcpu {
         let v = self.get(&names)?;
         let [rcx, rsi, rdi, rflags] = std::array::from_fn(|i| unsafe { v[i].Reg64 });
         let step = if rflags & 1 << 10 != 0 { -i64::from(size) } else { i64::from(size) };
-        let mut regs = Vec::with_capacity(4);
+        let mut regs = [(WHvX64RegisterRip, 0u64); 4];
+        let mut n = 0;
         if destination {
-            regs.push((WHvX64RegisterRdi, rdi.wrapping_add_signed(step)));
+            regs[n] = (WHvX64RegisterRdi, rdi.wrapping_add_signed(step));
+            n += 1;
         }
         if source {
-            regs.push((WHvX64RegisterRsi, rsi.wrapping_add_signed(step)));
+            regs[n] = (WHvX64RegisterRsi, rsi.wrapping_add_signed(step));
+            n += 1;
         }
         if rep {
-            regs.push((WHvX64RegisterRcx, rcx.wrapping_sub(1)));
+            regs[n] = (WHvX64RegisterRcx, rcx.wrapping_sub(1));
+            n += 1;
         }
         if !rep || rcx == 1 {
-            regs.push((WHvX64RegisterRip, next_rip));
+            regs[n] = (WHvX64RegisterRip, next_rip);
+            n += 1;
         }
-        self.set(&regs)
+        self.set(&regs[..n])
     }
 
     fn handle_mmio(&mut self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
@@ -541,7 +554,7 @@ impl Vcpu for WhpVcpu {
             }
             Some(PendingRead::Mmio { dst, size, sign_extend, next_rip }) => {
                 let name = gpr_name(dst)?;
-                let old = self.get64(name)?;
+                let old = if dst.size() < 4 { self.get64(name)? } else { 0 };
                 let v = mmio::extend(value, size, sign_extend);
                 self.set(&[(name, mmio::merge_register(dst, old, v)), (WHvX64RegisterRip, next_rip)])
             }
@@ -558,8 +571,9 @@ impl Vcpu for WhpVcpu {
     }
 
     fn regs(&self) -> Result<Regs> {
-        let mut names = GPR_NAMES.to_vec();
-        names.extend([
+        let mut names = [WHvX64RegisterRax; 23];
+        names[..GPR_NAMES.len()].copy_from_slice(&GPR_NAMES);
+        names[16..].copy_from_slice(&[
             WHvX64RegisterRip,
             WHvX64RegisterRflags,
             WHvX64RegisterCr0,

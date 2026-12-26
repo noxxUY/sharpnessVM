@@ -619,10 +619,15 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &F
     let mut stats = ExitStats::default();
     let started = std::time::Instant::now();
     let result = (|| -> Result<()> {
-    while !control.is_stopped() {
-        control.park_if_paused();
-        if control.is_stopped() {
-            break;
+    loop {
+        if control.attention() {
+            if control.is_stopped() {
+                break;
+            }
+            control.park_if_paused();
+            if control.is_stopped() {
+                break;
+            }
         }
         let exit = vcpu.run().with_context(|| format!("vcpu{index} run"))?;
         let t0 = stats_on.then(std::time::Instant::now);

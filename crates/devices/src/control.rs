@@ -1,5 +1,6 @@
 //! VM lifecycle state shared by devices and vCPU threads: stop and pause.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,7 @@ type Hook = Box<dyn Fn() + Send>;
 pub struct VmControl {
     state: Mutex<State>,
     changed: Condvar,
+    attention: AtomicBool,
     on_stop: Mutex<Option<Hook>>,
     on_pause: Mutex<Option<Box<dyn Fn(bool) + Send>>>,
 }
@@ -73,6 +75,7 @@ impl VmControl {
                 return;
             }
             s.reason = Some(reason);
+            self.attention.store(s.paused || s.reason.is_some(), Ordering::SeqCst);
         }
         self.changed.notify_all();
         self.kick();
@@ -84,6 +87,11 @@ impl VmControl {
 
     pub fn is_stopped(&self) -> bool {
         self.state.lock().unwrap().reason.is_some()
+    }
+
+    /// Whether a vCPU must inspect the locked stop/pause state before running.
+    pub fn attention(&self) -> bool {
+        self.attention.load(Ordering::SeqCst)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -103,6 +111,7 @@ impl VmControl {
                 return true;
             }
             s.paused = true;
+            self.attention.store(s.paused || s.reason.is_some(), Ordering::SeqCst);
         }
         self.kick();
         let deadline = Instant::now() + timeout;
@@ -141,7 +150,10 @@ impl VmControl {
         if hook && let Some(f) = self.on_pause.lock().unwrap().as_ref() {
             f(false);
         }
-        self.state.lock().unwrap().paused = false;
+        let mut s = self.state.lock().unwrap();
+        s.paused = false;
+        self.attention.store(s.paused || s.reason.is_some(), Ordering::SeqCst);
+        drop(s);
         self.changed.notify_all();
     }
 
@@ -236,5 +248,37 @@ mod tests {
         assert!(!c.pause(Duration::from_millis(20)));
         c.resume();
         assert!(!c.is_paused());
+    }
+
+    #[test]
+    fn attention_loop_survives_repeated_pause_resume_and_stop() {
+        let c = Arc::new(VmControl::new());
+        let mut threads = Vec::new();
+        for _ in 0..4 {
+            c.vcpu_started();
+            let c = c.clone();
+            threads.push(std::thread::spawn(move || loop {
+                if c.attention() {
+                    if c.is_stopped() {
+                        break;
+                    }
+                    c.park_if_paused();
+                    if c.is_stopped() {
+                        break;
+                    }
+                }
+                std::thread::yield_now();
+            }));
+        }
+        for _ in 0..200 {
+            assert!(c.pause(Duration::from_secs(1)));
+            c.resume();
+        }
+        assert!(c.pause(Duration::from_secs(1)));
+        c.request_stop(StopReason::HostRequest);
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(c.is_stopped());
     }
 }

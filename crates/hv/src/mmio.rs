@@ -146,7 +146,10 @@ mod tests {
 
     #[test]
     fn register_merging() {
+        assert_eq!(merge_register(Register::AL, 0x1122_3344_5566_7788, 0xAA), 0x1122_3344_5566_77AA);
+        assert_eq!(merge_register(Register::AX, 0x1122_3344_5566_7788, 0xAABB), 0x1122_3344_5566_AABB);
         assert_eq!(merge_register(Register::EAX, u64::MAX, 0x1234), 0x1234);
+        assert_eq!(merge_register(Register::RAX, u64::MAX, 0x1234), 0x1234);
         assert_eq!(merge_register(Register::AX, 0xFFFF_FFFF_FFFF_0000, 0x1234), 0xFFFF_FFFF_FFFF_1234);
         assert_eq!(merge_register(Register::AH, 0x1111, 0x22), 0x2211);
         assert_eq!(read_register(Register::BH, 0xABCD), 0xAB);
