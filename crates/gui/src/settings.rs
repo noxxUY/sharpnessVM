@@ -354,7 +354,7 @@ impl SettingsForm {
                     cx.notify();
                 }))
             }))
-            .child(note(tr("Los agentes se conectan desde Preferencias."), cx))
+            .child(note(tr("Los agentes conectados se ven en Preferencias."), cx))
             .into_any_element()
     }
 

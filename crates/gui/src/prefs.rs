@@ -7,6 +7,8 @@ use gpui::{App, Global};
 use i18n::Lang;
 use library::language::{self, PREFERENCES};
 
+use mcp::connect::Program;
+
 use crate::brand::ThemeChoice;
 
 /// What closing a window does to the machines that are on.
@@ -43,6 +45,8 @@ pub struct Prefs {
     pub on_close: OnClose,
     /// `None` = the one of Windows.
     pub language: Option<Lang>,
+    /// Programs for agents the user disconnected, in the order of `Program::ALL`. The others are connected by themselves.
+    pub agents_off: [bool; 3],
 }
 
 impl Global for Prefs {}
@@ -54,11 +58,13 @@ impl Prefs {
             theme: get("theme").and_then(ThemeChoice::from_key).unwrap_or(ThemeChoice::System),
             on_close: get("on_close").and_then(|v| OnClose::ALL.into_iter().find(|c| c.key() == v)).unwrap_or(OnClose::Keep),
             language: language::chosen(text),
+            agents_off: Program::ALL.map(|p| get("agents_off").is_some_and(|v| v.split(',').any(|k| k.trim() == p.key()))),
         }
     }
 
     fn text(&self) -> String {
-        format!("theme={}\non_close={}\nlanguage={}\n", self.theme.key(), self.on_close.key(), self.language.map_or("windows", Lang::code))
+        let off: Vec<_> = Program::ALL.into_iter().zip(self.agents_off).filter(|(_, off)| *off).map(|(p, _)| p.key()).collect();
+        format!("theme={}\non_close={}\nlanguage={}\nagents_off={}\n", self.theme.key(), self.on_close.key(), self.language.map_or("windows", Lang::code), off.join(","))
     }
 }
 
@@ -95,12 +101,14 @@ mod tests {
         for theme in ThemeChoice::ALL {
             for on_close in OnClose::ALL {
                 for language in [None, Some(Lang::En)] {
-                    let p = Prefs { theme, on_close, language };
-                    assert_eq!(Prefs::parse(&p.text()), p);
+                    for agents_off in [[false; 3], [true, false, true]] {
+                        let p = Prefs { theme, on_close, language, agents_off };
+                        assert_eq!(Prefs::parse(&p.text()), p);
+                    }
                 }
             }
         }
-        let default = Prefs { theme: ThemeChoice::System, on_close: OnClose::Keep, language: None };
+        let default = Prefs { theme: ThemeChoice::System, on_close: OnClose::Keep, language: None, agents_off: [false; 3] };
         assert_eq!(Prefs::parse(""), default);
         assert_eq!(Prefs::parse("theme=otro\nbasura\non_close"), default);
     }

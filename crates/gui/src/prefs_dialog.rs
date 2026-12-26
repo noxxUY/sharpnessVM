@@ -46,7 +46,7 @@ struct PrefsView {
     section: usize,
     /// Each program for agents, whether it is on this PC and whether it knows SharpnessVM.
     programs: Vec<(Program, bool, bool)>,
-    /// The one being connected.
+    /// The one being connected or disconnected.
     connecting: Option<Program>,
     /// How the last connection went, and whether it failed.
     said: Option<(String, bool)>,
@@ -175,12 +175,12 @@ impl PrefsView {
                     .child(div().flex_1().when(!installed, |d| d.text_color(theme.muted_foreground)).child(state))
                     .child(
                         Button::new(p.name())
-                            .label(if connected { tr("Conectar de nuevo") } else { tr("Conectar") })
-                            .accessibility_label(trf!("Conectar {}", p.name()))
+                            .label(if connected { tr("Desconectar") } else { tr("Conectar") })
+                            .accessibility_label(if connected { trf!("Desconectar {}", p.name()) } else { trf!("Conectar {}", p.name()) })
                             .small()
                             .loading(self.connecting == Some(p))
                             .disabled(!installed || self.connecting.is_some())
-                            .on_click(cx.listener(move |this, _, _w, cx| this.connect(p, cx))),
+                            .on_click(cx.listener(move |this, _, _w, cx| this.connect(p, !connected, cx))),
                     ),
             )
         });
@@ -189,23 +189,27 @@ impl PrefsView {
             .child(note(tr("Un agente de IA conectado puede crear máquinas y usar su escritorio como una persona. Todo pasa en esta PC."), cx))
             .children(rows)
             .children(self.said.clone().map(|(text, failed)| div().text_xs().when(failed, |d| d.text_color(theme.danger)).child(text)))
+            .child(help(tr("Se conectan solos cuando se abre SharpnessVM. El que desconectes queda desconectado."), cx))
             .child(help(tr("Usa libremente las máquinas que crea, que llegan a internet pero no a esta PC ni a tu red. Para las demás necesita tu permiso, en la configuración de cada una."), cx))
             .into_any_element()
     }
 
-    fn connect(&mut self, p: Program, cx: &mut Context<Self>) {
+    fn connect(&mut self, p: Program, on: bool, cx: &mut Context<Self>) {
+        prefs::set(cx, |prefs| prefs.agents_off[p as usize] = !on);
         (self.connecting, self.said) = (Some(p), None);
         cx.notify();
         let vms = self.manager.read(cx).lib.root().to_path_buf();
-        let task = cx.background_spawn(async move { p.connect(&vms) });
+        let task = cx.background_spawn(async move { if on { p.connect(&vms) } else { p.disconnect() } });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.connecting = None;
                 this.programs = programs();
                 this.said = Some(match result {
+                    Ok(()) if !on => (trf!("{} ya no puede usar SharpnessVM en sus próximas sesiones.", p.name()), false),
                     Ok(()) => (trf!("Listo. {} lo ve en la próxima sesión que abras.", p.name()), false),
-                    Err(e) => (trf!("No se pudo conectar: {}", format!("{e:#}")), true),
+                    Err(e) if on => (trf!("No se pudo conectar: {}", format!("{e:#}")), true),
+                    Err(e) => (trf!("No se pudo desconectar: {}", format!("{e:#}")), true),
                 });
                 cx.notify();
             });
@@ -272,6 +276,30 @@ impl Tile for Button {
 }
 
 impl Manager {
+    /// Tells the programs for agents on this PC about SharpnessVM, also after it moved. Not the ones the user disconnected,
+    /// and not when the machines are in a folder chosen for this run, as in tests.
+    pub fn connect_agents(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("SHARPNESSVM_HOME").is_some() {
+            return;
+        }
+        let (off, vms) = (prefs::get(cx).agents_off, self.lib.root().to_path_buf());
+        let task = cx.background_spawn(async move {
+            let missing = Program::ALL.into_iter().filter(|&p| !off[p as usize] && p.is_installed() && !p.is_current(&vms));
+            let connected = missing.filter(|p| p.connect(&vms).inspect_err(|e| log::warn!("{} was not connected: {e:#}", p.name())).is_ok());
+            connected.map(Program::name).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let names = task.await;
+            if !names.is_empty() {
+                let _ = this.update(cx, |m, cx| {
+                    m.flash = Some(trf!("Listo para agentes: {}. Lo ven en su próxima sesión.", names.join(", ")));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn open_prefs(&mut self, section: usize, window: &mut Window, cx: &mut Context<Self>) {
         let manager = cx.entity();
         let view = cx.new(|_| PrefsView { manager, section, programs: programs(), connecting: None, said: None });

@@ -212,6 +212,9 @@ impl Manager {
                 snapshot_id: None,
             }) };
         this.adopt(cx);
+        if this.selftest.is_none() {
+            this.connect_agents(cx);
+        }
         this
     }
 

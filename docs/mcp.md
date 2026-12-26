@@ -5,7 +5,8 @@ screen, clicks and types. It works with any system that has a screen, with nothi
 
 ## Connect
 
-In the app: menu → Preferences → Agents → Connect, for Claude Code, Codex or Cursor. The agent sees it in its next session.
+Open the app once: it connects Claude Code, Codex and Cursor by itself, whichever are on this PC, and again if SharpnessVM or the folder of the
+VMs moves. The agent sees it in its next session. Preferences → Agents shows them, and one disconnected there stays that way.
 
 From a terminal: `sharpnessvm-mcp --home <folder of the VMs> connect claude` (or `codex`, `cursor`). For any other program that
 speaks MCP, the command is `sharpnessvm-mcp.exe --home <folder of the VMs>`, over standard input and output. It must stay in the
