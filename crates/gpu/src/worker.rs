@@ -77,6 +77,8 @@ struct Worker {
     notifier: Option<QueueNotifier>,
     /// Sizes of the live resources.
     resources: HashMap<u32, (u32, u32)>,
+    /// Reused snapshot of the most recent guest request.
+    request: Vec<u32>,
     /// (resource, width, height) shown on the screen.
     scanout: Option<(u32, u32, u32)>,
     dirty: bool,
@@ -117,6 +119,7 @@ pub fn run(s: Setup, rx: Receiver<Msg>, info_tx: SyncSender<WorkerInfo>) {
         info,
         notifier: None,
         resources: HashMap::new(),
+        request: Vec::new(),
         scanout: None,
         dirty: false,
         last_show: None,
@@ -346,13 +349,25 @@ impl Worker {
     }
 
     fn execute(&mut self, queue: usize, chain: &DescChain) {
-        let request = self.read_request(chain);
-        let hdr = request.as_deref().and_then(Header::parse);
-        let (Some(request), Some(hdr)) = (request.as_deref(), hdr) else {
+        let mut request = std::mem::take(&mut self.request);
+        let Some(total) = self.read_request(chain, &mut request) else {
             log::warn!("virtio-gpu: malformed request");
+            self.recycle_request(request);
             return self.complete(queue, chain.head, 0);
         };
-        let response = if queue == 1 { self.cursor_command(&hdr, request) } else { self.command(&hdr, request) };
+        let words = request.as_slice();
+        let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) };
+        let request_bytes = &bytes[..total];
+        let Some(hdr) = Header::parse(request_bytes) else {
+            log::warn!("virtio-gpu: malformed request");
+            self.recycle_request(request);
+            return self.complete(queue, chain.head, 0);
+        };
+        let response = if queue == 1 {
+            self.cursor_command(&hdr, request_bytes)
+        } else {
+            self.command(&hdr, request_bytes, words)
+        };
         let response = match response {
             Ok(r) => r,
             Err(code) => {
@@ -371,20 +386,30 @@ impl Worker {
             }
             _ => self.complete(queue, chain.head, len),
         }
+        self.recycle_request(request);
     }
 
-    fn read_request(&self, chain: &DescChain) -> Option<Vec<u8>> {
+    fn read_request(&self, chain: &DescChain, buf: &mut Vec<u32>) -> Option<usize> {
         let total: usize = chain.descs.iter().filter(|d| !d.write).map(|d| d.len as usize).sum();
         if total > MAX_REQUEST {
             return None;
         }
-        let mut buf = vec![0; total];
+        buf.resize(total.div_ceil(4), 0);
+        let bytes = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 4) };
+        let bytes = &mut bytes[..total];
         let mut at = 0;
         for d in chain.descs.iter().filter(|d| !d.write) {
-            self.s.mem.read_bytes(d.addr, &mut buf[at..at + d.len as usize]).ok()?;
+            self.s.mem.read_bytes(d.addr, &mut bytes[at..at + d.len as usize]).ok()?;
             at += d.len as usize;
         }
-        Some(buf)
+        Some(total)
+    }
+
+    fn recycle_request(&mut self, mut request: Vec<u32>) {
+        if request.capacity() <= (1 << 20) / std::mem::size_of::<u32>() {
+            request.clear();
+            self.request = request;
+        }
     }
 
     fn write_response(&self, chain: &DescChain, mut data: &[u8]) -> u32 {
@@ -426,7 +451,7 @@ impl Worker {
         self.resources.get(&id).copied().ok_or(proto::RESP_ERR_INVALID_RESOURCE_ID)
     }
 
-    fn command(&mut self, hdr: &Header, req: &[u8]) -> Result<Vec<u8>, u32> {
+    fn command(&mut self, hdr: &Header, req: &[u8], request_words: &[u32]) -> Result<Vec<u8>, u32> {
         let body = Reader(&req[proto::HDR_LEN..]);
         let bad = proto::RESP_ERR_INVALID_PARAMETER;
         let ok = || Ok(hdr.response(proto::RESP_OK_NODATA));
@@ -626,8 +651,8 @@ impl Worker {
             }
             proto::CMD_SUBMIT_3D => {
                 let size = body.u32(0).ok_or(bad)? as usize;
-                let bytes = body.0.get(8..).and_then(|b| b.get(..size)).ok_or(bad)?;
-                let words: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+                body.0.get(8..).and_then(|b| b.get(..size)).ok_or(bad)?;
+                let words = request_words.get(8..8 + size / 4).ok_or(bad)?;
                 self.gl()?.submit(hdr.ctx_id, &words).map_err(|_| proto::RESP_ERR_UNSPEC)?;
                 ok()
             }

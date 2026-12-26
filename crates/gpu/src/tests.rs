@@ -153,6 +153,35 @@ fn bad_requests_get_errors() {
     }
 }
 
+#[test]
+fn request_snapshot_spans_odd_descriptor_lengths() {
+    let r = Rig::new();
+    let request: Vec<u8> = [CMD_GET_DISPLAY_INFO, 0, 0, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect();
+    r.mem.write_bytes(REQ, &request[..3]).unwrap();
+    r.mem.write_bytes(REQ + 0x100, &request[3..10]).unwrap();
+    r.mem.write_bytes(REQ + 0x200, &request[10..]).unwrap();
+    let chain = DescChain {
+        head: 11,
+        descs: vec![
+            Descriptor { addr: REQ, len: 3, write: false },
+            Descriptor { addr: REQ + 0x100, len: 7, write: false },
+            Descriptor { addr: REQ + 0x200, len: 14, write: false },
+            Descriptor { addr: RESP, len: 2048, write: true },
+        ],
+    };
+    r.tx.send(Msg::Chain { queue: 0, chain, epoch: r.epoch }).unwrap();
+    let started = Instant::now();
+    loop {
+        if let Some((head, _)) = r.done[0].lock().unwrap().pop() {
+            assert_eq!(head, 11);
+            assert_eq!(r.mem.read_u32(RESP).unwrap(), RESP_OK_DISPLAY_INFO);
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "split request never completed");
+        std::thread::yield_now();
+    }
+}
+
 fn start_one_pixel_scanout(r: &Rig) {
     assert_eq!(r.send(0, CMD_RESOURCE_CREATE_2D, &[1, 67, 1, 1]).0, RESP_OK_NODATA);
     r.mem.write_bytes(0x20000, &[0, 0, 0, 255]).unwrap();
