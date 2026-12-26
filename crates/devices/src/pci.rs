@@ -233,7 +233,7 @@ impl PciRoot {
             }
             for b in slot.bars.clone() {
                 let base = slot.bar_address(&b);
-                if base != 0 && addr >= base && addr < base + b.size {
+                if base != 0 && addr >= base && addr - base < b.size {
                     if write {
                         slot.func.bar_write(b.index, addr - base, data);
                     } else {
@@ -355,6 +355,21 @@ mod tests {
     fn cfg_w(io: &mut PciConfigIo, dev: u8, reg: u8, v: u32) {
         io.write(0, &(0x8000_0000u32 | (dev as u32) << 11 | reg as u32).to_le_bytes());
         io.write(4, &v.to_le_bytes());
+    }
+
+    #[test]
+    fn a_bar_at_the_end_of_the_address_space() {
+        let root = Arc::new(Mutex::new(PciRoot::new()));
+        root.lock().unwrap().add(Box::new(Dummy(vec![7; 0x4000])));
+        let mut io = PciConfigIo(root.clone());
+        cfg_w(&mut io, 1, 0x20, 0xFFFF_C000);
+        cfg_w(&mut io, 1, 0x24, 0xFFFF_FFFF);
+        cfg_w(&mut io, 1, 0x04, CMD_MEM as u32);
+        let mut b = [0u8; 1];
+        let mut root = root.lock().unwrap();
+        assert!(root.bar_access(u64::MAX, &mut b, false));
+        assert_eq!(b, [7]);
+        assert!(!root.bar_access(0xE000_0000, &mut b, false));
     }
 
     #[test]

@@ -97,8 +97,12 @@ const SLOT_CONFIGURED: u32 = 3;
 const DCI_CONTROL: usize = 1;
 const DCI_REPORTS: usize = 3;
 
-/// A ring that never ends would keep a vCPU thread busy forever; this is far above what drivers queue.
+/// TRBs read for one doorbell or one input event, links included. A ring that never ends would keep a thread busy
+/// forever; this is far above what drivers queue.
 const MAX_TRBS: usize = 4096;
+
+/// Guest structures start below this, so that the offsets inside them cannot overflow. There is no memory up there.
+const MAX_ADDRESS: u64 = u64::MAX - (1 << 24);
 
 type Trb = (u64, u32, u32);
 
@@ -233,9 +237,10 @@ impl Controller {
         Some((self.mem.read_u64(at).ok()?, self.mem.read_u32(at + 8).ok()?, control))
     }
 
-    /// Next TRB the driver handed over, with its address; follows link TRBs.
-    fn next_trb(&self, ring: &mut Ring) -> Option<(u64, Trb)> {
-        for _ in 0..MAX_TRBS {
+    /// Next TRB the driver handed over, with its address; follows link TRBs. Each one read comes out of `budget`.
+    fn next_trb(&self, ring: &mut Ring, budget: &mut usize) -> Option<(u64, Trb)> {
+        while *budget > 0 {
+            *budget -= 1;
             let at = ring.next;
             let trb = self.read_trb(at)?;
             if (trb.2 & TRB_CYCLE != 0) != ring.cycle {
@@ -252,9 +257,9 @@ impl Controller {
     }
 
     fn segment(&self, s: &State, index: u32) -> Option<(u64, u32)> {
-        let entry = (s.erstba & !0x3F) + u64::from(index) * 16;
+        let entry = (s.erstba & !0x3F).min(MAX_ADDRESS) + u64::from(index) * 16;
         let size = self.mem.read_u32(entry + 8).ok()? & 0xFFFF;
-        (size != 0).then_some((self.mem.read_u64(entry).ok()? & !0x3F, size))
+        (size != 0).then_some(((self.mem.read_u64(entry).ok()? & !0x3F).min(MAX_ADDRESS), size))
     }
 
     /// Address where the next event goes.
@@ -490,11 +495,12 @@ impl Controller {
     // ---- commands ----------------------------------------------------------------------------------------------------
 
     fn run_commands(&self, s: &mut State) {
-        for _ in 0..MAX_TRBS {
+        let mut budget = MAX_TRBS;
+        loop {
             let mut ring = s.commands;
-            let next = self.next_trb(&mut ring);
+            let next = self.next_trb(&mut ring, &mut budget);
             s.commands = ring;
-            let Some((at, (param, status, control))) = next else { return };
+            let Some((at, (param, _, control))) = next else { return };
             let mut slot = (control >> 24) as usize;
             let code = match trb_type(control) {
                 9 => match (1..=MAX_SLOTS).find(|&i| !s.slots[i].enabled) {
@@ -507,7 +513,7 @@ impl Controller {
                 },
                 23 => CC_SUCCESS,
                 10..=17 if !(1..=MAX_SLOTS).contains(&slot) || !s.slots[slot].enabled => CC_SLOT_NOT_ENABLED,
-                kind @ 10..=17 => self.slot_command(s, kind, slot, param, status, control).unwrap_or(CC_PARAMETER),
+                kind @ 10..=17 => self.slot_command(s, kind, slot, param, control, &mut budget).unwrap_or(CC_PARAMETER),
                 other => {
                     log::debug!("xhci: command {other} not supported");
                     CC_TRB_ERROR
@@ -519,7 +525,7 @@ impl Controller {
 
     /// Address of the slot's output device context.
     fn context(&self, s: &State, slot: usize) -> Option<u64> {
-        self.mem.read_u64(s.dcbaap + slot as u64 * 8).ok().map(|a| a & !0x3F).filter(|&a| a != 0)
+        self.mem.read_u64(s.dcbaap.min(MAX_ADDRESS) + slot as u64 * 8).ok().map(|a| a & !0x3F).filter(|a| (1..MAX_ADDRESS).contains(a))
     }
 
     fn update(&self, at: u64, mask: u32, value: u32) -> Option<()> {
@@ -545,8 +551,11 @@ impl Controller {
         self.set_endpoint(s, slot, dci, EP_RUNNING)
     }
 
-    fn slot_command(&self, s: &mut State, kind: u32, slot: usize, param: u64, _status: u32, control: u32) -> Option<u32> {
+    fn slot_command(&self, s: &mut State, kind: u32, slot: usize, param: u64, control: u32, budget: &mut usize) -> Option<u32> {
         let input = param & !0xF;
+        if input > MAX_ADDRESS {
+            return Some(CC_PARAMETER);
+        }
         let out = self.context(s, slot);
         let flags = |at: u64| self.mem.read_u32(input + at).ok();
         let dci = (control >> 16) as usize & 0x1F;
@@ -608,7 +617,7 @@ impl Controller {
             14 if s.slots[slot].endpoints[dci].state == EP_HALTED => self.set_endpoint(s, slot, dci, EP_STOPPED)?,
             15 if s.slots[slot].endpoints[dci].state == EP_RUNNING => {
                 let mut ring = s.slots[slot].endpoints[dci].ring;
-                let armed = self.next_trb(&mut ring);
+                let armed = self.next_trb(&mut ring, budget);
                 self.set_endpoint(s, slot, dci, EP_STOPPED)?;
                 if let Some((at, (_, length, _))) = armed {
                     let status = CC_STOPPED << 24 | length & 0x1_FFFF;
@@ -651,9 +660,10 @@ impl Controller {
         let mut answer: Option<Vec<u8>> = Some(Vec::new());
         let (mut sent, mut event_length) = (0usize, 0u32);
         let (mut short, mut reported) = (false, false);
-        for _ in 0..MAX_TRBS {
+        let mut budget = MAX_TRBS;
+        loop {
             let before = ring;
-            let Some((at, (param, status, control))) = self.next_trb(&mut ring) else { break };
+            let Some((at, (param, status, control))) = self.next_trb(&mut ring, &mut budget) else { break };
             let length = status & 0x1_FFFF;
             let mut left = 0;
             match trb_type(control) {
@@ -708,11 +718,16 @@ impl Controller {
         }
         let Some(slot) = (1..=MAX_SLOTS).find(|&i| s.slots[i].endpoints[DCI_REPORTS].state != EP_DISABLED) else { return };
         let Some(mut ring) = self.ready(s, slot, DCI_REPORTS) else { return };
+        let mut budget = MAX_TRBS;
         while let Some(report) = s.tablet.reports.front().map(Report::bytes) {
             let (mut sent, mut short, mut reported) = (0usize, false, false);
-            // Bounded: the links of a broken ring can make a chain without end.
-            for _ in 0..MAX_TRBS {
-                let Some((at, (param, status, control))) = self.next_trb(&mut ring) else { return };
+            loop {
+                let Some((at, (param, status, control))) = self.next_trb(&mut ring, &mut budget) else {
+                    if budget == 0 {
+                        s.tablet.reports.clear(); // a broken ring, with a chain or links without end
+                    }
+                    return;
+                };
                 let length = status & 0x1_FFFF;
                 let mut left = 0;
                 if trb_type(control) == TRB_NORMAL {
@@ -1180,6 +1195,58 @@ mod tests {
         r.tablet.buttons(1);
         r.w(DOORBELLS + 4, DCI_REPORTS as u32);
         assert_eq!(r.tablet.pending(), 0);
+    }
+
+    #[test]
+    fn many_reports_share_one_budget() {
+        /// Counts the lookups in guest memory.
+        struct Counting(Arc<TestMemory>, std::sync::atomic::AtomicUsize);
+        impl GuestMemoryAccess for Counting {
+            fn host_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.0.host_ptr(gpa, len)
+            }
+        }
+        let mut r = Rig::new();
+        r.enumerate();
+        r.configure();
+        for i in 0..400 {
+            r.tablet.buttons(i as u8 & 1 ^ 1);
+        }
+        // Links that lead to each other, and after each round one transfer that ends a report.
+        r.put(REPORTS, DATA, 6, TRB_NORMAL << 10 | 1);
+        for i in 1..200 {
+            r.put(REPORTS + i * 16, REPORTS + (i + 1) % 200 * 16, 0, TRB_LINK << 10 | 1);
+        }
+        let mem = Arc::new(Counting(r.mem.clone(), Default::default()));
+        let state = std::mem::replace(&mut *r.dev.0.lock(), State::new());
+        let c = Controller { state: Mutex::new(state), mem: mem.clone(), irq: r.msis.clone(), start: Instant::now() };
+        c.write(DOORBELLS + 4, DCI_REPORTS as u32);
+        assert!(mem.1.load(std::sync::atomic::Ordering::Relaxed) < 8 * MAX_TRBS);
+    }
+
+    #[test]
+    fn structures_at_the_end_of_the_address_space() {
+        for top in [u64::MAX, u64::MAX - 0xFF, u64::MAX - 0xFFFF] {
+            let mut r = Rig::new();
+            r.enumerate();
+            r.configure();
+            r.mem.write_bytes(0x800 + 8, &top.to_le_bytes()).unwrap();
+            for kind in 10..=17 {
+                r.put(COMMANDS + r.command * 16, top, 0, kind << 10 | 1 << 24 | 3 << 16 | 1);
+                r.command += 1;
+            }
+            r.w(DOORBELLS, 0);
+            r.w64(0x70, top);
+            r.w(DOORBELLS + 4, DCI_CONTROL as u32);
+            r.mem.write_bytes(0x900, &top.to_le_bytes()).unwrap();
+            r.w(PORTS, PORT_PP | PORT_PR);
+            r.w64(INTERRUPTER + 0x10, top);
+            r.w(PORTS, PORT_PP | PORT_PR);
+            r.w64(INTERRUPTER + 0x18, top);
+            r.w64(0x58, top & !0x3E);
+            r.w(DOORBELLS, 0);
+        }
     }
 
     #[test]

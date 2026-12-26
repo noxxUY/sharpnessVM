@@ -39,6 +39,8 @@ const NAME: &[u8] = b"SharpnessVM Tablet";
 /// Events kept while the guest has no free buffers; motion is coalesced, so this only
 /// fills up if the guest stops consuming for a long time.
 const MAX_PENDING: usize = 1024;
+/// Not even clicks wait beyond this: the guest has not read its events for thousands of them.
+const MAX_CLICKS: usize = 8 * MAX_PENDING;
 
 type Event = [u8; 8];
 
@@ -62,7 +64,7 @@ impl State {
     fn push_group(&mut self, group: &[Event]) {
         // Never drop button/wheel events (a lost release leaves a button stuck); motion can go.
         let motion_only = group.len() == 3 && group[0][0] == EV_ABS as u8;
-        if self.pending.len() + group.len() > MAX_PENDING && motion_only {
+        if self.pending.len() + group.len() > if motion_only { MAX_PENDING } else { MAX_CLICKS } {
             return;
         }
         self.pending.extend(group.iter().copied());
@@ -425,6 +427,16 @@ mod tests {
         let (mem, mut q) = rig(2);
         assert!(VirtioInput::statusq(&mut q, &mem));
         assert_eq!(mem.read_u16(0x3002).unwrap(), 2);
+    }
+
+    #[test]
+    fn clicks_nobody_reads_do_not_pile_up() {
+        let (_f, p) = tablet(Arc::new(TestMemory::new(0x1000)), Arc::new(NoIrq));
+        for i in 0..100_000 {
+            p.buttons(i as u8 & 1);
+            p.wheel(1);
+        }
+        assert!(p.pending() <= MAX_CLICKS);
     }
 
     #[test]

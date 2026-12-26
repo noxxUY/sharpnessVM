@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use crate::Device;
 
 pub const PIT_HZ: u64 = 1_193_182;
+/// Shortest time between interrupts, about 100 µs. A counter of 1 asks for a million per second, which would keep a
+/// host thread busy for nothing.
+const MIN_IRQ_TICKS: u64 = 120;
 
 #[derive(Clone, Copy, Default)]
 struct Channel {
@@ -30,6 +33,12 @@ struct Channel {
 impl Channel {
     fn period(&self) -> u64 {
         if self.reload == 0 { 0x10000 } else { self.reload as u64 }
+    }
+
+    /// Ticks between interrupts: the period, or several of them if it is too short.
+    fn irq_period(&self) -> u64 {
+        let p = self.period();
+        if self.mode == 0 { p } else { p * MIN_IRQ_TICKS.div_ceil(p) }
     }
 
     fn elapsed_ticks(&self, now: Instant) -> Option<u64> {
@@ -197,7 +206,7 @@ impl Pit {
     pub fn next_irq_deadline(&self) -> Option<Instant> {
         let c = &self.ch[0];
         let start = c.start?;
-        let nanos = c.period() * 1_000_000_000 / PIT_HZ;
+        let nanos = c.irq_period() * 1_000_000_000 / PIT_HZ;
         let period = Duration::from_nanos(nanos);
         match c.mode {
             0 if self.irq_fired == 0 => Some(start + period),
@@ -212,7 +221,7 @@ impl Pit {
             Some(d) if now >= d => {
                 // Coalesce missed periods (the guest only needs to see time advance).
                 let c = &self.ch[0];
-                let elapsed = c.elapsed_ticks(now).unwrap_or(0) / c.period();
+                let elapsed = c.elapsed_ticks(now).unwrap_or(0) / c.irq_period();
                 self.irq_fired = if c.mode == 0 { 1 } else { elapsed.max(self.irq_fired + 1) };
                 true
             }
@@ -299,6 +308,23 @@ mod tests {
         assert!(!p.tick(d - Duration::from_millis(1)));
         assert!(p.tick(d));
         assert!(p.next_irq_deadline().unwrap() > d);
+    }
+
+    #[test]
+    fn a_tiny_period_does_not_flood_the_host() {
+        for (count, mode) in [(1u16, 2u8), (1, 3), (2, 2), (7, 2), (119, 3)] {
+            let mut p = Pit::new();
+            p.write(3, &[0b0011_0000 | mode << 1]);
+            p.write(0, &[count as u8]);
+            p.write(0, &[0]);
+            let start = p.next_irq_deadline().unwrap();
+            let mut fired = 0;
+            while p.next_irq_deadline().unwrap() < start + Duration::from_millis(100) {
+                assert!(p.tick(p.next_irq_deadline().unwrap()));
+                fired += 1;
+            }
+            assert!((400..=1001).contains(&fired), "{fired} interrupts in 100 ms with a count of {count}");
+        }
     }
 
     #[test]

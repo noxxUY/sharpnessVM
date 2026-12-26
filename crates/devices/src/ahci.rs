@@ -18,6 +18,8 @@ const SECTOR: u64 = 512;
 const CD_SECTOR: u64 = 2048;
 /// Largest transfer of one command: 65536 sectors.
 const MAX_TRANSFER: usize = 32 << 20;
+/// 512-byte blocks of ranges one TRIM may carry, as IDENTIFY says: 512 ranges, each a call to the host.
+const MAX_TRIM_BLOCKS: u64 = 8;
 
 pub enum DriveKind {
     Disk { read_only: bool },
@@ -951,6 +953,9 @@ impl Engine {
 
     /// DATA SET MANAGEMENT / TRIM: gives freed ranges back to the host's disk.
     fn trim(&mut self, c: &Command, blocks: u64) -> Done {
+        if blocks > MAX_TRIM_BLOCKS {
+            return Done::Failed(ERR_ABRT);
+        }
         let len = (blocks * 512).min(c.transfer.len as u64).min(MAX_TRANSFER as u64) as usize;
         gather(&c.transfer, len, &mut self.buf);
         for e in self.buf.chunks_exact(8) {
@@ -998,7 +1003,7 @@ impl Engine {
         w[86] = 0x3400;
         w[87] = 0x4040;
         (0..4).for_each(|i| w[100 + i] = (total >> (16 * i)) as u16);
-        w[105] = 8;
+        w[105] = MAX_TRIM_BLOCKS as u16;
         w[106] = 0x6003; // 4 KiB physical sectors
         w[169] = 1; // TRIM
         w[217] = 1; // solid state
@@ -1770,6 +1775,18 @@ mod tests {
                 r.w(PORT + 0x18, CMD_FRE);
                 r.w(PORT + 0x18, CMD_FRE | CMD_ST);
             }
+        }
+    }
+
+    #[test]
+    fn a_trim_list_longer_than_announced_is_refused() {
+        let mut r = Rig::new(DriveKind::Disk { read_only: false }, vec![0; 1 << 20]);
+        for (count, ok) in [(MAX_TRIM_BLOCKS as u8, true), (MAX_TRIM_BLOCKS as u8 + 1, false), (0, false)] {
+            let mut f = fis(0x06, 0, count);
+            f[3] = 1;
+            assert_eq!(r.run(&f, &[], 4096, false) & IS_TFES == 0, ok, "{count} blocks");
+            r.w(PORT + 0x18, CMD_FRE);
+            r.w(PORT + 0x18, CMD_FRE | CMD_ST);
         }
     }
 

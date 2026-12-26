@@ -28,6 +28,9 @@ const S_UNSUPP: u8 = 2;
 const SEG_MAX: u32 = 254;
 const DIRECT_MIN: usize = 64 * 1024;
 const BOUNCE_MAX: usize = 1024 * 1024;
+/// Data of one request. Drivers ask for a few megabytes at most; without a limit one chain is terabytes of I/O that
+/// a stop has to wait for.
+const MAX_REQUEST: u64 = 64 << 20;
 
 thread_local! { static BOUNCE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
 
@@ -243,13 +246,16 @@ impl BlkCore {
         if first.write || first.len < 16 || !last.write || last.len < 1 || descs.len() < 2 {
             return (S_IOERR, 0);
         }
-        let (Ok(ty), Ok(sector)) = (mem.read_u32(first.addr), mem.read_u64(first.addr + 8)) else {
+        let (Ok(ty), Ok(sector)) = (mem.read_u32(first.addr), mem.read_u64(first.addr.saturating_add(8))) else {
             return (S_IOERR, 0);
         };
         let data = &descs[1..descs.len() - 1];
         let Some(offset) = sector.checked_mul(SECTOR) else {
             return finish_status(mem, last, S_IOERR, 0);
         };
+        if data.iter().map(|d| u64::from(d.len)).sum::<u64>() > MAX_REQUEST {
+            return finish_status(mem, last, S_IOERR, 0);
+        }
         let mut written = 0u32;
         let status = match ty {
             T_IN => transfer(self.backend.as_ref(), mem, data, true, offset, &mut written),
@@ -285,7 +291,7 @@ fn finish_status(mem: &dyn GuestMemoryAccess, last: &super::queue::Descriptor, s
     if mem.write_bytes(last.addr, &[status]).is_err() {
         return (S_IOERR, written);
     }
-    (status, written + 1)
+    (status, written.saturating_add(1))
 }
 
 fn transfer(
@@ -298,6 +304,8 @@ fn transfer(
 ) -> u8 {
     BOUNCE.with(|slot| {
         let mut bounce = slot.borrow_mut();
+        // A request that failed leaves its data behind.
+        bounce.clear();
         if bounce.capacity() < BOUNCE_MAX {
             bounce.reserve_exact(BOUNCE_MAX);
         }
@@ -648,6 +656,47 @@ mod tests {
             assert_eq!(backend.calls.load(Ordering::Relaxed), 0);
             assert_eq!(backend.len(), 4096);
         }
+    }
+
+    #[test]
+    fn a_failed_request_leaves_nothing_for_the_next() {
+        struct Broken;
+        impl BlockBackend for Broken {
+            fn len(&self) -> u64 {
+                1 << 20
+            }
+            fn read_at(&self, _: u64, _: &mut [u8]) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::Other.into())
+            }
+            fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::Other.into())
+            }
+            fn flush(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mem = TestMemory::new(0x10000);
+        mem.write_bytes(0x1000, &[0xEE; 0x1000]).unwrap();
+        mem.write_bytes(0x4000, &[0x11; 0x1000]).unwrap();
+        let two = |addr: u64| [0, 0x800].map(|o| super::super::queue::Descriptor { addr: addr + o, len: 512, write: false });
+        let mut written = 0;
+        assert_eq!(transfer(&Broken, &mem, &two(0x1000), false, 0, &mut written), S_IOERR);
+        let backend = Backend { bytes: Mutex::new(vec![0; 8192]), calls: AtomicUsize::new(0) };
+        assert_eq!(transfer(&backend, &mem, &two(0x4000), false, 0, &mut written), S_OK);
+        let bytes = backend.bytes.lock().unwrap();
+        assert!(bytes[..1024].iter().all(|&b| b == 0x11) && bytes[1024..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn huge_requests_are_refused() {
+        let mem = TestMemory::new(0x20000);
+        let backend = Arc::new(Backend { bytes: Mutex::new(vec![0; 0x10000]), calls: AtomicUsize::new(0) });
+        let core = BlkCore { backend: backend.clone(), read_only: false, id: [0; 20] };
+        let mut descs = vec![super::super::queue::Descriptor { addr: 0, len: 16, write: false }];
+        descs.extend(vec![super::super::queue::Descriptor { addr: 0x1000, len: 0x10000, write: true }; 1025]);
+        descs.push(super::super::queue::Descriptor { addr: 0x200, len: 1, write: true });
+        assert_eq!(core.handle(&DescChain { head: 0, descs }, &mem), (S_IOERR, 1));
+        assert_eq!(backend.calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]

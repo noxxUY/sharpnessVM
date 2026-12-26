@@ -1,10 +1,15 @@
 //! Split virtqueue (virtio 1.x §2.7).
 
+use std::time::Instant;
+
 use crate::mem::{BadAddress, GuestMemoryAccess, GuestMemoryExt, barrier};
 
 pub const DESC_F_NEXT: u16 = 1;
 pub const DESC_F_WRITE: u16 = 2;
 pub const DESC_F_INDIRECT: u16 = 4;
+
+/// Longest chain taken. Drivers stay far below; without it one indirect table is 65535 buffers.
+const MAX_CHAIN: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Descriptor {
@@ -42,6 +47,14 @@ pub struct Queue {
     next_used: u16,
     /// VIRTIO_RING_F_EVENT_IDX negotiated: use used_event/avail_event instead of flags.
     pub event_idx: bool,
+    /// Until when [`Queue::pop`] gives out work. A driver can refill the ring for as long as it is being emptied.
+    deadline: Option<Instant>,
+    expired: bool,
+}
+
+/// Rings are placed by the guest, so their addresses may be anything; past the end there is no memory.
+fn at(base: u64, offset: u64) -> u64 {
+    base.saturating_add(offset)
 }
 
 impl Queue {
@@ -57,11 +70,24 @@ impl Queue {
             next_avail: 0,
             next_used: 0,
             event_idx: false,
+            deadline: None,
+            expired: false,
         }
     }
 
     pub fn reset(&mut self) {
         *self = Self::new(self.max_size);
+    }
+
+    /// Starts a turn: from `deadline` on, `pop` finds nothing even if there is more.
+    pub(super) fn start_turn(&mut self, deadline: Instant) {
+        (self.deadline, self.expired) = (Some(deadline), false);
+    }
+
+    /// Ends the turn. True if it was cut short with work left.
+    pub(super) fn end_turn(&mut self) -> bool {
+        self.deadline = None;
+        std::mem::take(&mut self.expired)
     }
 
     fn read_desc(mem: &dyn GuestMemoryAccess, table: u64, i: u16) -> Result<(u64, u32, u16, u16), BadAddress> {
@@ -81,16 +107,20 @@ impl Queue {
         if !self.ready || self.size == 0 {
             return Ok(None);
         }
-        let avail_idx = mem.read_u16(self.avail_ring + 2)?;
+        let avail_idx = mem.read_u16(at(self.avail_ring, 2))?;
         if avail_idx == self.next_avail {
             return Ok(None);
         }
         if avail_idx.wrapping_sub(self.next_avail) > self.size {
             return Err(QueueError::Malformed("more buffers than the ring holds"));
         }
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.expired = true;
+            return Ok(None);
+        }
         barrier(); // read ring entries only after seeing the index
         let slot = self.next_avail % self.size;
-        let head = mem.read_u16(self.avail_ring + 4 + slot as u64 * 2)?;
+        let head = mem.read_u16(at(self.avail_ring, 4 + slot as u64 * 2))?;
         self.next_avail = self.next_avail.wrapping_add(1);
 
         let mut descs = Vec::new();
@@ -115,6 +145,9 @@ impl Queue {
                 i = 0;
                 continue;
             }
+            if descs.len() == MAX_CHAIN {
+                return Err(QueueError::Malformed("chain too long"));
+            }
             descs.push(Descriptor { addr, len, write: flags & DESC_F_WRITE != 0 });
             if flags & DESC_F_NEXT == 0 {
                 break;
@@ -127,12 +160,12 @@ impl Queue {
     /// Returns a chain to the driver with `len` bytes written into its writable buffers.
     pub fn push_used(&mut self, mem: &dyn GuestMemoryAccess, head: u16, len: u32) -> Result<(), QueueError> {
         let slot = self.next_used % self.size;
-        let entry = self.used_ring + 4 + slot as u64 * 8;
+        let entry = at(self.used_ring, 4 + slot as u64 * 8);
         mem.write_u32(entry, head as u32)?;
-        mem.write_u32(entry + 4, len)?;
+        mem.write_u32(at(entry, 4), len)?;
         self.next_used = self.next_used.wrapping_add(1);
         barrier(); // entry visible before the index
-        mem.write_u16(self.used_ring + 2, self.next_used)?;
+        mem.write_u16(at(self.used_ring, 2), self.next_used)?;
         Ok(())
     }
 
@@ -157,7 +190,7 @@ impl Queue {
             return !self.interrupts_suppressed(mem);
         }
         barrier();
-        let used_event = match mem.read_u16(self.avail_ring + 4 + 2 * self.size as u64) {
+        let used_event = match mem.read_u16(at(self.avail_ring, 4 + 2 * self.size as u64)) {
             Ok(v) => v,
             Err(_) => return true,
         };
@@ -169,7 +202,7 @@ impl Queue {
     /// after the ones already consumed (written after processing a batch).
     pub fn publish_avail_event(&self, mem: &dyn GuestMemoryAccess) {
         if self.event_idx && self.ready && self.size > 0 {
-            let _ = mem.write_u16(self.used_ring + 4 + 8 * self.size as u64, self.next_avail);
+            let _ = mem.write_u16(at(self.used_ring, 4 + 8 * self.size as u64), self.next_avail);
             barrier();
         }
     }
@@ -243,8 +276,23 @@ mod tests {
         // A descriptor that is its own successor.
         first(0x4000, 16, DESC_F_NEXT);
         assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed(_))));
+        // A long chain in an indirect table.
+        for i in 0..5000u64 {
+            mem.write_u16(0x10000 + i * 16 + 12, DESC_F_NEXT).unwrap();
+            mem.write_u16(0x10000 + i * 16 + 14, i as u16 + 1).unwrap();
+        }
+        first(0x10000, 6000 * 16, DESC_F_INDIRECT);
+        assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed("chain too long"))));
         first(0x4000, 16, 0);
         assert!(ring().pop(&mem).unwrap().is_some());
+        // Rings at the end of the address space.
+        for top in [u64::MAX, u64::MAX - 1, u64::MAX - 3] {
+            let mut q = Queue { avail_ring: top, used_ring: top, event_idx: true, ..ring() };
+            assert!(q.pop(&mem).is_err());
+            assert!(q.push_used(&mem, 0, 0).is_err());
+            q.publish_avail_event(&mem);
+            q.needs_interrupt(&mem, 5);
+        }
         mem.write_u16(0x2002, 9).unwrap();
         assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed(_))));
     }

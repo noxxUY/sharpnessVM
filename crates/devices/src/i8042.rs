@@ -416,6 +416,8 @@ impl I8042 {
         if !self.mouse.streaming || self.cfg & CFG_AUX_OFF != 0 {
             return;
         }
+        // No screen is that wide, and each packet moves 127 at most.
+        (dx, dy) = (dx.clamp(-16384, 16384), dy.clamp(-16384, 16384));
         loop {
             let (sx, sy) = (dx.clamp(-127, 127), dy.clamp(-127, 127));
             for b in Mouse::packet(sx, -sy, buttons) {

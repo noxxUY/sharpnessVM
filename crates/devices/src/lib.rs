@@ -9,6 +9,8 @@ pub mod debug;
 pub mod display;
 pub mod edid;
 pub mod fw_cfg;
+#[cfg(test)]
+mod hostile;
 pub mod i8042;
 pub mod ioapic;
 pub mod irq;

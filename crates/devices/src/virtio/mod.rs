@@ -13,6 +13,7 @@ pub mod queue;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 use crate::bus::{from_u64, to_u64};
 use crate::irq::{DoorbellProvider, InterruptSink, MmioFastPath};
@@ -39,6 +40,12 @@ const STATUS_DRIVER_OK: u8 = 4;
 const STATUS_FEATURES_OK: u8 = 8;
 
 const CAP_MSIX: u16 = 0x40;
+
+/// Longest time one notification works on a queue. The caller holds the queue's lock and often is a vCPU with the
+/// PCI bus locked too; a guest that keeps the ring full would never let go of them.
+const TURN: Duration = Duration::from_millis(50);
+/// Between turns, so that a reset or a stop gets the locks.
+const REST: Duration = Duration::from_millis(1);
 
 /// A virtio device model (block, net...). The transport handles everything else.
 pub trait VirtioDevice: Send + 'static {
@@ -89,6 +96,8 @@ struct Shared {
     processors: Vec<Option<Arc<dyn QueueProcessor>>>,
     msix: Mutex<Msix>,
     driver_ok: AtomicBool,
+    /// Queues whose work left over from a turn a thread is going to continue.
+    continuing: Vec<AtomicBool>,
 }
 
 impl Shared {
@@ -119,12 +128,14 @@ impl Shared {
         }
     }
 
-    /// Runs `process` on queue `index`, publishes avail_event, and interrupts the guest if needed.
-    fn run_queue(&self, index: usize, mut process: impl FnMut(&mut Queue, &dyn GuestMemoryAccess)) {
-        let Some(q) = self.queues.get(index) else { return };
+    /// Runs `process` on queue `index`, publishes avail_event, and interrupts the guest if needed. Returns true if
+    /// the turn ended with work left.
+    fn run_queue(&self, index: usize, mut process: impl FnMut(&mut Queue, &dyn GuestMemoryAccess)) -> bool {
+        let Some(q) = self.queues.get(index) else { return false };
         let mem = self.mem.as_ref();
         let mut q = q.lock().unwrap();
         let old_used = q.used_index();
+        q.start_turn(Instant::now() + TURN);
         process(&mut q, mem);
         q.publish_avail_event(mem);
         // Buffers may have arrived between the last pop and publishing avail_event; the
@@ -133,27 +144,62 @@ impl Shared {
             process(&mut q, mem);
             q.publish_avail_event(mem);
         }
+        let more = q.end_turn();
         if q.needs_interrupt(mem, old_used) {
             let v = q.msix_vector;
             drop(q);
             self.signal(v);
         }
+        more
+    }
+
+    /// Goes on with queue `index` in a thread, in turns, until `turn` says that nothing is left.
+    fn continue_later(&self, index: usize, turn: impl Fn() -> bool + Send + 'static, this: Weak<Shared>) {
+        if self.continuing[index].swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let work = move || {
+            loop {
+                std::thread::sleep(REST);
+                // Cleared before the turn: whoever is cut short from here on starts a thread of its own.
+                let Some(s) = this.upgrade() else { return };
+                s.continuing[index].store(false, Ordering::Release);
+                if !turn() || s.continuing[index].swap(true, Ordering::AcqRel) {
+                    return;
+                }
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("virtio-queue".into()).spawn(work) {
+            log::error!("virtio: no thread for a busy queue: {e}");
+            self.continuing[index].store(false, Ordering::Release);
+        }
     }
 
     /// Lock-free (device-wise) notify. Returns false if the queue has no processor.
-    fn fast_notify(&self, index: usize) -> bool {
-        let Some(Some(p)) = self.processors.get(index) else { return false };
-        if self.driver_ok.load(Ordering::Acquire) {
-            self.run_queue(index, |q, m| {
-                p.process(q, m);
-            });
+    fn fast_notify(self: &Arc<Self>, index: usize) -> bool {
+        let Some(Some(_)) = self.processors.get(index) else { return false };
+        if self.fast_turn(index) {
+            let this = Arc::downgrade(self);
+            let turn = {
+                let this = this.clone();
+                move || this.upgrade().is_some_and(|s| s.fast_turn(index))
+            };
+            self.continue_later(index, turn, this);
         }
         true
+    }
+
+    fn fast_turn(&self, index: usize) -> bool {
+        let Some(Some(p)) = self.processors.get(index) else { return false };
+        self.driver_ok.load(Ordering::Acquire)
+            && self.run_queue(index, |q, m| {
+                p.process(q, m);
+            })
     }
 }
 
 /// Queue notification from a host thread or the MMIO fast path.
-fn notify_from_host<D: VirtioDevice>(shared: &Shared, this: &Weak<Mutex<VirtioPci<D>>>, index: usize) {
+fn notify_from_host<D: VirtioDevice>(shared: &Arc<Shared>, this: &Weak<Mutex<VirtioPci<D>>>, index: usize) {
     if !shared.fast_notify(index) {
         if let Some(dev) = this.upgrade() {
             dev.lock().unwrap().notify(index);
@@ -242,6 +288,7 @@ impl<D: VirtioDevice> VirtioPci<D> {
                 isr: 0,
             }),
             driver_ok: AtomicBool::new(false),
+            continuing: (0..n).map(|_| AtomicBool::new(false)).collect(),
         });
         Self {
             dev,
@@ -282,12 +329,24 @@ impl<D: VirtioDevice> VirtioPci<D> {
             return;
         }
         let shared = self.shared.clone();
-        if !shared.fast_notify(index) {
-            let dev = &mut self.dev;
-            shared.run_queue(index, |q, m| {
-                dev.process_queue(index, q, m);
-            });
+        if !shared.fast_notify(index)
+            && self.slow_turn(index)
+            && let Some(this) = self.this.clone()
+        {
+            let turn = move || this.upgrade().is_some_and(|d| d.lock().unwrap().slow_turn(index));
+            shared.continue_later(index, turn, Arc::downgrade(&shared));
         }
+    }
+
+    /// A turn of a queue that needs the device lock.
+    fn slow_turn(&mut self, index: usize) -> bool {
+        if self.status & STATUS_DRIVER_OK == 0 {
+            return false;
+        }
+        let (dev, shared) = (&mut self.dev, self.shared.clone());
+        shared.run_queue(index, |q, m| {
+            dev.process_queue(index, q, m);
+        })
     }
 
     fn offered_features(&self) -> u64 {
@@ -397,6 +456,12 @@ impl<D: VirtioDevice> VirtioPci<D> {
             0x34 => self.with_selected(|q| q.used_ring = set_hi(q.used_ring)),
             _ => {}
         }
+    }
+}
+
+impl<D: VirtioDevice> Drop for VirtioPci<D> {
+    fn drop(&mut self) {
+        self.shared.driver_ok.store(false, Ordering::Release);
     }
 }
 
@@ -620,6 +685,74 @@ mod tests {
             self.0.lock().unwrap().push((addr, data));
         }
         fn set_gsi(&self, _: u32, _: bool) {}
+    }
+
+    /// Guest memory whose avail index is always one ahead: a ring that never empties.
+    struct Refilled(TestMemory);
+    impl GuestMemoryAccess for Refilled {
+        fn host_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+            if gpa == 0x2002 {
+                let next = self.0.read_u16(0x3002).unwrap().wrapping_add(1);
+                self.0.write_u16(0x2002, next).unwrap();
+            }
+            self.0.host_ptr(gpa, len)
+        }
+    }
+
+    struct Fast;
+    impl QueueProcessor for Fast {
+        fn process(&self, q: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
+            Echo.process_queue(0, q, mem)
+        }
+    }
+
+    struct FastEcho;
+    impl VirtioDevice for FastEcho {
+        fn device_type(&self) -> u16 {
+            1
+        }
+        fn features(&self) -> u64 {
+            VIRTIO_F_VERSION_1
+        }
+        fn queue_count(&self) -> usize {
+            1
+        }
+        fn read_config(&self, _: u64, _: &mut [u8]) {}
+        fn process_queue(&mut self, _: usize, _: &mut Queue, _: &dyn GuestMemoryAccess) -> bool {
+            false
+        }
+        fn queue_processor(&self, _: usize) -> Option<Arc<dyn QueueProcessor>> {
+            Some(Arc::new(Fast))
+        }
+    }
+
+    fn a_full_ring_lets_go<D: VirtioDevice>(dev: D) {
+        let mem = Arc::new(Refilled(TestMemory::new(0x10000)));
+        let mut d = VirtioHandle::new(VirtioPci::new(dev, mem.clone(), Arc::new(Msis::default())));
+        for (o, v) in [(0x20, 0x1000u32), (0x28, 0x2000), (0x30, 0x3000), (0x1C, 1), (0x14, 4)] {
+            d.bar_write(BAR, o, &v.to_le_bytes());
+        }
+        let used = || mem.0.read_u16(0x3002).unwrap();
+        let start = Instant::now();
+        d.bar_write(BAR, NOTIFY, &[0, 0]);
+        // The rest goes on by itself...
+        let seen = used();
+        while used() == seen {
+            assert!(start.elapsed() < Duration::from_secs(20), "the queue stopped");
+            std::thread::sleep(REST);
+        }
+        // ...and a reset ends it.
+        d.bar_write(BAR, 0x14, &0u32.to_le_bytes());
+        assert!(start.elapsed() < Duration::from_secs(20));
+        let seen = used();
+        std::thread::sleep(TURN);
+        assert_eq!(used(), seen);
+    }
+
+    #[test]
+    fn a_ring_that_never_empties_does_not_hold_the_device() {
+        a_full_ring_lets_go(Echo);
+        a_full_ring_lets_go(FastEcho);
     }
 
     #[test]
