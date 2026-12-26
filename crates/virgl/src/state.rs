@@ -191,6 +191,7 @@ pub struct Sub {
 
     sysvals: Box<SysVals>,
     sysval_buffer: GLuint,
+    zero_buffer: GLuint,
 
     xfbs: Vec<Rc<Xfb>>,
     xfb: Option<Rc<Xfb>>,
@@ -230,7 +231,7 @@ impl Sub {
             return bad("cannot switch GL contexts");
         }
         let mut fbs = [0; 3];
-        let (mut vao, mut ubo) = (0, 0);
+        let (mut vao, mut ubo, mut zero_buffer) = (0, 0, 0);
         // SAFETY: new objects in the new context.
         unsafe {
             if host.wgl.debug() {
@@ -240,6 +241,8 @@ impl Sub {
             gl::CreateVertexArrays(1, &mut vao);
             gl::CreateBuffers(1, &mut ubo);
             gl::NamedBufferStorage(ubo, size_of::<SysVals>() as isize, std::ptr::null(), gl::DYNAMIC_STORAGE_BIT);
+            gl::CreateBuffers(1, &mut zero_buffer);
+            gl::NamedBufferStorage(zero_buffer, 64, [0u8; 64].as_ptr().cast(), 0);
             gl::BindFramebuffer(gl::FRAMEBUFFER, fbs[0]);
             gl::NamedFramebufferReadBuffer(fbs[0], gl::NONE);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
@@ -297,6 +300,7 @@ impl Sub {
             cs_programs: HashMap::new(),
             sysvals: Box::new(sysvals),
             sysval_buffer: ubo,
+            zero_buffer,
             xfbs: Vec::new(),
             xfb: None,
             render_condition: None,
@@ -1311,7 +1315,7 @@ impl Sub {
             return;
         }
         let n = ve.elements.len();
-        let (mut bufs, mut offsets, mut strides) = ([0; 32], [0isize; 32], [0; 32]);
+        let (mut bufs, mut offsets, mut strides) = ([self.zero_buffer; 32], [0isize; 32], [0; 32]);
         for (i, e) in ve.elements.iter().enumerate() {
             if let Some(v) = self.vbos.get(e.vb)
                 && let Some(b) = v.res.as_ref().and_then(|r| r.buffer())
@@ -1512,7 +1516,10 @@ impl Sub {
 impl Drop for Sub {
     fn drop(&mut self) {
         // SAFETY: shared object owned by this sub-context.
-        unsafe { gl::DeleteBuffers(1, &self.sysval_buffer) };
+        unsafe {
+            gl::DeleteBuffers(1, &self.sysval_buffer);
+            gl::DeleteBuffers(1, &self.zero_buffer);
+        }
         crate::names_changed();
     }
 }

@@ -294,3 +294,87 @@ fn survives_garbage() {
         }
     }
 }
+
+/// A context that is ready to draw one green triangle covering texture 1 (4x4, handle 10), with the scissor on x < 2.
+fn green_triangle(r: &mut Renderer, vertex_bind: Option<u32>, memory: &mut [Vec<u8>; 2]) -> Vec<u32> {
+    r.ctx_create(1, "triangle").unwrap();
+    memory[0] = vec![0; 4 * 4 * 4];
+    memory[1] = [[-1.0f32, -1.0, 0.0, 1.0], [3.0, -1.0, 0.0, 1.0], [-1.0, 3.0, 0.0, 1.0]]
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let len = memory[1].len() as u32;
+    r.resource_create(1, &texture(BGRA, 4, 4)).unwrap();
+    r.attach_backing(1, iov(&mut memory[0])).unwrap();
+    r.ctx_attach_resource(1, 1);
+    let mut c = cmd(1, 8, &[10, 1, BGRA, 0, 0]);
+    c.extend(cmd(5, 0, &[1, 0, 10]));
+    let one = 1.0f32.to_bits();
+    c.extend(cmd(1, 2, &[11, 1 << 14 | 1 << 1, one, 0, 0, one, 0, 0, 0]));
+    c.extend(cmd(2, 2, &[11]));
+    c.extend(cmd(15, 0, &[0, 0, 4 << 16 | 2]));
+    let two = 2.0f32.to_bits();
+    c.extend(cmd(4, 0, &[0, two, two, one, two, two, 0]));
+    if let Some(bind) = vertex_bind {
+        r.resource_create(2, &buffer(len, bind)).unwrap();
+        r.attach_backing(2, iov(&mut memory[1])).unwrap();
+        r.ctx_attach_resource(1, 2);
+        if bind == VERTEX_BUFFER {
+            r.transfer_to_host(0, 2, &whole(len, 1)).unwrap();
+        }
+        c.extend(cmd(6, 0, &[16, 0, 2]));
+    }
+    c.extend(cmd(1, 5, &[12, 0, 0, 0, 31]));
+    c.extend(cmd(2, 5, &[12]));
+    // A color mask for all channels: the default blend state writes none.
+    c.extend(cmd(1, 1, &[15, 0, 0, 0xF << 27, 0, 0, 0, 0, 0, 0, 0]));
+    c.extend(cmd(2, 1, &[15]));
+    c.extend(cmd(1, 3, &[16, 0, 0, 0, 0]));
+    c.extend(cmd(2, 3, &[16]));
+    for (handle, stage, text) in [
+        (13, 0, "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\n  0: MOV OUT[0], IN[0]\n  1: END\n\0"),
+        (14, 1, "FRAG\nDCL OUT[0], COLOR\nIMM[0] FLT32 { 0.0000, 1.0000, 0.0000, 1.0000}\n  0: MOV OUT[0], IMM[0]\n  1: END\n\0"),
+    ] {
+        let mut payload = vec![handle, stage, text.len() as u32, 64, 0];
+        payload.extend(text.as_bytes().chunks(4).map(|x| {
+            let mut b = [0; 4];
+            b[..x.len()].copy_from_slice(x);
+            u32::from_le_bytes(b)
+        }));
+        c.extend(cmd(1, 4, &payload));
+        c.extend(cmd(31, 0, &[handle, stage]));
+    }
+    // Red everywhere: a clear ignores the scissor.
+    c.extend(cmd(7, 0, &[4, one, 0, 0, one, 0, 0, 0]));
+    c
+}
+
+const VERTEX_BUFFER: u32 = 1 << 4;
+const DRAW_TRIANGLE: [u32; 12] = [0, 3, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+
+#[test]
+fn a_draw_after_a_clear_is_scissored_again() {
+    let Some(mut r) = renderer() else { return };
+    let mut memory = Default::default();
+    let mut c = green_triangle(&mut r, Some(VERTEX_BUFFER), &mut memory);
+    c.extend(cmd(8, 0, &DRAW_TRIANGLE));
+    r.submit(1, &c).unwrap();
+    let image = read_back(&mut r, 1, 4, 4);
+    for (i, p) in image.chunks_exact(4).enumerate() {
+        assert_eq!(p, if i % 4 < 2 { [0, 255, 0, 255] } else { [0, 0, 255, 255] }, "pixel {i}");
+    }
+}
+
+/// The guest decides what it binds: a draw without a usable vertex buffer must not take the host process down.
+#[test]
+fn draws_without_a_vertex_buffer_do_not_crash() {
+    for bind in [None, Some(1 << 19)] {
+        let Some(mut r) = renderer() else { return };
+        let mut memory = Default::default();
+        let mut c = green_triangle(&mut r, bind, &mut memory);
+        c.extend(cmd(8, 0, &DRAW_TRIANGLE));
+        r.submit(1, &c).unwrap();
+        assert_eq!(read_back(&mut r, 1, 4, 4)[12..16], [0, 0, 255, 255]);
+    }
+}
