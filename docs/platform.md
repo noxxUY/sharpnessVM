@@ -17,7 +17,7 @@ Anything that differs from q35 must be discoverable at runtime (fw_cfg), never h
 | `0xFEE0_0000` | Local APIC (emulated by WHP, xAPIC mode) |
 | `0xFF00_0000 – 0xFFFF_FFFF` | Firmware ROM window. A ROM of size S is mapped read-only+exec at `0x1_0000_0000 - S` |
 | `0x1_0000_0000 – …` | RAM above 4 GiB (if RAM > 0xB000_0000) |
-| `0x80_0000_0000 – …` | 64-bit PCI MMIO window (512 GiB, 64-bit BARs) |
+| `0x80_0000_0000 – …` | 64-bit PCI MMIO window (512 GiB, 64-bit BARs). On hosts with 39-bit physical addresses it starts at `0x40_0000_0000` |
 
 The vCPU starts in the architectural reset state: real mode, `CS.base = 0xFFFF_0000`, `IP = 0xFFF0`
 → first instruction fetched at `0xFFFF_FFF0` (last 16 bytes of the ROM).
@@ -70,7 +70,7 @@ u32 cpu_count
 u64 ecam_base        = 0xB000_0000
 u64 mmio32_base      = 0xC000_0000
 u64 mmio32_size
-u64 mmio64_base      = 0x80_0000_0000
+u64 mmio64_base      = 0x80_0000_0000 (0x40_0000_0000 on 39-bit hosts)
 u64 mmio64_size
 u64 ioapic_base      = 0xFEC0_0000
 u64 lapic_base       = 0xFEE0_0000
