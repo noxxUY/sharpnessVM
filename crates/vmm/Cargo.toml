@@ -11,6 +11,7 @@ workspace = true
 anyhow = "1.0.105"
 devices = { version = "0.1.0", path = "../devices" }
 gpu = { path = "../gpu" }
+macgpu = { path = "../macgpu" }
 hv = { version = "0.1.0", path = "../hv" }
 log = "0.4.35"
 net = { version = "0.1.0", path = "../net" }

@@ -435,6 +435,11 @@ impl<H: Hypervisor> Machine<H> {
         } else {
             None
         };
+        // While it only listens: a second card, next to the plain one, that notes in this folder what macOS asks of it.
+        if let Some(folder) = std::env::var_os("SHARPNESSVM_MACGPU").filter(|_| cfg.setup.mac) {
+            let (function, _) = macgpu::MacGpu::new(mem_access.clone(), irq.clone(), resolution, Some(folder.into()))?;
+            pci.lock().unwrap().add(Box::new(function));
+        }
         let mut sound_out = match &cfg.sound {
             // A PC without speakers, or a file that cannot be written, must not keep the VM from starting.
             Some(target) => Some(sound::open(target).or_else(|e| {

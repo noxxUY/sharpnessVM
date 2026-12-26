@@ -3762,6 +3762,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "macgpu"
+version = "0.1.0"
+dependencies = [
+ "devices",
+ "log",
+]
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7074,6 +7082,7 @@ dependencies = [
  "gpu",
  "hv",
  "log",
+ "macgpu",
  "net",
  "sound",
  "windows 0.101.0",
