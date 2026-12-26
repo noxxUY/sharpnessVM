@@ -117,7 +117,8 @@ On 2026-12-26, besides the unit tests:
 - On the PC, without administrator: commands, files and the list of what starts by itself.
 
 **Not tested**: a complete Windows with its background activity, its Defender and `COM1` by that name (the installer gives the port none, so it was
-`\\.\GLOBALROOT\Device\Serial0`); scheduled tasks and hosts inside a VM; the restart of the VM in the middle; and any real malware.
+`\\.\GLOBALROOT\Device\Serial0`); scheduled tasks and hosts inside a VM; the restart of the VM in the middle; and any real malware. The last change of the client (it keeps its time limits
+while the guest never stops sending) came after the runs in the VM: only the tests in memory cover it.
 
 ## Limits
 
