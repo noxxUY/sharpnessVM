@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use devices::StopReason;
-use hv::whp::Whp;
+use hv::Native;
 use vmm::{Machine, MachineConfig};
 
 /// WHP partitions are created and torn down one at a time here: concurrent tests trip over each other.
@@ -49,7 +49,7 @@ fn hello_rom() -> Vec<u8> {
 #[test]
 fn real_mode_rom_prints_and_exits() {
     let _lock = WHP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(whp) = Whp::new() else {
+    let Ok(whp) = Native::new() else {
         eprintln!("WHP not available, skipping");
         return;
     };
@@ -102,7 +102,7 @@ fn config(display: bool, resolution: Option<(u32, u32)>) -> MachineConfig {
 #[test]
 fn bad_resolutions_are_refused_before_the_vm_is_built() {
     let _lock = WHP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(whp) = Whp::new() else {
+    let Ok(whp) = Native::new() else {
         eprintln!("WHP not available, skipping");
         return;
     };
@@ -120,7 +120,7 @@ fn bad_resolutions_are_refused_before_the_vm_is_built() {
 #[test]
 fn handles_of_a_finished_vm_do_not_block_the_next_one() {
     let _lock = WHP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(whp) = Whp::new() else {
+    let Ok(whp) = Native::new() else {
         eprintln!("WHP not available, skipping");
         return;
     };

@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result};
 use devices::virtio::blk::FileBackend;
 use devices::{StopReason, VmControl};
-use hv::whp::Whp;
+use hv::Native;
 use library::{DiskEntry, Vm, setup};
 use vmm::{DiskConfig, Machine, MachineConfig, SetupConfig};
 use windows::Win32::Foundation::HANDLE;
@@ -63,7 +63,7 @@ fn utc_offset() -> i64 {
 }
 
 /// What this PC can give to a VM. The same limits as in the settings of the app.
-fn host_limits(whp: &Whp) -> setup::Host {
+fn host_limits(whp: &Native) -> setup::Host {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: `m` is a valid MEMORYSTATUSEX with its length set.
     let total = if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { m.ullTotalPhys >> 20 } else { 8192 };
@@ -90,7 +90,7 @@ fn open_disks(vm: &Vm) -> Result<Disks> {
         .collect()
 }
 
-fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Arc<AtomicU32>, serial: Box<dyn Write + Send>) -> Result<Machine<Whp>> {
+fn build(whp: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Arc<AtomicU32>, serial: Box<dyn Write + Send>) -> Result<Machine<Native>> {
     let cfg = &vm.config;
     let fw_path = vm.firmware_path();
     let firmware = std::fs::read(&fw_path)
@@ -151,7 +151,7 @@ fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Arc<
 pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
     library::snapshot::check_whole(vm)?;
     let mut vm = vm.clone();
-    let whp = Whp::new().context(tr("Windows Hypervisor Platform no está disponible"))?;
+    let whp = Native::new().context(tr("Windows Hypervisor Platform no está disponible"))?;
     let mut host = host_limits(&whp);
     let mut disks: Option<(u32, Disks)> = None;
     // The last settings a machine could be built with.

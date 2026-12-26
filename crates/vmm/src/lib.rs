@@ -712,7 +712,10 @@ fn pit_loop(
 ) {
     use std::time::{Duration, Instant};
     // 1 ms scheduler granularity so periodic PIT interrupts are not 15.6 ms apart.
-    unsafe { windows::Win32::Media::timeBeginPeriod(1) };
+    #[cfg(windows)]
+    unsafe {
+        windows::Win32::Media::timeBeginPeriod(1)
+    };
     loop {
         if control.wait_while_paused(Duration::from_millis(100)) {
             continue;
@@ -738,7 +741,10 @@ fn pit_loop(
             }
         }
     }
-    unsafe { windows::Win32::Media::timeEndPeriod(1) };
+    #[cfg(windows)]
+    unsafe {
+        windows::Win32::Media::timeEndPeriod(1)
+    };
 }
 
 /// `opt/sharpnessvm/platform` v1, see `docs/platform.md`.

@@ -46,15 +46,16 @@ pub trait BlockBackend: Send + Sync {
     }
 }
 
-#[cfg(windows)]
 impl BlockBackend for std::fs::File {
     fn len(&self) -> u64 {
         self.metadata().map(|m| m.len()).unwrap_or(0)
     }
     fn read_at(&self, mut offset: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
-        use std::os::windows::fs::FileExt;
         while !buf.is_empty() {
-            let n = self.seek_read(buf, offset)?;
+            let n = match read_some(self, buf, offset) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => r?,
+            };
             if n == 0 {
                 // Past EOF of a sparse/short image: reads as zeros.
                 buf.fill(0);
@@ -66,9 +67,11 @@ impl BlockBackend for std::fs::File {
         Ok(())
     }
     fn write_at(&self, mut offset: u64, mut buf: &[u8]) -> std::io::Result<()> {
-        use std::os::windows::fs::FileExt;
         while !buf.is_empty() {
-            let n = self.seek_write(buf, offset)?;
+            let n = match write_some(self, buf, offset) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => r?,
+            };
             if n == 0 {
                 return Err(std::io::ErrorKind::WriteZero.into());
             }
@@ -81,26 +84,70 @@ impl BlockBackend for std::fs::File {
         self.sync_data()
     }
     fn discard(&self, offset: u64, len: u64) -> std::io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::IO::DeviceIoControl;
-        use windows::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
-        let range = FILE_ZERO_DATA_INFORMATION { FileOffset: offset as i64, BeyondFinalZero: (offset + len) as i64 };
-        let mut returned = 0;
-        // SAFETY: the handle is open for as long as `self`, and the input buffer has the size given.
-        unsafe {
-            DeviceIoControl(
-                HANDLE(self.as_raw_handle()),
-                FSCTL_SET_ZERO_DATA,
-                Some((&raw const range).cast()),
-                size_of_val(&range) as u32,
-                None,
-                0,
-                Some(&mut returned),
-                None,
-            )
-        }?;
-        Ok(())
+        punch(self, offset, len)
+    }
+}
+
+#[cfg(windows)]
+use std::os::windows::fs::FileExt as _;
+
+#[cfg(windows)]
+fn read_some(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    file.seek_read(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_some(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+    file.seek_write(buf, offset)
+}
+
+#[cfg(unix)]
+fn read_some(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buf, offset)
+}
+
+#[cfg(unix)]
+fn write_some(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::write_at(file, buf, offset)
+}
+
+/// Makes the range zeros that take no space.
+#[cfg(windows)]
+fn punch(file: &std::fs::File, offset: u64, len: u64) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
+    let range = FILE_ZERO_DATA_INFORMATION { FileOffset: offset as i64, BeyondFinalZero: (offset + len) as i64 };
+    let mut returned = 0;
+    // SAFETY: the handle is open for as long as `file`, and the input buffer has the size given.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(file.as_raw_handle()),
+            FSCTL_SET_ZERO_DATA,
+            Some((&raw const range).cast()),
+            size_of_val(&range) as u32,
+            None,
+            0,
+            Some(&mut returned),
+            None,
+        )
+    }?;
+    Ok(())
+}
+
+/// Makes the range zeros that take no space.
+#[cfg(unix)]
+fn punch(file: &std::fs::File, offset: u64, len: u64) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    if len == 0 {
+        return Ok(());
+    }
+    let (Ok(offset), Ok(len)) = (offset.try_into(), len.try_into()) else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+    // SAFETY: plain system call.
+    match unsafe { libc::fallocate64(file.as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, offset, len) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
     }
 }
 
@@ -130,7 +177,6 @@ impl FileBackend {
             })
             .collect::<std::io::Result<Vec<_>>>()?;
         let first = files[0].lock().unwrap();
-        #[cfg(windows)]
         claim(&first, read_only)?;
         let len = first.metadata()?.len();
         drop(first);
@@ -181,6 +227,17 @@ fn claim(file: &std::fs::File, read_only: bool) -> std::io::Result<()> {
     })
 }
 
+/// The lock lasts as long as the file is open. Only the programs that ask for it notice it; ours do.
+#[cfg(unix)]
+fn claim(file: &std::fs::File, read_only: bool) -> std::io::Result<()> {
+    use std::fs::TryLockError;
+    match if read_only { file.try_lock_shared() } else { file.try_lock() } {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, "another running VM uses this disk")),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 fn thread_slot() -> usize {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -188,7 +245,6 @@ fn thread_slot() -> usize {
     h.finish() as usize
 }
 
-#[cfg(windows)]
 impl BlockBackend for FileBackend {
     fn len(&self) -> u64 {
         self.len
@@ -487,7 +543,7 @@ impl VirtioDevice for VirtioBlk {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod file_tests {
     use super::*;
 

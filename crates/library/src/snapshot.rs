@@ -172,7 +172,10 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
                 use std::os::windows::fs::OpenOptionsExt;
                 o.share_mode(0); // exclusive: fails with a sharing violation if anyone has it open
             }
-            o.open(t).with_context(|| trf!("el disco {} está en uso (¿la VM está encendida?)", t.display()))?;
+            let file = o.open(t);
+            #[cfg(unix)]
+            let file = file.and_then(|f| Ok(f.try_lock()?)); // a running VM has it locked
+            file.with_context(|| trf!("el disco {} está en uso (¿la VM está encendida?)", t.display()))?;
         }
     }
     let mut done = 0;
@@ -253,7 +256,8 @@ pub fn allocated_size(p: &Path) -> Option<u64> {
 
 #[cfg(not(windows))]
 pub fn allocated_size(p: &Path) -> Option<u64> {
-    std::fs::metadata(p).ok().map(|m| m.len())
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).ok().map(|m| m.blocks() * 512)
 }
 
 fn sibling(p: &Path, ext: &str) -> PathBuf {
@@ -594,7 +598,6 @@ mod tests {
         let s = take(&vm, "x", false, &mut |_, _| {}).unwrap();
         poke(&a, 0, b"new");
         // the disk opened exactly like a running VM opens it
-        #[cfg(windows)]
         {
             let busy = devices::virtio::blk::FileBackend::open(&a, false, 2).unwrap();
             assert!(restore(&vm, &s.id, &mut |_, _| {}).is_err());

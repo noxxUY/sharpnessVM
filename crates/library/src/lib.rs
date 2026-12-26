@@ -1,4 +1,4 @@
-//! VM definitions stored under `%USERPROFILE%\SharpnessVM\<name>\vm.toml`.
+//! VM definitions stored under `SharpnessVM/<name>/vm.toml`, in the user's folder.
 
 use i18n::{app::tr, trf};
 use std::path::{Path, PathBuf};
@@ -337,27 +337,86 @@ pub(crate) fn is_leftover(name: &str) -> bool {
     name.starts_with(NEW) || name.starts_with(TRASH)
 }
 
-/// Says that a program is filling a staging directory. It is open as long as that lasts, and Windows deletes it when it is
-/// closed, also if the program dies.
+/// Says that a program is filling a staging directory.
 const BUSY: &str = ".busy";
 
-/// An empty directory `.new-<name>` in `root`; one of an earlier attempt that died is replaced. Drop the file before
+/// The file [`BUSY`]. It is open as long as that lasts, and Windows deletes it when it is closed, also if the program dies.
+#[cfg(windows)]
+pub(crate) struct Busy {
+    _file: std::fs::File,
+}
+
+#[cfg(windows)]
+impl Busy {
+    fn new(dir: &Path) -> std::io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x1_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let mut file = std::fs::OpenOptions::new();
+        file.access_mode(GENERIC_WRITE | DELETE).share_mode(0).custom_flags(DELETE_ON_CLOSE).create(true).write(true);
+        Ok(Self { _file: file.open(dir.join(BUSY))? })
+    }
+
+    fn is_in(dir: &Path) -> bool {
+        dir.join(BUSY).exists()
+    }
+}
+
+/// The file [`BUSY`]. It is locked as long as that lasts; one that is not is of a program that died.
+#[cfg(unix)]
+pub(crate) struct Busy {
+    _file: std::fs::File,
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+impl Busy {
+    fn new(dir: &Path) -> std::io::Result<Self> {
+        let path = dir.join(BUSY);
+        let file = std::fs::File::create(&path)?;
+        file.try_lock()?;
+        Ok(Self { _file: file, path })
+    }
+
+    fn is_in(dir: &Path) -> bool {
+        std::fs::File::open(dir.join(BUSY)).is_ok_and(|f| f.try_lock_shared().is_err())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// An empty directory `.new-<name>` in `root`; one of an earlier attempt that died is replaced. Drop the [`Busy`] before
 /// giving the directory its real name.
-pub(crate) fn staging_dir(root: &Path, name: &str) -> Result<(PathBuf, std::fs::File)> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const DELETE: u32 = 0x1_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+pub(crate) fn staging_dir(root: &Path, name: &str) -> Result<(PathBuf, Busy)> {
     let dir = root.join(format!("{NEW}{name}"));
     if dir.exists() {
-        ensure!(!dir.join(BUSY).exists(), "{}", trf!("{} está en uso", dir.display()));
+        ensure!(!Busy::is_in(&dir), "{}", trf!("{} está en uso", dir.display()));
         std::fs::remove_dir_all(&dir).with_context(|| trf!("borrando {}", dir.display()))?;
     }
     std::fs::create_dir_all(&dir).with_context(|| trf!("creando {}", dir.display()))?;
-    let mut busy = std::fs::OpenOptions::new();
-    busy.access_mode(GENERIC_WRITE | DELETE).share_mode(0).custom_flags(DELETE_ON_CLOSE).create(true).write(true);
-    let busy = busy.open(dir.join(BUSY)).with_context(|| trf!("creando {}", dir.display()))?;
+    let busy = Busy::new(&dir).with_context(|| trf!("creando {}", dir.display()))?;
     Ok((dir, busy))
+}
+
+/// Whether a program of this user has a file of `dir` open. Windows does not move a directory like that; Linux does, so
+/// it has to be asked.
+#[cfg(target_os = "linux")]
+fn in_use(dir: &Path) -> bool {
+    let Ok(dir) = dir.canonicalize() else { return false };
+    let entries = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
+    let processes = entries("/proc".into()).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().iter().all(u8::is_ascii_digit)));
+    processes.flat_map(|p| entries(p.join("fd"))).any(|fd| std::fs::read_link(fd).is_ok_and(|file| file.starts_with(&dir)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn in_use(_dir: &Path) -> bool {
+    false
 }
 
 /// Deletes the directory `root/name`: all of it or, if anything in it is open, nothing.
@@ -366,6 +425,7 @@ pub(crate) fn delete_dir(root: &Path, name: &str) -> Result<()> {
     if trash.exists() {
         std::fs::remove_dir_all(&trash).with_context(|| trf!("borrando {}", trash.display()))?;
     }
+    ensure!(!in_use(&dir), "{}", trf!("{} está en uso", dir.display()));
     move_patiently(&dir, &trash).with_context(|| trf!("{} está en uso", dir.display()))?;
     // What cannot be deleted now goes with `Library::remove_leftovers`.
     let _ = std::fs::remove_dir_all(&trash);
@@ -392,7 +452,7 @@ pub fn default_firmware_path() -> PathBuf {
     PathBuf::from("crates/firmware/target").join(FIRMWARE_FILE)
 }
 
-/// `%USERPROFILE%\SharpnessVM` (override with the `SHARPNESSVM_HOME` environment variable).
+/// `SharpnessVM` in the user's folder (override with the `SHARPNESSVM_HOME` environment variable).
 pub fn default_root() -> PathBuf {
     if let Some(p) = std::env::var_os("SHARPNESSVM_HOME") {
         return PathBuf::from(p);
@@ -619,6 +679,7 @@ impl Library {
         let mut new = Vm { dir: vm.dir.clone(), config: vm.config.clone() };
         new.config.name = name.to_string();
         validate(&new.config)?;
+        ensure!(!in_use(&vm.dir), "{}", trf!("{} está en uso", vm.dir.display()));
         std::fs::rename(&vm.dir, &dir).with_context(|| trf!("renombrando {}", vm.dir.display()))?;
         new.dir = dir;
         if let Err(e) = new.save() {

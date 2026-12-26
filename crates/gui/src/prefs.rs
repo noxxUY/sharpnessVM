@@ -74,7 +74,7 @@ fn path() -> PathBuf {
 
 pub fn load(cx: &mut App) {
     let prefs = Prefs::parse(&std::fs::read_to_string(path()).unwrap_or_default());
-    i18n::set(prefs.language.unwrap_or_else(language::of_windows));
+    i18n::set(prefs.language.unwrap_or_else(language::of_system));
     cx.set_global(prefs);
 }
 

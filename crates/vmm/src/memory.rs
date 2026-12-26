@@ -1,9 +1,8 @@
-//! Guest physical memory backed by host `VirtualAlloc` allocations.
+//! Guest physical memory backed by host memory that takes no space until it is used.
 
 use std::ptr::NonNull;
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
 
 /// One page-aligned host allocation, freed on drop.
 pub struct HostRegion {
@@ -18,9 +17,7 @@ unsafe impl Sync for HostRegion {}
 
 impl HostRegion {
     pub fn new(size: usize) -> Result<Self> {
-        // MEM_COMMIT pages are demand-zero: untouched guest RAM costs no physical memory.
-        let p = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as *mut u8;
-        let ptr = NonNull::new(p).with_context(|| format!("VirtualAlloc of {size} bytes failed"))?;
+        let ptr = NonNull::new(allocate(size)).with_context(|| format!("allocating {size} bytes failed: {}", std::io::Error::last_os_error()))?;
         Ok(Self { ptr, size })
     }
 
@@ -35,10 +32,38 @@ impl HostRegion {
 
 impl Drop for HostRegion {
     fn drop(&mut self) {
-        unsafe {
-            let _ = VirtualFree(self.ptr.as_ptr() as _, 0, MEM_RELEASE);
-        }
+        // SAFETY: from `allocate`, with this size.
+        unsafe { free(self.ptr.as_ptr(), self.size) }
     }
+}
+
+/// Zeroed pages, or null.
+#[cfg(windows)]
+fn allocate(size: usize) -> *mut u8 {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+    // SAFETY: a new allocation touches nothing that exists.
+    unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) }.cast()
+}
+
+#[cfg(windows)]
+unsafe fn free(p: *mut u8, _size: usize) {
+    use windows::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+    // SAFETY: the caller's promise.
+    let _ = unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+}
+
+/// Zeroed pages, or null.
+#[cfg(unix)]
+fn allocate(size: usize) -> *mut u8 {
+    // SAFETY: a new mapping touches nothing that exists.
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) };
+    if p == libc::MAP_FAILED { std::ptr::null_mut() } else { p.cast() }
+}
+
+#[cfg(unix)]
+unsafe fn free(p: *mut u8, size: usize) {
+    // SAFETY: the caller's promise.
+    unsafe { libc::munmap(p.cast(), size) };
 }
 
 pub struct GuestRegion {

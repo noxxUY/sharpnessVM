@@ -1,16 +1,29 @@
 //! Hypervisor abstraction for SharpnessVM.
 //!
-//! The VMM only talks to the [`Hypervisor`], [`Vm`] and [`Vcpu`] traits so that a
-//! second backend (our own AMD-V/SVM driver, on the roadmap) can be plugged in later.
-//! Today the only backend is Windows Hypervisor Platform ([`whp`]).
+//! The VMM only talks to the [`Hypervisor`], [`Vm`] and [`Vcpu`] traits. [`Native`] is the backend of the system
+//! this was built for: Windows Hypervisor Platform (`whp`) or Linux KVM (`kvm`).
 //!
 //! Exits follow a KVM-like protocol: [`Vcpu::run`] returns an [`Exit`]; for exits that
 //! need a value back (port reads, MMIO reads) the VMM calls [`Vcpu::complete_read`]
 //! before the next `run`. Instruction decoding and RIP advancement are the backend's job.
 
+#[cfg(target_os = "linux")]
+pub mod kvm;
+#[cfg(windows)]
 pub mod whp;
 
+#[cfg(windows)]
 mod mmio;
+
+#[cfg(target_os = "linux")]
+pub use kvm::Kvm as Native;
+#[cfg(windows)]
+pub use whp::Whp as Native;
+
+#[cfg(windows)]
+type OsError = windows::core::Error;
+#[cfg(not(windows))]
+type OsError = std::io::Error;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -20,7 +33,7 @@ pub enum Error {
     Api {
         op: &'static str,
         #[source]
-        source: windows::core::Error,
+        source: OsError,
     },
     #[error("unsupported guest operation: {0}")]
     Unsupported(String),

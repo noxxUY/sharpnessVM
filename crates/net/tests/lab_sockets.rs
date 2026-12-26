@@ -1,16 +1,22 @@
-//! Asks Windows whether this process has any socket while a guest uses the simulated internet. Alone in its file: the
+//! Asks the system whether this process has any socket while a guest uses the simulated internet. Alone in its file: the
 //! other tests of the same program would have theirs.
 
 use std::net::Ipv4Addr;
-use std::process::Command;
 
 use common::*;
 use net::{UserNetConfig, frames};
 
 mod common;
 
+#[cfg(unix)]
 fn sockets_of_this_process() -> usize {
-    let out = Command::new("netstat").args(["-a", "-n", "-o"]).output().unwrap();
+    let open = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+    open.filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.to_string_lossy().starts_with("socket:"))).count()
+}
+
+#[cfg(windows)]
+fn sockets_of_this_process() -> usize {
+    let out = std::process::Command::new("netstat").args(["-a", "-n", "-o"]).output().unwrap();
     let pid = std::process::id().to_string();
     String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.split_whitespace().last() == Some(&pid)).count()
 }
@@ -35,5 +41,5 @@ fn no_socket_exists_while_the_guest_uses_the_simulated_internet() {
         sockets_of_this_process()
     };
     assert_eq!(use_it(true), 0);
-    assert!(use_it(false) > 0, "netstat does not show what it should");
+    assert!(use_it(false) > 0, "the system does not show what it should");
 }

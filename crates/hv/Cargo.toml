@@ -8,10 +8,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 log = "0.4.35"
 thiserror = "2.0.21"
+
+[target.'cfg(windows)'.dependencies]
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 windows = { version = "0.101.0", features = ["Win32_System_Hypervisor", "Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading", "Win32_Security"] }
 
-[dev-dependencies]
-windows = { version = "0.101.0", features = ["Win32_System_Memory"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+kvm-bindings = { version = "0.14", features = ["fam-wrappers"] }
+kvm-ioctls = "0.25"
+libc = "0.2"
+vmm-sys-util = "0.15"

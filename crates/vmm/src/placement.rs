@@ -10,9 +10,11 @@
 //! different cores instead of all landing on the first ones. With more vCPUs than cores, cores are shared again.
 //! `SHARPNESSVM_NO_PLACEMENT=1` turns all of this off.
 
+#[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Next core to hand out (process-wide).
+#[cfg(windows)]
 static NEXT_CORE: AtomicUsize = AtomicUsize::new(0);
 
 /// Every physical core: (group, mask of its logical processors).
@@ -74,10 +76,9 @@ pub fn place_vcpu_thread(index: usize) {
     }
 }
 
+/// Linux spreads busy threads over the cores by itself.
 #[cfg(not(windows))]
-pub fn place_vcpu_thread(_index: usize) {
-    let _ = NEXT_CORE.load(Ordering::Relaxed);
-}
+pub fn place_vcpu_thread(_index: usize) {}
 
 #[cfg(all(test, windows))]
 mod tests {

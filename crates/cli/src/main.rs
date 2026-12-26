@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use devices::StopReason;
-use hv::whp::Whp;
+use hv::Native;
 use vmm::{Machine, MachineConfig};
 
 #[derive(Parser)]
@@ -155,7 +155,7 @@ fn main() {
 fn real_main() -> Result<i32> {
     match Cli::parse().command {
         Command::Check => {
-            Whp::new()?;
+            Native::new()?;
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
@@ -183,7 +183,7 @@ fn real_main() -> Result<i32> {
                 ))),
                 None => None,
             };
-            let whp = Whp::new()?;
+            let whp = Native::new()?;
             let console = console::RawConsole::enable();
             if console.is_raw() {
                 eprintln!("[sharpnessvm] console attached to COM1 - Ctrl+A X stops the VM, Ctrl+A P pauses/resumes it");

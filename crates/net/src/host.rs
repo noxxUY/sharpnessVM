@@ -1,5 +1,5 @@
-//! Everything that touches the real network: [`Outside`], the only door to it, and the helpers that need Windows APIs
-//! (resolver discovery, ICMP echo).
+//! Everything that touches the real network: [`Outside`], the only door to it, and the helpers that need the system's
+//! APIs (resolver discovery, routes, ICMP echo).
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use mio::net::{TcpListener, UdpSocket};
 
+#[cfg(windows)]
 use windows::Win32::NetworkManagement::IpHelper::{
     FIXED_INFO_W2KSP1, GetBestRoute, GetNetworkParams, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IcmpCloseHandle,
     IcmpCreateFile, IcmpSendEcho, MIB_IPFORWARDROW,
@@ -18,7 +19,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 pub const FALLBACK_DNS: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
 /// The only way from the NAT to the real network, the LAN and this PC. When closed (simulated internet) every method
-/// refuses before asking Windows for anything. No other file of this crate may open sockets; `tests/lab.rs` checks it.
+/// refuses before asking the system for anything. No other file of this crate may open sockets; `tests/lab.rs` checks it.
 #[derive(Clone)]
 pub struct Outside {
     open: bool,
@@ -91,6 +92,24 @@ impl Outside {
 }
 
 /// IPv4 resolvers configured on the host, first one preferred.
+#[cfg(unix)]
+pub fn host_dns_servers() -> Vec<Ipv4Addr> {
+    resolvers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())
+}
+
+#[cfg(any(unix, test))]
+fn resolvers(conf: &str) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    for ip in conf.lines().filter_map(|l| l.trim_start().strip_prefix("nameserver")).filter_map(|l| l.split_whitespace().next()?.parse().ok()) {
+        if ip != Ipv4Addr::UNSPECIFIED && !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
+/// IPv4 resolvers configured on the host, first one preferred.
+#[cfg(windows)]
 pub fn host_dns_servers() -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
     unsafe {
@@ -121,7 +140,7 @@ pub fn host_dns_servers() -> Vec<Ipv4Addr> {
     out
 }
 
-/// Whether connections to `ip` end in this PC: loopback, or any address its adapters have right now. Asks Windows which
+/// Whether connections to `ip` end in this PC: loopback, or any address its adapters have right now. Asks the system which
 /// address it would connect from, which for its own addresses is the same one; nothing is sent. When in doubt, yes.
 pub fn is_this_pc(ip: Ipv4Addr) -> bool {
     let source = || {
@@ -142,13 +161,46 @@ pub fn is_local_network(ip: Ipv4Addr) -> bool {
     if special || ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared || testing || a == 0 || a >= 224 {
         return true;
     }
+    is_neighbor(ip)
+}
+
+/// Whether this PC reaches `ip` without a router. A default route without a router is a VPN or a modem, not a network of
+/// neighbors.
+#[cfg(unix)]
+fn is_neighbor(ip: Ipv4Addr) -> bool {
+    std::fs::read_to_string("/proc/net/route").map_or(true, |table| direct_route(&table, ip))
+}
+
+/// The same with the text of `/proc/net/route`, where addresses are the in_addr bytes as a number of this processor.
+#[cfg(any(unix, test))]
+fn direct_route(table: &str, ip: Ipv4Addr) -> bool {
+    const UP: u32 = 1;
+    const GATEWAY: u32 = 2;
+    let ip = u32::from_ne_bytes(ip.octets());
+    let mut best: Option<((u32, std::cmp::Reverse<u32>), bool)> = None;
+    for line in table.lines().skip(1) {
+        let f: Vec<_> = line.split_whitespace().collect();
+        let hex = |i: usize| f.get(i).and_then(|v| u32::from_str_radix(v, 16).ok());
+        let metric = f.get(6).and_then(|v| v.parse().ok());
+        let (Some(to), Some(flags), Some(metric), Some(mask)) = (hex(1), hex(3), metric, hex(7)) else { continue };
+        let rank = (mask.count_ones(), std::cmp::Reverse(metric));
+        if flags & UP != 0 && ip & mask == to && best.is_none_or(|(b, _)| rank > b) {
+            best = Some((rank, mask != 0 && flags & GATEWAY == 0));
+        }
+    }
+    best.is_some_and(|(_, direct)| direct)
+}
+
+/// Whether this PC reaches `ip` without a router. A default route without a router is a VPN or a modem, not a network of
+/// neighbors.
+#[cfg(windows)]
+fn is_neighbor(ip: Ipv4Addr) -> bool {
     let mut route = MIB_IPFORWARDROW::default();
     // SAFETY: `route` outlives the call. Addresses are the in_addr bytes as stored in memory.
     if unsafe { GetBestRoute(u32::from_ne_bytes(ip.octets()), None, &mut route) } != 0 {
         // No route at all: there is nothing to reach.
         return false;
     }
-    // A default route without a router is a VPN or a modem, not a network of neighbors.
     const DIRECT: u32 = 3;
     // SAFETY: both members of the union are plain numbers.
     route.dwForwardMask != 0 && unsafe { route.Anonymous1.dwForwardType } == DIRECT
@@ -162,7 +214,77 @@ pub enum EchoResult {
     Failed,
 }
 
+/// Blocking ICMP echo through the kind of ICMP socket that needs no rights (`net.ipv4.ping_group_range`).
+#[cfg(unix)]
+pub fn icmp_echo(dst: Ipv4Addr, payload: &[u8], ttl: u8, timeout_ms: u32) -> EchoResult {
+    echo(dst, &payload[..payload.len().min(1400)], ttl.max(1), Duration::from_millis(timeout_ms.max(1).into())).unwrap_or(EchoResult::Failed)
+}
+
+#[cfg(unix)]
+fn echo(dst: Ipv4Addr, payload: &[u8], ttl: u8, timeout: Duration) -> io::Result<EchoResult> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // The kernel fills in the identifier and the checksum, and only gives us the answers to our own.
+    const REQUEST: [u8; 8] = [8, 0, 0, 0, 0, 0, 0, 1];
+    // SAFETY: plain system call; the descriptor is new. The methods of `UdpSocket` used here are those of any
+    // datagram socket.
+    let socket = unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, libc::IPPROTO_ICMP);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        std::net::UdpSocket::from_raw_fd(fd)
+    };
+    let on: libc::c_int = 1;
+    // SAFETY: the value and its size match.
+    if unsafe { libc::setsockopt(socket.as_raw_fd(), libc::IPPROTO_IP, libc::IP_RECVTTL, (&raw const on).cast(), size_of_val(&on) as u32) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    socket.set_ttl(ttl.into())?;
+    socket.connect((dst, 0))?;
+    socket.send(&[&REQUEST, payload].concat())?;
+    let end = std::time::Instant::now() + timeout;
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(EchoResult::Failed);
+        }
+        socket.set_read_timeout(Some(left))?;
+        let mut data = vec![0u8; payload.len() + 64];
+        let mut control = [0u64; 8];
+        let mut part = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
+        // SAFETY: `msghdr` is plain data; the buffers it points at outlive the call, which writes no more than their sizes,
+        // and the control messages are walked with the system's own macros.
+        let (n, reply_ttl) = unsafe {
+            let mut m: libc::msghdr = std::mem::zeroed();
+            m.msg_iov = &mut part;
+            m.msg_iovlen = 1;
+            m.msg_control = control.as_mut_ptr().cast();
+            m.msg_controllen = size_of_val(&control) as _;
+            let n = libc::recvmsg(socket.as_raw_fd(), &mut m, 0);
+            let mut ttl = 64;
+            let mut c = if n < 0 { std::ptr::null_mut() } else { libc::CMSG_FIRSTHDR(&m) };
+            while !c.is_null() {
+                if ((*c).cmsg_level, (*c).cmsg_type) == (libc::IPPROTO_IP, libc::IP_TTL) {
+                    ttl = libc::CMSG_DATA(c).cast::<libc::c_int>().read_unaligned() as u8;
+                }
+                c = libc::CMSG_NXTHDR(&m, c);
+            }
+            (n, ttl)
+        };
+        match usize::try_from(n) {
+            Err(_) => match io::Error::last_os_error() {
+                e if e.kind() == io::ErrorKind::Interrupted => {}
+                e => return Err(e),
+            },
+            // An answer (0), not something else about our packet.
+            Ok(n) if n >= 8 && data[0] == 0 => return Ok(EchoResult::Reply { data: data[8..n].to_vec(), ttl: reply_ttl }),
+            Ok(_) => {}
+        }
+    }
+}
+
 /// Blocking ICMP echo through the Windows ICMP helper API (no admin rights needed).
+#[cfg(windows)]
 pub fn icmp_echo(dst: Ipv4Addr, payload: &[u8], ttl: u8, timeout_ms: u32) -> EchoResult {
     let payload = &payload[..payload.len().min(1400)];
     unsafe {
@@ -202,6 +324,21 @@ pub fn icmp_echo(dst: Ipv4Addr, payload: &[u8], ttl: u8, timeout_ms: u32) -> Ech
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_resolvers_and_routes() {
+        let conf = "# x\nnameserver 127.0.0.53\nnameserver fe80::1\n nameserver 1.1.1.1 \nnameserver 1.1.1.1\nsearch lan\n";
+        assert_eq!(resolvers(conf), [Ipv4Addr::new(127, 0, 0, 53), Ipv4Addr::new(1, 1, 1, 1)]);
+        let table = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n\
+            eth0 00000000 0101A8C0 0003 0 0 100 00000000 0 0 0\n\
+            eth0 00007B0A 00000000 0001 0 0 100 0000FFFF 0 0 0\n\
+            eth0 00077B0A 0101A8C0 0003 0 0 100 00FFFFFF 0 0 0\n";
+        assert!(direct_route(table, Ipv4Addr::new(10, 123, 1, 1)));
+        assert!(!direct_route(table, Ipv4Addr::new(10, 123, 7, 1)), "through a router");
+        assert!(!direct_route(table, Ipv4Addr::new(8, 8, 8, 8)));
+        assert!(!direct_route("", Ipv4Addr::new(8, 8, 8, 8)));
+        assert!(!direct_route("h\ntun0 00000000 00000000 0001 0 0 0 00000000 0 0 0", Ipv4Addr::new(8, 8, 8, 8)));
+    }
 
     #[test]
     fn a_closed_door_refuses_everything() {

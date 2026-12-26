@@ -569,6 +569,10 @@ impl RawImage {
             options.share_mode(FILE_SHARE_READ);
         }
         let file = options.open(path)?;
+        #[cfg(unix)]
+        if !read_only {
+            file.try_lock()?;
+        }
         let len = file.metadata()?.len();
         Ok(Self {
             file,

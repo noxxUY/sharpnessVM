@@ -6,16 +6,9 @@
 //! from the guest-visible framebuffer memory: there is no per-frame callback and the guest
 //! never exits to the host to draw.
 
-use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
-use windows::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW,
-    PAGE_READWRITE, UnmapViewOfFile,
-};
-use windows::core::HSTRING;
+use section::Section;
 
 /// Pixel layouts the host knows how to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,12 +43,12 @@ impl DisplayMode {
     }
 }
 
-/// Zero-initialised memory in a named section, so that another process of the same user can map it too.
+/// Zero-initialised memory with a name, so that another process of the same user can map it too.
 pub struct Mapping {
     ptr: *mut u8,
     size: usize,
-    section: HANDLE,
     name: String,
+    section: Section,
 }
 
 // Plain memory shared with the guest (like RAM): races are the guest's and the viewer's business.
@@ -63,38 +56,15 @@ unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
 
 impl Mapping {
-    fn create(size: usize) -> windows::core::Result<Self> {
-        static COUNT: AtomicU64 = AtomicU64::new(0);
-        // `RandomState` is seeded by the system: names cannot be guessed and taken beforehand.
-        let random = || RandomState::new().hash_one(std::process::id());
-        let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("Local\\SharpnessVM-{}-{n}-{:016x}{:016x}", std::process::id(), random(), random());
-        let len = size as u64;
-        let section = unsafe {
-            CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, (len >> 32) as u32, len as u32, &HSTRING::from(&name))
-        }?;
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            unsafe { CloseHandle(section) }?;
-            return Err(ERROR_ALREADY_EXISTS.into());
-        }
-        Self::map(section, name, size, FILE_MAP_ALL_ACCESS)
+    fn create(size: usize) -> std::io::Result<Self> {
+        let (section, name) = Section::create(size)?;
+        Ok(Self { ptr: section.map(size, true)?, size, name, section })
     }
 
-    /// Maps, read-only, the memory another process created under `name`.
-    pub fn open(name: &str, size: usize) -> windows::core::Result<Self> {
-        let section = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name)) }?;
-        Self::map(section, name.to_string(), size, FILE_MAP_READ)
-    }
-
-    fn map(section: HANDLE, name: String, size: usize, access: FILE_MAP) -> windows::core::Result<Self> {
-        // Fails if the section is smaller than `size`.
-        let view = unsafe { MapViewOfFile(section, access, 0, 0, size) };
-        if view.Value.is_null() {
-            let e = windows::core::Error::from_thread();
-            let _ = unsafe { CloseHandle(section) };
-            return Err(e);
-        }
-        Ok(Self { ptr: view.Value.cast(), size, section, name })
+    /// Maps, read-only, the memory another process created under `name`. Fails if it is smaller than `size`.
+    pub fn open(name: &str, size: usize) -> std::io::Result<Self> {
+        let section = Section::open(name, size)?;
+        Ok(Self { ptr: section.map(size, false)?, size, name: name.to_string(), section })
     }
 
     pub fn name(&self) -> &str {
@@ -108,9 +78,126 @@ impl Mapping {
 
 impl Drop for Mapping {
     fn drop(&mut self) {
-        unsafe {
-            let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr.cast() });
-            let _ = CloseHandle(self.section);
+        // SAFETY: from `Section::map`, with this size, and nobody has the pointer without the `Mapping`.
+        unsafe { self.section.unmap(self.ptr, self.size) }
+    }
+}
+
+#[cfg(windows)]
+mod section {
+    use std::hash::{BuildHasher, RandomState};
+    use std::io::Result;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+    use windows::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE,
+        UnmapViewOfFile,
+    };
+    use windows::core::HSTRING;
+
+    pub struct Section(HANDLE);
+
+    impl Section {
+        pub fn create(size: usize) -> Result<(Self, String)> {
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            // `RandomState` is seeded by the system: names cannot be guessed and taken beforehand.
+            let random = || RandomState::new().hash_one(std::process::id());
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("Local\\SharpnessVM-{}-{n}-{:016x}{:016x}", std::process::id(), random(), random());
+            let len = size as u64;
+            let section = unsafe {
+                CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, (len >> 32) as u32, len as u32, &HSTRING::from(&name))
+            }?;
+            let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            let section = Self(section);
+            if existed {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            Ok((section, name))
+        }
+
+        pub fn open(name: &str, _size: usize) -> Result<Self> {
+            Ok(Self(unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name)) }?))
+        }
+
+        pub fn map(&self, size: usize, write: bool) -> Result<*mut u8> {
+            // Fails if the section is smaller than `size`.
+            let view = unsafe { MapViewOfFile(self.0, if write { FILE_MAP_ALL_ACCESS } else { FILE_MAP_READ }, 0, 0, size) };
+            if view.Value.is_null() {
+                return Err(windows::core::Error::from_thread().into());
+            }
+            Ok(view.Value.cast())
+        }
+
+        pub unsafe fn unmap(&self, p: *mut u8, _size: usize) {
+            // SAFETY: the caller's promise.
+            let _ = unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: p.cast() }) };
+        }
+    }
+
+    impl Drop for Section {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod section {
+    use std::fs::File;
+    use std::io::{Error, Result};
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    /// Memory without a file. Its name is the descriptor of this process as `/proc` shows it, which only this user can
+    /// open, and which goes away with the process.
+    pub struct Section(File);
+
+    impl Section {
+        pub fn create(size: usize) -> Result<(Self, String)> {
+            // SAFETY: plain system calls. `fd` is new and nobody else has it.
+            let file = unsafe {
+                let fd = libc::memfd_create(c"SharpnessVM".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
+                if fd < 0 {
+                    return Err(Error::last_os_error());
+                }
+                File::from_raw_fd(fd)
+            };
+            file.set_len(size as u64)?;
+            // Looking at memory that somebody cut short kills the process that looks.
+            // SAFETY: plain system call.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL) } < 0 {
+                return Err(Error::last_os_error());
+            }
+            let name = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
+            Ok((Self(file), name))
+        }
+
+        pub fn open(name: &str, size: usize) -> Result<Self> {
+            let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let known = name.strip_prefix("/proc/").and_then(|r| r.split_once("/fd/")).is_some_and(|(pid, fd)| number(pid) && number(fd));
+            if !known {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            let file = File::open(name)?;
+            // SAFETY: plain system call. It fails on what is not memory of this kind.
+            let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+            if seals < 0 || seals & libc::F_SEAL_SHRINK == 0 || file.metadata()?.len() < size as u64 {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            Ok(Self(file))
+        }
+
+        pub fn map(&self, size: usize, write: bool) -> Result<*mut u8> {
+            let access = libc::PROT_READ | if write { libc::PROT_WRITE } else { 0 };
+            // SAFETY: a new mapping touches nothing that exists.
+            let p = unsafe { libc::mmap(std::ptr::null_mut(), size, access, libc::MAP_SHARED, self.0.as_raw_fd(), 0) };
+            if p == libc::MAP_FAILED { Err(Error::last_os_error()) } else { Ok(p.cast()) }
+        }
+
+        pub unsafe fn unmap(&self, p: *mut u8, size: usize) {
+            // SAFETY: the caller's promise.
+            unsafe { libc::munmap(p.cast(), size) };
         }
     }
 }

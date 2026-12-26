@@ -1353,7 +1353,7 @@ fn hypervisor_problem() -> Option<String> {
     if std::env::args().any(|a| a == "--pretend-no-hypervisor") {
         return Some("prueba".into());
     }
-    hv::whp::Whp::new().err().map(|e| e.to_string())
+    hv::Native::new().err().map(|e| e.to_string())
 }
 
 pub(crate) fn human_bytes(b: u64) -> String {

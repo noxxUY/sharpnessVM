@@ -1,8 +1,38 @@
 use std::{fs::File, io, ops::Range};
 
-#[cfg(not(windows))]
-pub(super) fn allocated_ranges(_file: &File, len: u64) -> io::Result<Vec<Range<u64>>> {
-    Ok((len != 0).then_some(0..len).into_iter().collect())
+#[cfg(unix)]
+pub(super) fn allocated_ranges(file: &File, len: u64) -> io::Result<Vec<Range<u64>>> {
+    use std::os::fd::AsRawFd;
+    let next = |from: u64, what| -> io::Result<Option<u64>> {
+        // SAFETY: plain system call. Reads and writes here say their position, so moving the file's own does no harm.
+        let at = unsafe { libc::lseek64(file.as_raw_fd(), from as i64, what) };
+        match u64::try_from(at) {
+            Ok(at) => Ok(Some(at.min(len))),
+            Err(_) => match io::Error::last_os_error() {
+                e if e.raw_os_error() == Some(libc::ENXIO) => Ok(None),
+                e => Err(e),
+            },
+        }
+    };
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    while cursor < len {
+        let start = match next(cursor, libc::SEEK_DATA) {
+            Ok(Some(start)) => start,
+            Ok(None) => break,
+            // A file system that does not know: all of it.
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => return Ok(vec![0..len]),
+            Err(e) => return Err(e),
+        };
+        let end = next(start, libc::SEEK_HOLE)?.unwrap_or(len);
+        if start < end {
+            ranges.push(start..end);
+        } else if start >= len {
+            break;
+        }
+        cursor = end.max(cursor + 1);
+    }
+    Ok(ranges)
 }
 
 #[cfg(windows)]

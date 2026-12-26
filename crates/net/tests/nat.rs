@@ -231,8 +231,13 @@ fn icmp_echo_to_gateway_and_dns() {
 }
 
 #[test]
-fn icmp_echo_to_external_host_uses_windows_icmp() {
-    // Loopback needs no network, but still goes through IcmpSendEcho.
+fn icmp_echo_to_external_host_uses_the_system() {
+    #[cfg(unix)]
+    if std::fs::read_to_string("/proc/sys/net/ipv4/ping_group_range").is_ok_and(|r| r.split_whitespace().eq(["1", "0"])) {
+        eprintln!("skipped: this system lets nobody ping (net.ipv4.ping_group_range)");
+        return;
+    }
+    // Loopback needs no network, but still goes through the system's ICMP.
     assert!(echo_roundtrip(Ipv4Addr::LOCALHOST).is_some());
 }
 
@@ -355,6 +360,11 @@ fn new_udp_flows_replace_the_oldest() {
     let cfg = UserNetConfig::default();
     let to = guest_to(&cfg, GW);
     let mut net = UserNet::new(cfg).unwrap();
+    // While they come: what waits to be read is limited.
+    let last = std::thread::spawn(move || {
+        let mut b = [0; 8];
+        while server.recv(&mut b).unwrap() != 2 || u16::from_le_bytes([b[0], b[1]]) != 599 {}
+    });
     for i in 0..600u16 {
         for f in frames::udp_frames(&to, 10000 + i, port, &i.to_le_bytes(), i) {
             net.receive(f);
@@ -362,8 +372,7 @@ fn new_udp_flows_replace_the_oldest() {
         net.process();
     }
     assert_eq!(net.udp_flows(), 512);
-    let mut b = [0; 8];
-    while server.recv(&mut b).unwrap() != 2 || u16::from_le_bytes([b[0], b[1]]) != 599 {}
+    last.join().unwrap();
 }
 
 #[test]

@@ -6,7 +6,7 @@ use crate::formats;
 use crate::objects::*;
 use crate::resource::Resource;
 use crate::shader::*;
-use crate::{Error, Host, gl, wgl};
+use crate::{Error, Host, gl, platform};
 use gl::types::{GLenum, GLint, GLsizei, GLuint};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -146,7 +146,7 @@ type ProgramKey = ([u64; 5], bool);
 
 pub struct Sub {
     pub host: Rc<Host>,
-    gl: Option<wgl::Context>,
+    gl: Option<platform::Context>,
     pub objects: Objects,
     dirty: u32,
     dirty_viewports: u32,
@@ -225,16 +225,16 @@ impl Sub {
         if Rc::strong_count(&host) > MAX_CONTEXTS {
             return bad("too many GL contexts");
         }
-        let Some(ctx) = host.wgl.create_context() else { return bad("cannot create a GL context") };
-        if !host.wgl.make_current(&ctx) {
-            host.wgl.delete_context(ctx);
+        let Some(ctx) = host.platform.create_context() else { return bad("cannot create a GL context") };
+        if !host.platform.make_current(&ctx) {
+            host.platform.delete_context(ctx);
             return bad("cannot switch GL contexts");
         }
         let mut fbs = [0; 3];
         let (mut vao, mut ubo, mut zero_buffer) = (0, 0, 0);
         // SAFETY: new objects in the new context.
         unsafe {
-            if host.wgl.debug() {
+            if host.platform.debug() {
                 crate::enable_debug_output();
             }
             gl::CreateFramebuffers(3, fbs.as_mut_ptr());
@@ -313,7 +313,7 @@ impl Sub {
         // Contents changed in another context are only guaranteed to be seen after binding again.
         self.bound = Bound::default();
         self.dirty |= D_VERTEX | D_FRAMEBUFFER;
-        self.gl.as_ref().is_some_and(|c| self.host.wgl.make_current(c))
+        self.gl.as_ref().is_some_and(|c| self.host.platform.make_current(c))
     }
 
     /// A blit or similar has changed GL state behind the tracker's back.
@@ -1506,9 +1506,9 @@ impl Sub {
         let ctx = self.gl.take();
         // GL objects that are not shared die with the context, but their owners must not outlive it.
         drop(self);
-        host.wgl.make_root_current();
+        host.platform.make_root_current();
         if let Some(c) = ctx {
-            host.wgl.delete_context(c);
+            host.platform.delete_context(c);
         }
     }
 }

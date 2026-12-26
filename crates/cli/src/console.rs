@@ -8,15 +8,19 @@ use std::sync::{Arc, Mutex};
 
 use devices::serial::SerialInput;
 use devices::{StopReason, VmControl};
+#[cfg(windows)]
 use windows::Win32::Foundation::HANDLE;
+#[cfg(windows)]
 use windows::Win32::System::Console::*;
 
 /// Restores the console mode on drop.
+#[cfg(windows)]
 pub struct RawConsole {
     input: Option<(HANDLE, CONSOLE_MODE)>,
     output: Option<(HANDLE, CONSOLE_MODE)>,
 }
 
+#[cfg(windows)]
 impl RawConsole {
     pub fn enable() -> Self {
         unsafe {
@@ -48,6 +52,7 @@ impl RawConsole {
     }
 }
 
+#[cfg(windows)]
 impl Drop for RawConsole {
     fn drop(&mut self) {
         unsafe {
@@ -57,6 +62,42 @@ impl Drop for RawConsole {
             if let Some((h, m)) = self.output {
                 let _ = SetConsoleMode(h, m);
             }
+        }
+    }
+}
+
+/// Restores the terminal's mode on drop.
+#[cfg(unix)]
+pub struct RawConsole(Option<libc::termios>);
+
+#[cfg(unix)]
+impl RawConsole {
+    pub fn enable() -> Self {
+        // SAFETY: `termios` is plain data that the calls fill in, and they fail when stdin is not a terminal.
+        unsafe {
+            let mut mode: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut mode) != 0 {
+                return Self(None);
+            }
+            let mut raw = mode;
+            libc::cfmakeraw(&mut raw);
+            // Our own messages end their lines with a plain `\n`.
+            raw.c_oflag |= libc::OPOST | libc::ONLCR;
+            Self((libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) == 0).then_some(mode))
+        }
+    }
+
+    pub fn is_raw(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RawConsole {
+    fn drop(&mut self) {
+        if let Some(mode) = &self.0 {
+            // SAFETY: a mode the terminal had.
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, mode) };
         }
     }
 }

@@ -11,7 +11,9 @@ mod resource;
 mod shader;
 mod state;
 mod transfer;
-mod wgl;
+#[cfg_attr(windows, path = "wgl.rs")]
+#[cfg_attr(not(windows), path = "egl.rs")]
+mod platform;
 
 #[allow(clippy::all, unused, unsafe_op_in_unsafe_fn, non_camel_case_types, non_upper_case_globals)]
 pub(crate) mod gl {
@@ -103,7 +105,7 @@ struct Host {
     seamless_per_sampler: bool,
     offset_clamp: bool,
     blitter: blit::Blitter,
-    wgl: wgl::Wgl,
+    platform: platform::Platform,
 }
 
 thread_local! {
@@ -209,7 +211,7 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new() -> Result<Self, Error> {
-        let wgl = wgl::Wgl::new()?;
+        let platform = platform::Platform::new()?;
         // SAFETY: global pixel store defaults for the root context, valid string names.
         let info = unsafe {
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
@@ -220,7 +222,7 @@ impl Renderer {
         let formats = formats::Formats::probe();
         let capsets = caps::build(&limits, &formats);
         // Only now: probing causes errors on purpose.
-        if wgl.debug() {
+        if platform.debug() {
             enable_debug_output();
         }
         let layer = limits.has("GL_ARB_shader_viewport_layer_array");
@@ -248,7 +250,7 @@ impl Renderer {
             blitter: blit::Blitter::default(),
             limits,
             formats,
-            wgl,
+            platform,
         };
         Ok(Renderer {
             contexts: HashMap::new(),
@@ -292,7 +294,7 @@ impl Renderer {
                 Ok(())
             }
             Err(e) => {
-                self.host.wgl.make_root_current();
+                self.host.platform.make_root_current();
                 Err(e)
             }
         }
@@ -383,7 +385,7 @@ impl Renderer {
         if self.current != Some(ctx) {
             if !c.make_current() {
                 self.current = None;
-                self.host.wgl.make_root_current();
+                self.host.platform.make_root_current();
                 return Err(Error::Invalid("cannot switch GL contexts"));
             }
             self.current = Some(ctx);

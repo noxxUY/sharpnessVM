@@ -104,7 +104,7 @@ impl PrefsView {
             for l in [None].into_iter().chain(Lang::ALL.map(Some)) {
                 menu = menu.item(PopupMenuItem::new(name(l)).checked(l == current).on_click(move |_, _w, cx| {
                     prefs::set(cx, |p| p.language = l);
-                    i18n::set(l.unwrap_or_else(library::language::of_windows));
+                    i18n::set(l.unwrap_or_else(library::language::of_system));
                     cx.refresh_windows();
                 }));
             }

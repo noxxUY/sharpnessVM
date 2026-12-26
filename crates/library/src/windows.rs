@@ -140,10 +140,17 @@ pub fn check_iso(path: &Path) -> Result<()> {
 
 /// Whether part of the file was never written.
 fn has_holes(f: &std::fs::File, path: &Path, len: u64) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const SPARSE: u32 = 0x200;
-    let sparse = f.metadata().is_ok_and(|m| m.file_attributes() & SPARSE != 0);
-    sparse && crate::snapshot::allocated_size(path).is_some_and(|used| used < len / 100 * 99)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const SPARSE: u32 = 0x200;
+        if !f.metadata().is_ok_and(|m| m.file_attributes() & SPARSE != 0) {
+            return false;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = f;
+    crate::snapshot::allocated_size(path).is_some_and(|used| used < len / 100 * 99)
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ const CONTEXT_ROBUST_ACCESS_BIT: i32 = 4;
 
 type CreateContextAttribs = unsafe extern "system" fn(HDC, HGLRC, *const i32) -> HGLRC;
 
-pub struct Wgl {
+pub struct Platform {
     hwnd: HWND,
     hdc: HDC,
     root: HGLRC,
@@ -39,7 +39,7 @@ fn init_err(what: &str) -> Error {
     Error::Init(format!("{what}: {}", windows::core::Error::from_thread()))
 }
 
-impl Wgl {
+impl Platform {
     /// Leaves the root context current.
     pub fn new() -> Result<Self, Error> {
         // SAFETY: plain Win32 calls on objects created here; every failure path below releases them.
@@ -62,7 +62,7 @@ impl Wgl {
             .map_err(|_| init_err("CreateWindowEx"))?;
             let hdc = GetDC(Some(hwnd));
             match Self::with_window(hwnd, hdc) {
-                Ok(wgl) => Ok(wgl),
+                Ok(platform) => Ok(platform),
                 Err(e) => {
                     ReleaseDC(Some(hwnd), hdc);
                     let _ = DestroyWindow(hwnd);
@@ -98,7 +98,7 @@ impl Wgl {
             let create: CreateContextAttribs = std::mem::transmute(create);
 
             let debug = std::env::var_os("VIRGL_GL_DEBUG").is_some();
-            let mut wgl = Wgl { hwnd, hdc, root: HGLRC::default(), create, version: (4, 6), debug };
+            let mut wgl = Platform { hwnd, hdc, root: HGLRC::default(), create, version: (4, 6), debug };
             // The renderer relies on direct state access and clip control, hence 4.5.
             for version in [(4, 6), (4, 5)] {
                 wgl.version = version;
@@ -164,7 +164,7 @@ impl Wgl {
     }
 }
 
-impl Drop for Wgl {
+impl Drop for Platform {
     fn drop(&mut self) {
         // SAFETY: owned handles, released once.
         unsafe {
