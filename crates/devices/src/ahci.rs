@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use crate::bus::{from_u64, to_u64};
-use crate::irq::InterruptSink;
+use crate::irq::{FastWriteHandler, InterruptSink, MmioFastPath};
 use crate::mem::{GuestMemoryAccess, GuestMemoryExt};
 use crate::pci::{BarSpec, PciFunction, PciIds};
 use crate::virtio::blk::BlockBackend;
@@ -273,6 +273,9 @@ impl Hba {
 pub struct Ahci {
     hba: Arc<Hba>,
     workers: Vec<JoinHandle<()>>,
+    engines: Vec<Arc<Mutex<Engine>>>,
+    fast_mmio: Option<Arc<dyn MmioFastPath>>,
+    fast_guards: Vec<Box<dyn Send>>,
 }
 
 impl Ahci {
@@ -286,21 +289,69 @@ impl Ahci {
             let mut r = hba.lock();
             (0..drives.len()).for_each(|i| hba.reset_port(&mut r, i));
         }
-        let workers = drives
+        let engines: Vec<_> = drives
             .into_iter()
             .enumerate()
-            .map(|(i, drive)| {
-                let hba = hba.clone();
-                let worker = Worker { hba, port: i, drive, reset: false, sense: (0, 0, 0), buf: Vec::new() };
-                std::thread::Builder::new().name(format!("sata{i}")).spawn(move || worker.run()).expect("spawn SATA thread")
+            .map(|(port, drive)| {
+                Arc::new(Mutex::new(Engine {
+                    port,
+                    drive,
+                    reset: false,
+                    sense: (0, 0, 0),
+                    buf: Vec::new(),
+                    slow_streak: 0,
+                    worker_remaining: 0,
+                }))
             })
             .collect();
-        Self { hba, workers }
+        let workers = engines
+            .iter()
+            .enumerate()
+            .map(|(i, engine)| {
+                let worker = Worker {
+                    hba: hba.clone(),
+                    port: i,
+                    engine: engine.clone(),
+                };
+                std::thread::Builder::new()
+                    .name(format!("sata{i}"))
+                    .spawn(move || worker.run())
+                    .expect("spawn SATA thread")
+            })
+            .collect();
+        Self {
+            hba,
+            workers,
+            engines,
+            fast_mmio: None,
+            fast_guards: Vec::new(),
+        }
+    }
+
+    pub fn with_fast_mmio(mut self, provider: Arc<dyn MmioFastPath>) -> Self {
+        self.fast_mmio = Some(provider);
+        self
+    }
+
+    fn write_register(&self, offset: u64, value: u32) {
+        if offset >= 0x100 && (offset - 0x100) % 0x80 == 0x38 {
+            let port = ((offset - 0x100) / 0x80) as usize;
+            if port < self.engines.len() {
+                self.issue_ci(port, value);
+            }
+        } else {
+            self.hba.write(offset, value);
+        }
+    }
+
+    fn issue_ci(&self, port: usize, bits: u32) {
+        run_inline_request(self.hba.clone(), port, bits, self.engines[port].clone());
     }
 }
 
 impl Drop for Ahci {
     fn drop(&mut self) {
+        self.fast_guards.clear();
         self.hba.lock().stop = true;
         for work in &self.hba.work {
             work.notify_one();
@@ -355,14 +406,47 @@ impl PciFunction for Ahci {
 
     fn bar_write(&mut self, _bar: u8, offset: u64, data: &[u8]) {
         // Registers are dwords; drivers never write less.
-        if offset & 3 != 0 || data.len() < 4 {
+        if offset & 3 != 0 || !matches!(data.len(), 4 | 8) {
             log::debug!("ahci: ignored {}-byte write at {offset:#x}", data.len());
             return;
         }
         let v = to_u64(data);
-        self.hba.write(offset, v as u32);
+        self.write_register(offset, v as u32);
         if data.len() == 8 {
-            self.hba.write(offset + 4, (v >> 32) as u32);
+            self.write_register(offset + 4, (v >> 32) as u32);
+        }
+    }
+
+    fn bar_moved(&mut self, bar: u8, addr: Option<u64>) {
+        if bar != 5 {
+            return;
+        }
+        self.fast_guards.clear();
+        let (Some(provider), Some(addr)) = (&self.fast_mmio, addr) else {
+            return;
+        };
+        for port in 0..self.engines.len() {
+            let hba_addr = addr + 0x100 + port as u64 * 0x80 + 0x34;
+            let hba = self.hba.clone();
+            let engine = self.engines[port].clone();
+            let handler: FastWriteHandler = Arc::new(move |offset, data| {
+                if offset & 3 != 0 || !matches!(data.len(), 4 | 8) || offset + data.len() as u64 > 8
+                {
+                    return;
+                }
+                let value = to_u64(data);
+                if offset == 0 {
+                    hba.write(0x100 + port as u64 * 0x80 + 0x34, value as u32);
+                }
+                if offset == 4 {
+                    run_inline_request(hba.clone(), port, value as u32, engine.clone());
+                }
+                if offset == 0 && data.len() == 8 {
+                    run_inline_request(hba.clone(), port, (value >> 32) as u32, engine.clone());
+                }
+            });
+            self.fast_guards
+                .push(provider.register_write(hba_addr, 8, handler));
         }
     }
 }
@@ -384,11 +468,18 @@ enum Done {
 struct Worker {
     hba: Arc<Hba>,
     port: usize,
+    engine: Arc<Mutex<Engine>>,
+}
+
+struct Engine {
+    port: usize,
     drive: Drive,
     reset: bool,
     /// Sense key, ASC, ASCQ of the last failed packet command.
     sense: (u8, u8, u8),
     buf: Vec<u8>,
+    slow_streak: u8,
+    worker_remaining: u8,
 }
 
 /// Guest memory of one command.
@@ -404,8 +495,102 @@ struct Command {
     header: u64,
 }
 
+fn run_inline_request(hba: Arc<Hba>, port: usize, bits: u32, engine: Arc<Mutex<Engine>>) {
+    let action = {
+        let mut r = hba.lock();
+        let p = &mut r.ports[port];
+        if p.cmd & CMD_ST == 0 {
+            None
+        } else {
+            p.ci |= bits;
+            if !p.halted && !p.busy && p.ci.count_ones() == 1 {
+                let slot = p.ci.trailing_zeros();
+                p.busy = true;
+                p.next_slot = slot;
+                Some((slot, p.epoch, p.clb))
+            } else {
+                None
+            }
+        }
+    };
+    if let Some((slot, epoch, clb)) = action {
+        run_inline(hba, port, slot, epoch, clb, engine);
+    } else {
+        let r = hba.lock();
+        let wake = r.ports[port].ci != 0 && !r.ports[port].busy;
+        drop(r);
+        if wake {
+            hba.work[port].notify_one();
+        }
+    }
+}
+
+fn run_inline(
+    hba: Arc<Hba>,
+    port: usize,
+    slot: u32,
+    epoch: u64,
+    clb: u64,
+    engine_arc: Arc<Mutex<Engine>>,
+) {
+    let mut engine = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker {
+        hba: hba.clone(),
+        port,
+        engine: engine_arc.clone(),
+    };
+    if engine.worker_remaining != 0 {
+        drop(engine);
+        worker.clear_busy(epoch);
+        return;
+    }
+    let command = worker.fetch(clb + u64::from(slot) * 32);
+    let current = {
+        let r = hba.lock();
+        r.ports[port].epoch == epoch && r.ports[port].busy
+    };
+    if !current {
+        drop(engine);
+        worker.clear_busy(epoch);
+        return;
+    }
+    let Some(command) = command else {
+        engine.slow_streak = 0;
+        drop(engine);
+        worker.clear_busy(epoch);
+        return;
+    };
+    if !engine.inlineable(&command) {
+        engine.slow_streak = 0;
+        drop(engine);
+        worker.clear_busy(epoch);
+        return;
+    }
+    let started = std::time::Instant::now();
+    let mut moved = 0;
+    let done = engine.execute(&command, &mut moved);
+    if started.elapsed() > std::time::Duration::from_millis(2) {
+        engine.slow_streak = engine.slow_streak.saturating_add(1);
+        if engine.slow_streak >= 2 {
+            engine.worker_remaining = 64;
+            engine.slow_streak = 0;
+        }
+    } else {
+        engine.slow_streak = 0;
+    }
+    worker.finish(
+        &engine,
+        slot,
+        epoch,
+        done,
+        moved,
+        &command.fis,
+        Some(command.header),
+    );
+}
+
 impl Worker {
-    fn run(mut self) {
+    fn run(self) {
         let hba = self.hba.clone();
         loop {
             let (slot, epoch, clb) = {
@@ -415,8 +600,11 @@ impl Worker {
                         return;
                     }
                     let p = &mut r.ports[self.port];
-                    if p.ci != 0 && !p.halted && p.cmd & CMD_ST != 0 {
-                        let slot = (0..32).map(|i| (p.next_slot + i) % 32).find(|s| p.ci >> s & 1 != 0).unwrap_or(0);
+                    if p.ci != 0 && !p.busy && !p.halted && p.cmd & CMD_ST != 0 {
+                        let slot = (0..32)
+                            .map(|i| (p.next_slot + i) % 32)
+                            .find(|s| p.ci >> s & 1 != 0)
+                            .unwrap_or(0);
                         p.next_slot = slot;
                         p.busy = true;
                         break (slot, p.epoch, p.clb);
@@ -424,19 +612,43 @@ impl Worker {
                     r = hba.work[self.port].wait(r).unwrap_or_else(|e| e.into_inner());
                 }
             };
-            let (done, moved, fis) = match self.fetch(clb + u64::from(slot) * 32) {
+            let mut engine = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+            engine.worker_remaining = engine.worker_remaining.saturating_sub(1);
+            let command = self.fetch(clb + u64::from(slot) * 32);
+            let current = {
+                let r = hba.lock();
+                r.ports[self.port].epoch == epoch && r.ports[self.port].busy
+            };
+            if !current {
+                drop(engine);
+                self.clear_busy(epoch);
+                continue;
+            }
+            let (done, moved, fis, header) = match command {
                 Some(c) => {
                     let mut moved = 0;
-                    let done = self.execute(&c, &mut moved);
-                    let _ = hba.mem.write_u32(c.header + 4, moved as u32);
-                    (done, moved, c.fis)
+                    let done = engine.execute(&c, &mut moved);
+                    (done, moved, c.fis, Some(c.header))
                 }
                 None => {
                     log::warn!("sata{}: command table outside guest memory", self.port);
-                    (Done::Failed(ERR_ABRT), 0, [0; 20])
+                    (Done::Failed(ERR_ABRT), 0, [0; 20], None)
                 }
             };
-            self.finish(slot, epoch, done, moved, &fis);
+            self.finish(&engine, slot, epoch, done, moved, &fis, header);
+        }
+    }
+
+    fn clear_busy(&self, epoch: u64) {
+        let mut r = self.hba.lock();
+        let p = &mut r.ports[self.port];
+        if p.epoch == epoch || p.busy {
+            p.busy = false;
+        }
+        let wake = p.ci != 0;
+        drop(r);
+        if wake {
+            self.hba.work[self.port].notify_one();
         }
     }
 
@@ -465,14 +677,31 @@ impl Worker {
         Some(Command { fis, packet, transfer: t, header })
     }
 
-    fn finish(&mut self, slot: u32, epoch: u64, done: Done, moved: usize, fis: &[u8; 20]) {
+    fn finish(
+        &self,
+        engine: &Engine,
+        slot: u32,
+        epoch: u64,
+        done: Done,
+        moved: usize,
+        fis: &[u8; 20],
+        header: Option<u64>,
+    ) {
         let hba = self.hba.clone();
         let mut guard = hba.lock();
         let r = &mut *guard;
         let p = &mut r.ports[self.port];
         p.busy = false;
         if p.epoch != epoch {
+            let wake = p.ci != 0;
+            drop(guard);
+            if wake {
+                hba.work[self.port].notify_one();
+            }
             return;
+        }
+        if let Some(header) = header {
+            let _ = hba.mem.write_u32(header + 4, moved as u32);
         }
         let fb = (p.cmd & CMD_FRE != 0).then_some(p.fb);
         let post = |offset: u64, bytes: &[u8]| {
@@ -481,31 +710,42 @@ impl Worker {
             }
         };
         let mut causes = 0;
+        let mut clear_ci = false;
         let (mut status, mut error) = (ST_READY, 0u8);
         let mut reply = *fis;
         match done {
             Done::Queued => {
-                p.ci &= !(1 << slot);
-                p.sact &= !(1 << slot);
                 p.next_slot = (slot + 1) % 32;
                 p.tfd = u32::from(ST_READY);
                 let mut sdb = [0xA1, 0x40, ST_READY & 0x77, 0, 0, 0, 0, 0];
                 sdb[4..].copy_from_slice(&(1u32 << slot).to_le_bytes());
                 post(0x58, &sdb);
+                p.ci &= !(1 << slot);
+                p.sact &= !(1 << slot);
+                let wake = p.ci != 0;
                 let msi = hba.raise(r, self.port, IS_SDBS);
                 drop(guard);
+                if wake {
+                    hba.work[self.port].notify_one();
+                }
                 if let Some((addr, data)) = msi {
                     hba.irq.msi(addr, data);
                 }
                 return;
             }
             Done::Reset(released) => {
-                p.ci &= !(1 << slot);
                 p.next_slot = (slot + 1) % 32;
                 if !released {
+                    p.ci &= !(1 << slot);
+                    let wake = p.ci != 0;
+                    drop(guard);
+                    if wake {
+                        hba.work[self.port].notify_one();
+                    }
                     return;
                 }
                 p.sig = hba.signatures[self.port];
+                clear_ci = true;
                 reply = [0; 20];
                 let s = p.sig.to_le_bytes();
                 reply[12] = s[0];
@@ -513,8 +753,8 @@ impl Worker {
                 error = 1;
             }
             Done::Ok { pio } => {
-                p.ci &= !(1 << slot);
                 p.next_slot = (slot + 1) % 32;
+                clear_ci = true;
                 if pio {
                     let mut f = reply;
                     f[0] = 0x5F;
@@ -534,7 +774,7 @@ impl Worker {
                 causes |= IS_TFES;
             }
         }
-        if matches!(self.drive.kind, DriveKind::Cdrom) {
+        if matches!(engine.drive.kind, DriveKind::Cdrom) {
             reply[12] = 3; // interrupt reason: command complete
         }
         p.tfd = u32::from(error) << 8 | u32::from(status);
@@ -544,11 +784,51 @@ impl Worker {
         reply[3] = error;
         reply[15] = 0;
         post(0x40, &reply);
+        if clear_ci {
+            p.ci &= !(1 << slot);
+        }
+        let wake = p.ci != 0;
         let msi = hba.raise(r, self.port, causes | IS_DHRS);
         drop(guard);
+        if wake {
+            hba.work[self.port].notify_one();
+        }
         if let Some((addr, data)) = msi {
             hba.irq.msi(addr, data);
         }
+    }
+}
+
+impl Engine {
+    fn inlineable(&self, c: &Command) -> bool {
+        if !matches!(&self.drive.kind, DriveKind::Disk { .. })
+            || c.fis[0] != 0x27
+            || c.fis[1] & 0x80 == 0
+            || c.fis[7] & 0x80 != 0
+            || c.transfer.len > 64 * 1024
+        {
+            return false;
+        }
+        matches!(
+            c.fis[2],
+            0x20 | 0x21
+                | 0x24
+                | 0x25
+                | 0x29
+                | 0xC4
+                | 0xC8
+                | 0xC9
+                | 0x60
+                | 0x30
+                | 0x31
+                | 0x34
+                | 0x35
+                | 0x39
+                | 0xC5
+                | 0xCA
+                | 0xCB
+                | 0x61
+        )
     }
 
     fn execute(&mut self, c: &Command, moved: &mut usize) -> Done {
@@ -987,6 +1267,106 @@ mod tests {
         }
     }
 
+    struct WaitBackend {
+        bytes: Mutex<Vec<u8>>,
+        gate: (Mutex<(bool, bool)>, Condvar),
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl BlockBackend for WaitBackend {
+        fn len(&self) -> u64 {
+            self.bytes.lock().unwrap().len() as u64
+        }
+        fn read_at(&self, o: u64, b: &mut [u8]) -> std::io::Result<()> {
+            if self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                == 0
+            {
+                let (lock, cv) = &self.gate;
+                let mut state = lock.lock().unwrap();
+                state.0 = true;
+                cv.notify_all();
+                while !state.1 {
+                    state = cv.wait(state).unwrap();
+                }
+            }
+            b.copy_from_slice(&self.bytes.lock().unwrap()[o as usize..o as usize + b.len()]);
+            Ok(())
+        }
+        fn write_at(&self, o: u64, b: &[u8]) -> std::io::Result<()> {
+            self.bytes.lock().unwrap()[o as usize..o as usize + b.len()].copy_from_slice(b);
+            Ok(())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailingBackend;
+    impl BlockBackend for FailingBackend {
+        fn len(&self) -> u64 {
+            1 << 20
+        }
+        fn read_at(&self, _: u64, _: &mut [u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Other.into())
+        }
+        fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Other.into())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct SlowBackend(Mutex<Vec<std::thread::ThreadId>>);
+    impl BlockBackend for SlowBackend {
+        fn len(&self) -> u64 {
+            1 << 20
+        }
+        fn read_at(&self, _: u64, b: &mut [u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(std::thread::current().id());
+            std::thread::sleep(Duration::from_millis(3));
+            b.fill(0);
+            Ok(())
+        }
+        fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn inline_rig(backend: Arc<dyn BlockBackend>) -> (Ahci, Arc<TestMemory>) {
+        let mem = Arc::new(TestMemory::new(1 << 20));
+        let dev = Ahci::new(
+            vec![Drive {
+                kind: DriveKind::Disk { read_only: false },
+                backend,
+                serial: "inline".into(),
+            }],
+            mem.clone(),
+            Arc::new(Msis::default()),
+        );
+        dev.hba.write(0x100, 0x1000);
+        dev.hba.write(0x108, 0x2000);
+        dev.hba.write(0x114, u32::MAX);
+        dev.hba.write(0x118, CMD_FRE | CMD_ST);
+        (dev, mem)
+    }
+
+    fn install_read(mem: &TestMemory, slot: u64) {
+        let header = 0x1000 + slot * 32;
+        let table = 0x3000 + slot * 0x100;
+        let data = 0x10000 + slot * 0x1000;
+        mem.write_u32(header, 5 | (1 << 16)).unwrap();
+        mem.write_bytes(header + 8, &table.to_le_bytes()).unwrap();
+        mem.write_bytes(table, &fis(0x25, slot as u32, 1)).unwrap();
+        mem.write_bytes(table + 0x40, &[0; 16]).unwrap();
+        mem.write_bytes(table + 0x80, &data.to_le_bytes()).unwrap();
+        mem.write_u32(table + 0x8C, 511).unwrap();
+    }
+
     #[derive(Default)]
     struct Msis(Mutex<Vec<(u64, u32)>>);
     impl InterruptSink for Msis {
@@ -996,10 +1376,60 @@ mod tests {
         fn set_gsi(&self, _: u32, _: bool) {}
     }
 
+    #[derive(Default)]
+    struct LockCheckingMsis(
+        Mutex<Option<std::sync::Weak<Hba>>>,
+        std::sync::atomic::AtomicBool,
+    );
+    impl InterruptSink for LockCheckingMsis {
+        fn msi(&self, _: u64, _: u32) {
+            if let Some(hba) = self
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+            {
+                self.1.store(
+                    hba.regs.try_lock().is_ok(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        }
+        fn set_gsi(&self, _: u32, _: bool) {}
+    }
+
+    #[derive(Default)]
+    struct FakeFast(Mutex<Vec<(u64, u64, FastWriteHandler)>>);
+    impl MmioFastPath for FakeFast {
+        fn register_write(&self, gpa: u64, len: u64, handler: FastWriteHandler) -> Box<dyn Send> {
+            self.0.lock().unwrap().push((gpa, len, handler));
+            Box::new(())
+        }
+    }
+    impl FakeFast {
+        fn write(&self, gpa: u64, data: &[u8]) -> bool {
+            let entry = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(base, len, _)| gpa >= *base && gpa < *base + *len)
+                .map(|(base, _, h)| (gpa - *base, h.clone()));
+            if let Some((offset, handler)) = entry {
+                handler(offset, data);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
     struct Rig {
         dev: Ahci,
         mem: Arc<TestMemory>,
         msis: Arc<Msis>,
+        fast: Option<(Arc<FakeFast>, u64)>,
     }
 
     const PORT: u64 = 0x100;
@@ -1014,13 +1444,26 @@ mod tests {
             dev.config_write(0x84, &0xFEE0_0000u32.to_le_bytes());
             dev.config_write(0x8C, &0x41u16.to_le_bytes());
             dev.config_write(0x82, &0x81u16.to_le_bytes());
-            let mut r = Self { dev, mem, msis };
+            let mut r = Self {
+                dev,
+                mem,
+                msis,
+                fast: None,
+            };
             r.w(4, GHC_IE);
             r.w(PORT, 0x1000);
             r.w(PORT + 8, 0x2000);
             r.w(PORT + 0x14, u32::MAX);
             r.w(PORT + 0x18, CMD_FRE | CMD_ST);
             r
+        }
+        fn with_fast(mut self) -> Self {
+            let fast = Arc::new(FakeFast::default());
+            let base = 0xD000_0000;
+            self.dev = self.dev.with_fast_mmio(fast.clone());
+            self.dev.bar_moved(5, Some(base));
+            self.fast = Some((fast, base));
+            self
         }
         fn w(&mut self, o: u64, v: u32) {
             self.dev.bar_write(5, o, &v.to_le_bytes());
@@ -1045,7 +1488,11 @@ mod tests {
             if ncq {
                 self.w(PORT + 0x34, 1 << slot);
             }
-            self.w(PORT + 0x38, 1 << slot);
+            if let Some((fast, base)) = &self.fast {
+                assert!(fast.write(base + PORT + 0x34 + 4, &(1u32 << slot).to_le_bytes()));
+            } else {
+                self.w(PORT + 0x38, 1 << slot);
+            }
             let t = Instant::now();
             while self.r(PORT + 0x10) == 0 {
                 assert!(t.elapsed() < Duration::from_secs(5), "command timed out");
@@ -1097,6 +1544,192 @@ mod tests {
         f[2] = 0x60;
         assert_eq!(r.run(&f, &[], 1024, true), IS_SDBS);
         assert_eq!((r.data(0, 1)[0], r.data(0x8000, 1)[0], r.r(PORT + 0x34)), (0xAB, 0xCD, 0));
+    }
+
+    #[test]
+    fn fast_mmio_registers_each_port_and_runs_commands() {
+        let mut r = Rig::new(DriveKind::Disk { read_only: false }, vec![0x5A; 1 << 20]).with_fast();
+        let (fast, _) = r.fast.as_ref().unwrap();
+        assert_eq!(fast.0.lock().unwrap().len(), 1);
+        assert_eq!(fast.0.lock().unwrap()[0].1, 8);
+        assert_eq!(r.run(&fis(0x25, 0, 1), &[], 512, false), IS_DHRS);
+        assert_eq!(r.data(0, 1)[0], 0x5A);
+    }
+
+    #[test]
+    fn msi_sink_runs_after_hba_unlock() {
+        let sink = Arc::new(LockCheckingMsis::default());
+        let dev = Ahci::new(
+            vec![Drive {
+                kind: DriveKind::Disk { read_only: false },
+                backend: Arc::new(Ram(Mutex::new(vec![0; 4096]))),
+                serial: "x".into(),
+            }],
+            Arc::new(TestMemory::new(4096)),
+            sink.clone(),
+        );
+        *sink.0.lock().unwrap() = Some(Arc::downgrade(&dev.hba));
+        let mut dev = dev;
+        dev.config_write(0x84, &0xFEE0_0000u32.to_le_bytes());
+        dev.config_write(0x8C, &0x41u16.to_le_bytes());
+        dev.config_write(0x82, &0x81u16.to_le_bytes());
+        dev.hba.write(4, GHC_IE);
+        dev.hba.lock().ports[0].is = IS_DHRS;
+        dev.hba.write(PORT + 0x14, IS_DHRS);
+        assert!(sink.1.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn fua_flush_identify_and_large_commands_stay_on_worker() {
+        let engine = Engine {
+            port: 0,
+            drive: Drive {
+                kind: DriveKind::Disk { read_only: false },
+                backend: Arc::new(Ram(Mutex::new(vec![0; 1 << 20]))),
+                serial: "x".into(),
+            },
+            reset: false,
+            sense: (0, 0, 0),
+            buf: Vec::new(),
+            slow_streak: 0,
+            worker_remaining: 0,
+        };
+        let mut c = Command {
+            fis: [0; 20],
+            packet: [0; 16],
+            transfer: Transfer {
+                segments: Vec::new(),
+                len: 512,
+            },
+            header: 0,
+        };
+        c.fis[0] = 0x27;
+        c.fis[1] = 0x80;
+        c.fis[2] = 0x25;
+        assert!(engine.inlineable(&c));
+        c.fis[2] = 0x3D;
+        assert!(!engine.inlineable(&c));
+        c.fis[2] = 0x61;
+        c.fis[7] = 0x80;
+        assert!(!engine.inlineable(&c));
+        c.fis[2] = 0xEC;
+        c.fis[7] = 0;
+        assert!(!engine.inlineable(&c));
+        c.fis[2] = 0xE7;
+        assert!(!engine.inlineable(&c));
+        c.fis[2] = 0x25;
+        c.transfer.len = 64 * 1024 + 1;
+        assert!(!engine.inlineable(&c));
+    }
+
+    #[test]
+    fn second_slot_queued_during_inline_work_is_completed() {
+        let backend = Arc::new(WaitBackend {
+            bytes: Mutex::new(vec![0x35; 1 << 20]),
+            gate: (Mutex::new((false, false)), Condvar::new()),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let (dev, mem) = inline_rig(backend.clone());
+        install_read(&mem, 0);
+        install_read(&mem, 1);
+        let hba = dev.hba.clone();
+        let engine = dev.engines[0].clone();
+        let first = std::thread::spawn(move || run_inline_request(hba, 0, 1, engine));
+        {
+            let (lock, cv) = &backend.gate;
+            let mut state = lock.lock().unwrap();
+            while !state.0 {
+                state = cv.wait(state).unwrap();
+            }
+        }
+        run_inline_request(dev.hba.clone(), 0, 2, dev.engines[0].clone());
+        assert_eq!(dev.hba.lock().ports[0].ci, 3);
+        {
+            let (lock, cv) = &backend.gate;
+            lock.lock().unwrap().1 = true;
+            cv.notify_all();
+        }
+        first.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        while dev.hba.lock().ports[0].ci != 0 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(!dev.hba.lock().ports[0].busy);
+    }
+
+    #[test]
+    fn stop_and_hba_reset_cancel_inline_completion() {
+        for hba_reset in [false, true] {
+            let backend = Arc::new(WaitBackend {
+                bytes: Mutex::new(vec![0; 1 << 20]),
+                gate: (Mutex::new((false, false)), Condvar::new()),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let (dev, mem) = inline_rig(backend.clone());
+            install_read(&mem, 0);
+            let hba = dev.hba.clone();
+            let engine = dev.engines[0].clone();
+            let first = std::thread::spawn(move || run_inline_request(hba, 0, 1, engine));
+            {
+                let (lock, cv) = &backend.gate;
+                let mut s = lock.lock().unwrap();
+                while !s.0 {
+                    s = cv.wait(s).unwrap();
+                }
+            }
+            if hba_reset {
+                dev.hba.write(4, GHC_HR);
+            } else {
+                dev.hba.write(PORT + 0x18, CMD_FRE);
+            }
+            {
+                let (lock, cv) = &backend.gate;
+                lock.lock().unwrap().1 = true;
+                cv.notify_all();
+            }
+            first.join().unwrap();
+            let r = dev.hba.lock();
+            assert!(!r.ports[0].busy);
+            assert_eq!(r.ports[0].ci, 0);
+            assert_eq!(r.is, 0);
+        }
+    }
+
+    #[test]
+    fn inline_backend_error_halts_the_port() {
+        let (dev, mem) = inline_rig(Arc::new(FailingBackend));
+        install_read(&mem, 0);
+        run_inline_request(dev.hba.clone(), 0, 1, dev.engines[0].clone());
+        let r = dev.hba.lock();
+        assert!(r.ports[0].halted);
+        assert!(!r.ports[0].busy);
+        assert_eq!(r.ports[0].ci, 1);
+    }
+
+    #[test]
+    fn slow_backend_moves_following_commands_to_worker() {
+        let backend = Arc::new(SlowBackend(Mutex::new(Vec::new())));
+        let (dev, mem) = inline_rig(backend.clone());
+        install_read(&mem, 0);
+        let vcpu = std::thread::current().id();
+        for _ in 0..2 {
+            run_inline_request(dev.hba.clone(), 0, 1, dev.engines[0].clone());
+        }
+        assert_eq!(dev.engines[0].lock().unwrap().worker_remaining, 64);
+        run_inline_request(dev.hba.clone(), 0, 1, dev.engines[0].clone());
+        let until = Instant::now() + Duration::from_secs(2);
+        while dev.hba.lock().ports[0].ci != 0 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        let threads = backend.0.lock().unwrap();
+        assert_eq!(threads.len(), 3);
+        assert_eq!(threads[0], vcpu);
+        assert_eq!(threads[1], vcpu);
+        assert_ne!(threads[2], vcpu);
+        assert_eq!(dev.engines[0].lock().unwrap().worker_remaining, 63);
     }
 
     #[test]

@@ -380,7 +380,10 @@ impl<H: Hypervisor> Machine<H> {
                     serial: format!("sharpnessvm-disk{i}"),
                 })
                 .collect();
-            pci.lock().unwrap().add(Box::new(devices::ahci::Ahci::new(drives, mem_access.clone(), irq.clone())));
+            pci.lock().unwrap().add(Box::new(
+                devices::ahci::Ahci::new(drives, mem_access.clone(), irq.clone())
+                    .with_fast_mmio(Arc::new(FastMmioProvider(fast_mmio.clone()))),
+            ));
         }
         for (i, d) in virtio {
             let blk = VirtioBlk::new(d.backend, d.read_only, &format!("sharpnessvm-disk{i}")).with_queues(cfg.cpus as u16);
