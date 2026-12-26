@@ -3,8 +3,8 @@
 What stands between a program that controls the guest completely (administrator, kernel, its own drivers) and the PC that runs the VM.
 
 **In short:** the devices were reviewed and tested against garbage, and the bugs found are fixed. That is not proof that real malware cannot
-escape. Nobody outside the project has audited the code, and the engine still runs with all the rights of the user, so one missed
-memory-safety bug in a device would give the guest those rights. Until that changes, do not run dangerous samples on a PC that holds
+escape. Nobody outside the project has audited the code. A VM of the malware lab runs in a sandbox on Windows, so a missed memory-safety bug in a device does not
+give the guest the rights of the user; in an ordinary VM it does. The sandbox makes an escape harder, not impossible: do not run dangerous samples on a PC that holds
 anything you care about.
 
 ## Threat model
@@ -24,11 +24,12 @@ anything you care about.
 | Windows Hypervisor Platform | The guest's code runs in its own partition. Only the memory the VMM maps is visible to it. |
 | Rust | Devices are safe code except for access to guest memory and calls to Windows and OpenGL. An index out of range is a panic, not a write. |
 | `GuestMemoryAccess` | Every DMA goes through one function that checks address and length, overflow included. |
-| One process per VM | A crash takes one VM with it. A job caps its memory at the guest's RAM plus 8 GiB. |
+| One process per VM | A crash takes one VM with it. A job caps its memory at the guest's RAM plus 8 GiB (1 GiB in the lab). |
 | Control pipe | Only the same Windows user can open it, and never from the network. |
 | Bounded output | The engine log (16 MiB) and the serial log (256 KiB) stop growing. |
+| Sandbox, only for VMs of the lab | The process reaches nothing but its VM. See "Rights of the engine". |
 
-The process itself is **not** a sandbox: it can open every file the user can. See "Dropping privileges".
+The process of an ordinary VM is **not** a sandbox: it can open every file the user can.
 
 ## Attack surface
 
@@ -73,7 +74,7 @@ They are random, not guided by coverage: they find careless mistakes, not a bug 
 
 ## What remains
 
-- **The engine has all the user's rights.** This is the most important one; see below.
+- **The engine of an ordinary VM has the user's files, network, registry and processes.** This is the most important one; see "Rights of the engine".
 - **3D hands guest shaders to the host's graphics driver**, a large amount of native code nobody here can review. An endless shader makes Windows reset
   the GPU, which affects the whole desktop. Reads of vertices and indices out of range rely on the driver's robust access. Compressed
   textures are not cleared, so they may still show old GPU memory. The text of shaders does not count against any limit, so a guest can
@@ -96,35 +97,67 @@ Leave out everything the analysis does not need. With a `[lab]` section in `vm.t
 
 Use a Windows account, or better a PC, with nothing of value in it, and keep Windows and its drivers up to date.
 
-## Dropping privileges (proposal, not implemented)
+## Rights of the engine
 
-The goal is that a guest that takes over the engine finds a process that can do nothing but run its VM. In order of value for the effort:
+What a guest finds if it takes over its engine. The rights are set when the process starts (`launch_windows.rs`, `sandbox_windows.rs`), by `sharpnessvm-engine start`, which has the rights of
+the user, never runs anything of a guest and ends at once.
 
-**1. Tighter job.** `limit_memory` in `crates/engine/src/machine.rs` already creates one, with a memory cap only. Add
-`JOB_OBJECT_LIMIT_ACTIVE_PROCESS` = 1 (no child processes), `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` and the `JOB_OBJECT_UILIMIT_*` restrictions
-(clipboard, other windows, desktop settings). First, the tray has to be started elsewhere: `main.rs` starts it from the engine's own process (`"run"`);
-the `"start"` branch, which has normal rights and ends at once, is the natural place.
+**A VM of the lab** runs in an AppContainer of its own, of the strict kind (LPAC), whose only capability is `hypervisorPlatform`, the one Windows asks for to use the hypervisor. The
+launcher opens everything first, with the rights of the user: the pipes, the log, the disks, the firmware, the file of network events. The engine gets those handles, and the
+settings as text. It also has a job (one process, a memory limit of the RAM plus 1 GiB, no clipboard nor windows of others) and cannot start programs, make code at run time, call the window
+system or load a library that Microsoft did not sign. Before the guest runs, the engine checks that all this is so. If it is not, or if Windows does not let it start that way, the VM **does not start** and says why.
 
-**2. Mitigation policies.** `detached` in `launch.rs` calls `CreateProcessW` with a plain `STARTUPINFOW`. With `STARTUPINFOEXW` and
-`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY` the engine can start without dynamic code, without DLLs from the network or of low integrity, and without child processes.
-The ban on dynamic code cannot be used with 3D: graphics drivers compile shaders in the process.
+**An ordinary VM** needs the user's sound, graphics driver, network and files, so it gets only what does not get in their way: a job of one process, no clipboard nor windows of others, no
+privileges, no starting programs, and the milder mitigations. If Windows refuses that, it starts all the same and `engine.log` has a warning. **This is not a sandbox.**
 
-**3. Low integrity.** `launch::engine` would duplicate its token, set the label `S-1-16-4096` and start the engine with `CreateProcessAsUserW`. The
-engine could then not write to the user's files, though it could still read them. What breaks, and where:
+On Linux there is no sandbox yet: a VM of the lab does not start there.
 
-| Place | Change |
-|---|---|
-| `machine.rs`, `open_disks` | Disks open for writing: a low label on them, or handles opened by the launcher and passed on. The label is weaker, since any low process could then write to them. |
-| `machine.rs`, `build` and `run` | The firmware setup saves `vm.toml` (`setup::save`), and `run` saves and reloads it and opens the disks again when they change. This has to go through a helper with normal rights. |
-| `main.rs`, `"run"` | It opens `engine.log`: open it in the launcher and pass the handle. |
-| `pipe.rs`, `only_this_user` | Check that the window can still open the pipe and the engine create it; it may need a mandatory label in the descriptor. |
-| `devices::display::Mapping` | The same check for the shared memory of the screen. |
+### What an attacker inside can do
 
-`detached` hands down no handles on purpose; passing some needs `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` so that only those go through.
+`crates/engine/tests/sandbox.rs` starts a process the way engines are started and tries each of these from inside. It runs with `cargo test -p engine --test sandbox`. *Done* means that the attacker got it.
 
-**4. Restricted token.** `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE` is cheap and can go with step 3. With restricting SIDs the engine could not even read
-the user's files, which is the real sandbox, but then everything in the table has to be opened by a helper, and the network and sound would probably have to
-move to another process.
+| Attempt | Lab VM | Ordinary VM |
+|---|---|---|
+| Read, write or list files of the user | fails | **done** |
+| Write in the folder of another VM, or read its disk | fails | **done** |
+| Read the settings of its own VM | fails | **done** |
+| Connect to the pipe of another VM, or make a pipe | fails | **done** |
+| Connect to this PC, listen on a port, send a datagram | fails | **done** |
+| The same connection, asking the driver without Winsock | fails | **done** |
+| Start a program | fails | fails |
+| Open another process of the user, to read it or to change it | fails | **done** |
+| Read the clipboard | fails | fails |
+| Load the library of the windows | fails | **done** |
+| Write a key in the user's registry, or open the `Run` key for writing | fails | **done** |
+| Read a file of Windows | **done** | **done** |
 
-**Not known:** whether the hypervisor API, sound, OpenGL and sockets work with low integrity or a restricted token. Try that first, with a
-small program for each, before changing the engine.
+An ordinary engine that may open other processes can get around its own limits through them. Its two "fails" stop careless code, not a determined attacker.
+
+### What a taken over engine of the lab still has
+
+- **The kernel of Windows and the hypervisor.** It makes system calls and uses the driver of the hypervisor. A bug there is a way out, and no sandbox of this kind avoids it.
+- **What Windows shows to any program**: its own files, some of its registry, and the names of the pipes that exist.
+- **Its own VM**: it reads and writes its disks, log and recordings, so none of that is evidence against an attacker that got this far. It can create files in `lab-network/`, and nothing limits
+  how much it writes: it can fill the disk of the PC.
+- **Its clients.** The app, the tray icon and the MCP server read what it sends, with the rights of the user. They check sizes, names of shared memory and folders, but a bug there would be the next step.
+- The processor, for as long as the VM is on, and side channels.
+
+So this makes an escape need a second bug, not impossible. It has been tested by its authors only, and never with real malware.
+
+### What was tried first
+
+Small programs, in December 2026, on Windows 11 build 26300 with an NVIDIA card. They are the reason for the design.
+
+| The process has | Hypervisor | Sound | OpenGL | Sockets | User's files |
+|---|---|---|---|---|---|
+| Low integrity | works | works | works | work | can be read |
+| A token restricted to the usual groups | denied | denied | works | **work** | denied |
+| A token without any group, once the VM is made | works until a reset needs a new one | not tried | not tried | **work** if they were used before | denied |
+| An AppContainer | denied | works | works | blocked | denied |
+| LPAC | denied | denied | denied | blocked | denied |
+| **LPAC with `hypervisorPlatform`** | **works, resets too** | denied | denied | blocked | denied |
+| A job, mild mitigations and no child processes | works | works | works | work | not limited |
+
+Restricted tokens look strict but leave the network open: the driver of sockets does not look at them. Handing down an open handle of the hypervisor does not work either: the driver only accepts the process that opened it.
+
+Low integrity would suit ordinary VMs, and is not done: saving `vm.toml` from the BIOS setup and opening the disks again after a reset would need a helper with the rights of the user.

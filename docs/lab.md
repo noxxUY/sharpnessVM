@@ -133,6 +133,8 @@ the sample. Look first at what says *by the sample*. The EFI partition changes i
 
 ## Limits
 
+- **The engine is locked in, on Windows.** It reaches neither the files nor the network of the user, and a VM of the lab does not start without that. [security.md](security.md) says what is left to an attacker
+  that takes it over. On Linux there is no such sandbox yet, so a VM of the lab does not start.
 - **The helper is inside.** A sample with administrator rights can stop it, stop its ETW session, send false events or write on the port. When it goes
   silent, the analysis ends with a note. Trust the outside sources for what matters.
 - The helper runs as administrator, and so does the sample. What a program does with fewer rights may differ.

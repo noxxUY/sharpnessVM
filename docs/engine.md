@@ -10,12 +10,13 @@ The programs must be in the same folder: `cargo build --release -p gui -p engine
 
 | Process | Lives | Does |
 | --- | --- | --- |
-| `sharpnessvm-engine start <dir>` | an instant | launches `run` and exits, so the VM has no living parent and survives "end process tree" |
+| `sharpnessvm-engine start <dir>` | an instant | launches `run` or `run-lab`, and the tray icon, and exits, so the VM has no living parent and survives "end process tree" |
 | `sharpnessvm-engine run <dir>` | as long as the VM | the machine and its server. Log in `<dir>/engine.log` |
+| `sharpnessvm-engine run-lab <handle> <handle>` | as long as the VM | the same for a VM of the [lab](lab.md), locked in. Only `start` can launch it: what it runs comes through the first handle |
 | `sharpnessvm-engine tray` | until 3 s after the last VM ends | the icon next to the clock; one per user. `SHARPNESSVM_NO_TRAY` leaves it out |
 | `sharpnessvm-gui` | as long as its windows | one per VM folder: a second one hands its request to the first and exits |
 
-Children inherit no handles, and the engine opts out of Windows' power throttling, which would slow a process without windows.
+Children inherit no handles, except an engine of the lab, which gets the files and pipes of its VM and nothing else; see "Rights of the engine" in [security.md](security.md). `run` refuses a VM of the lab. And the engine opts out of Windows' power throttling, which would slow a process without windows.
 
 ## Protocol
 
@@ -45,6 +46,6 @@ waits a minute, presses the power button and, three minutes later, cuts the powe
 
 **Lab.** A VM with a `[lab]` section in its `vm.toml` runs with `Profile::Lab` and the simulated internet or no network. 3D, sound and nested virtualization
 are off and COM1 is on, whatever the rest of the file says, and the BIOS setup cannot change its settings. A change of that section counts from the next
-time the VM is turned on, not after a reset of the guest. `netlog.rs` writes what its network does to `lab-network.jsonl` and `lab-network.pcap` in the folder of the VM, up to 64 MiB each.
+time the VM is turned on, not after a reset of the guest. `netlog.rs` writes what its network does to `lab-network.jsonl` and `lab-network/lab-network.pcap` in the folder of the VM, up to 64 MiB each. The second one has a folder because it is the only place where that engine may create a file.
 
 `client.rs` is the way in for other programs: `start`, `attach`, `stop`, `running`. `sharpnessvm-probe` drives a VM from the command line for tests.
