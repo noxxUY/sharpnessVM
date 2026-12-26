@@ -22,6 +22,8 @@ const FIRST_OUTPUT: usize = 4;
 const TICK: Duration = Duration::from_millis(3);
 /// A longer gap (a paused VM, a busy PC) is not caught up: the stream goes on from where it was.
 const MAX_LAG: Duration = Duration::from_millis(200);
+/// Buffer list entries walked at a time. Entries of one byte would make millions, with the device locked.
+const MAX_ENTRIES: u32 = 1024;
 
 const GCTL_RUNNING: u32 = 1;
 const GCTL_WRITABLE: u32 = 1 | 1 << 8;
@@ -129,7 +131,7 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap()
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -173,7 +175,7 @@ fn work(shared: &Shared) {
     loop {
         {
             let idle = |s: &mut State| !s.ended && !s.regs.streams.iter().any(Stream::running);
-            let mut s = shared.wake.wait_while(shared.lock(), idle).unwrap();
+            let mut s = shared.wake.wait_while(shared.lock(), idle).unwrap_or_else(|e| e.into_inner());
             if s.ended {
                 return;
             }
@@ -226,7 +228,7 @@ impl State {
         if self.regs.positions & 1 != 0 {
             let base = self.regs.positions & !0x7F;
             for (i, s) in self.regs.streams.iter().enumerate() {
-                let _ = self.mem.write_u32(base + i as u64 * 8, s.lpib);
+                let _ = self.mem.write_u32(base.saturating_add(i as u64 * 8), s.lpib);
             }
         }
         if completed {
@@ -254,9 +256,15 @@ impl State {
         }
         let mut played = Vec::new();
         let mut completed = false;
+        let mut entries = 0;
         while due > 0 {
-            let at = s.bdl + u64::from(s.entry) * 16;
-            let entry = (self.mem.read_u64(at), self.mem.read_u32(at + 8), self.mem.read_u32(at + 12));
+            entries += 1;
+            if entries > MAX_ENTRIES {
+                (s.since, s.moved) = (Some(now), 0);
+                break;
+            }
+            let at = s.bdl.saturating_add(u64::from(s.entry) * 16);
+            let entry = (self.mem.read_u64(at), self.mem.read_u32(at.saturating_add(8)), self.mem.read_u32(at.saturating_add(12)));
             let (Ok(addr), Ok(len @ 1..), Ok(flags)) = entry else {
                 s.sts |= STS_DESCRIPTOR_ERROR;
                 s.ctl &= !SD_RUN;
@@ -265,7 +273,7 @@ impl State {
             let n = due.min(u64::from(len.saturating_sub(s.offset)));
             let from = played.len();
             played.resize(from + n as usize, 0);
-            let at = addr + u64::from(s.offset);
+            let at = addr.saturating_add(u64::from(s.offset));
             // Memory that is not there plays (and records) as silence.
             let _ = if i >= FIRST_OUTPUT { self.mem.read_bytes(at, &mut played[from..]) } else { self.mem.write_bytes(at, &played[from..]) };
             due -= n;
@@ -306,14 +314,14 @@ impl State {
         while self.regs.corb_ctl & CORB_RUN != 0 && self.regs.rirb_ctl & RIRB_RUN != 0 && self.regs.corb_rp as u8 != self.regs.corb_wp {
             let r = &mut self.regs;
             r.corb_rp = u16::from((r.corb_rp as u8).wrapping_add(1));
-            let Ok(cmd) = self.mem.read_u32(r.corb + u64::from(r.corb_rp) * 4) else { continue };
+            let Ok(cmd) = self.mem.read_u32(r.corb.saturating_add(u64::from(r.corb_rp) * 4)) else { continue };
             if cmd >> 28 != 0 {
                 continue; // no codec at that address: nobody answers
             }
             let response = self.codec.command(cmd & 0x0FFF_FFFF);
             r.rirb_wp = r.rirb_wp.wrapping_add(1);
-            let at = r.rirb + u64::from(r.rirb_wp) * 8;
-            let _ = self.mem.write_u32(at, response).and_then(|()| self.mem.write_u32(at + 4, 0));
+            let at = r.rirb.saturating_add(u64::from(r.rirb_wp) * 8);
+            let _ = self.mem.write_u32(at, response).and_then(|()| self.mem.write_u32(at.saturating_add(4), 0));
             answered = true;
         }
         if answered {
@@ -712,6 +720,82 @@ mod tests {
         assert!(line(&r));
         r.w32(0x0C, 1 << 16 | 1);
         assert!(!line(&r));
+    }
+
+    #[test]
+    fn tiny_buffers_do_not_hold_the_device() {
+        let mut r = Rig::new();
+        r.mem.write_u32(0x3008, 1).unwrap(); // one entry of one byte
+        for sd in (0x80..0x180).step_by(0x20) {
+            r.w32(sd + 0x18, 0x3000);
+            r.w16(sd + 0x12, 0x383F); // 192 kHz, 16 channels of 32 bits
+            r.w32(sd, SD_RUN);
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(100) {
+            r.dev.shared.lock().advance(Instant::now());
+        }
+        // What does not fit in one go is dropped instead of being owed.
+        let s = &r.dev.shared.lock().regs.streams[0];
+        assert!(s.moved <= u64::from(MAX_ENTRIES));
+    }
+
+    #[test]
+    fn a_panic_elsewhere_does_not_spread() {
+        let r = Rig::new();
+        let shared = r.dev.shared.clone();
+        let _ = std::thread::spawn(move || {
+            let _state = shared.lock();
+            panic!("on purpose");
+        })
+        .join();
+        drop(r); // locks the state and waits for the worker
+    }
+
+    #[test]
+    fn hostile_registers_and_rings() {
+        struct Silence;
+        impl SoundOut for Silence {
+            fn play(&mut self, _: u32, _: &[[i16; 2]]) {}
+        }
+        struct NoIrq;
+        impl InterruptSink for NoIrq {
+            fn msi(&self, _: u64, _: u32) {}
+            fn set_gsi(&self, _: u32, _: bool) {}
+        }
+        let mem = Arc::new(Memory(UnsafeCell::new(vec![0; 1 << 20])));
+        let mut dev = Hda::new(mem.clone(), Arc::new(NoIrq), 20, Box::new(Silence)).unwrap();
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) % n
+        };
+        for i in 0..20_000 {
+            if i % 64 == 0 {
+                dev.bar_write(0, 0x08, &1u32.to_le_bytes());
+            }
+            let value = match next(8) {
+                0 => u64::MAX - next(0x200),
+                1 | 2 => next(16) * 0x1000,
+                3 => 1 << next(64),
+                4 => next(1 << 53),
+                _ => next(8),
+            };
+            mem.write_bytes(next(0x2000) * 8, &value.to_le_bytes()).unwrap();
+            let at = match next(4) {
+                0 => next(0x4000),
+                1 => 0x40 + next(0x34),
+                _ => 0x80 + next(8) * 0x20 + [0, 0, 2, 3, 8, 0xC, 0x12, 0x18, 0x1C][next(9) as usize],
+            };
+            let n = [1, 2, 4, 8][next(4) as usize];
+            dev.bar_write(0, at, &value.to_le_bytes()[..n]);
+            dev.bar_read(0, next(0x4000), &mut [0; 8][..n]);
+            dev.shared.lock().advance(Instant::now() + Duration::from_millis(next(300)));
+        }
+        // A panic in the worker would show here.
+        assert!(!dev.shared.state.is_poisoned());
     }
 
     #[test]
