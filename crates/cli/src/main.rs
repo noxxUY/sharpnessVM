@@ -60,6 +60,9 @@ enum Command {
         /// Start the VM without a network card.
         #[arg(long)]
         no_net: bool,
+        /// Keep the guest from connecting to the programs of this PC.
+        #[arg(long)]
+        no_host_access: bool,
         /// Start the VM without the std-VGA display (the guest is serial-only).
         #[arg(long)]
         no_display: bool,
@@ -147,7 +150,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_host_access, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
             let virtio = disks.iter().map(|p| (p, vmm::DiskBus::Virtio, read_only, cpus as usize));
             let sata = sata.iter().map(|p| (p, vmm::DiskBus::Sata, read_only, 1));
             let cdroms = cdroms.iter().map(|p| (p, vmm::DiskBus::Cdrom, true, 1));
@@ -201,7 +204,7 @@ fn real_main() -> Result<i32> {
                         display: !no_display,
                         resolution,
                         gpu,
-                        net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
+                        net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), host_access: !no_host_access, ..Default::default() }),
                     },
                 )?;
                 if let (Some(path), Some(display)) = (screenshot.clone(), machine.display()) {

@@ -78,6 +78,8 @@ pub struct UserNetConfig {
     pub gateway: Ipv4Addr,
     pub dns: Ipv4Addr,
     pub hostfwd: Vec<HostFwd>,
+    /// Whether the guest may connect to the programs of this PC. Port forwards and DNS work either way.
+    pub host_access: bool,
     /// Use this upstream resolver instead of the host's (tests, overrides).
     pub dns_upstream: Option<SocketAddr>,
 }
@@ -91,6 +93,7 @@ impl Default for UserNetConfig {
             gateway: Ipv4Addr::new(10, 0, 2, 2),
             dns: Ipv4Addr::new(10, 0, 2, 3),
             hostfwd: Vec::new(),
+            host_access: true,
             dns_upstream: None,
         }
     }
@@ -515,6 +518,9 @@ impl UserNet {
         if !self.routable(dst) {
             return;
         }
+        if !self.config.host_access && host::is_this_pc(dst) {
+            return;
+        }
         if self.pings.fetch_add(1, Ordering::AcqRel) >= MAX_PINGS {
             self.pings.fetch_sub(1, Ordering::AcqRel);
             return;
@@ -559,6 +565,9 @@ impl UserNet {
     fn upstream(&mut self, dst: Ipv4Addr, dport: u16) -> Option<SocketAddr> {
         if dst == self.config.dns {
             return (dport == 53).then(|| self.resolver());
+        }
+        if !self.config.host_access && (dst == self.config.gateway || host::is_this_pc(dst)) {
+            return None;
         }
         if dst == self.config.gateway {
             return Some(SocketAddr::from((Ipv4Addr::LOCALHOST, dport)));

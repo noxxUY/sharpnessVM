@@ -354,6 +354,9 @@ impl Manager {
             disks.push(div().text_color(theme.muted_foreground).child("Sin discos").into_any_element());
         }
         let mut net = vec![row("Internet", if c.net.enabled { "Conectada, por NAT" } else { "Desconectada" }.into()).into_any_element()];
+        if c.net.enabled {
+            net.push(row("Acceso a esta PC", if c.net.host_access { "Permitido" } else { "Bloqueado" }.into()).into_any_element());
+        }
         if c.net.enabled && !c.net.forwards.is_empty() {
             let ports: Vec<_> = c.net.forwards.iter().map(|f| format!("{} → {}", f.host, f.guest)).collect();
             net.push(row("Puertos", ports.join(", ")).into_any_element());

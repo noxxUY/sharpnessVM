@@ -41,6 +41,17 @@ pub fn host_dns_servers() -> Vec<Ipv4Addr> {
     out
 }
 
+/// Whether connections to `ip` end in this PC: loopback, or any address its adapters have right now. Asks Windows which
+/// address it would connect from, which for its own addresses is the same one; nothing is sent. When in doubt, yes.
+pub fn is_this_pc(ip: Ipv4Addr) -> bool {
+    let source = || {
+        let s = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        s.connect((ip, 9))?;
+        s.local_addr()
+    };
+    ip.is_loopback() || ip.octets()[0] == 0 || source().map_or(true, |a| a.ip() == ip || a.ip().is_loopback())
+}
+
 /// Result of a host ICMP echo.
 pub enum EchoResult {
     /// Reply received; payload echoed back.

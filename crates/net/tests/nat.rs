@@ -493,3 +493,53 @@ fn new_udp_flows_replace_the_oldest() {
     let mut b = [0; 8];
     while server.recv(&mut b).unwrap() != 2 || u16::from_le_bytes([b[0], b[1]]) != 599 {}
 }
+
+#[test]
+fn without_host_access_no_address_leads_to_this_pc() {
+    // Listens on every address, as a careless program would.
+    let tcp_server = TcpListener::bind("0.0.0.0:0").unwrap();
+    tcp_server.set_nonblocking(true).unwrap();
+    let port = tcp_server.local_addr().unwrap().port();
+    let udp_server = UdpSocket::bind(("0.0.0.0", port)).unwrap();
+    udp_server.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let mut addresses = vec![GW, Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 1, 2, 3)];
+    // The address on the local network, if there is one.
+    let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+    if s.connect("1.1.1.1:9").is_ok()
+        && let std::net::IpAddr::V4(ip) = s.local_addr().unwrap().ip()
+    {
+        addresses.push(ip);
+    }
+    for allowed in [true, false] {
+        for &ip in &addresses {
+            let mut g = Guest::new(UserNetConfig { host_access: allowed, ..Default::default() }, true);
+            let h = g.tcp_socket();
+            let cx = g.iface.context();
+            g.sockets.get_mut::<tcp::Socket>(h).connect(cx, ep(ip, port), 40010).unwrap();
+            let want = if allowed { tcp::State::Established } else { tcp::State::Closed };
+            g.run_until("the connection is decided", |g| g.sockets.get::<tcp::Socket>(h).state() == want);
+            assert_eq!(tcp_server.accept().is_ok(), allowed, "TCP to {ip}");
+            for f in frames::udp_frames(&guest_to(&UserNetConfig::default(), ip), 5000, port, b"hi", 1) {
+                g.net.receive(f);
+            }
+            g.net.process();
+            assert_eq!(udp_server.recv(&mut [0; 8]).is_ok(), allowed, "UDP to {ip}");
+        }
+    }
+}
+
+#[test]
+fn without_host_access_forwards_and_the_internet_still_work() {
+    assert!(!net::host::is_this_pc(Ipv4Addr::new(1, 1, 1, 1)) || UdpSocket::bind("0.0.0.0:0").unwrap().connect("1.1.1.1:9").is_err());
+    let host_port = free_port();
+    let cfg = UserNetConfig {
+        hostfwd: vec![HostFwd { host: SocketAddr::from(([127, 0, 0, 1], host_port)), guest_port: 22 }],
+        host_access: false,
+        ..Default::default()
+    };
+    let mut g = Guest::new(cfg, true);
+    let h = g.tcp_socket();
+    g.sockets.get_mut::<tcp::Socket>(h).listen(22).unwrap();
+    let _client = TcpStream::connect(("127.0.0.1", host_port)).unwrap();
+    g.run_until("the forward", |g| g.sockets.get::<tcp::Socket>(h).state() == tcp::State::Established);
+}

@@ -77,13 +77,16 @@ fn is_true(b: &bool) -> bool {
 pub struct NetConfig {
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Whether the VM may connect to the programs of this PC.
+    #[serde(default = "yes")]
+    pub host_access: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<PortForward>,
 }
 
 impl Default for NetConfig {
     fn default() -> Self {
-        Self { enabled: true, forwards: vec![] }
+        Self { enabled: true, host_access: true, forwards: vec![] }
     }
 }
 
@@ -653,6 +656,9 @@ mod tests {
         std::fs::write(&img, [7; 1024]).unwrap();
         let mut a = lib.create(NewVm { source: Source::Image(img.clone()), ..opts("a") }, &mut |_| {}).unwrap();
         a.config.disks.push(DiskEntry { path: iso.clone(), read_only: true, bus: DiskBus::Cdrom });
+        // Files from before the setting existed allow it, as always.
+        assert!(toml::from_str::<NetConfig>("enabled = true").unwrap().host_access);
+        a.config.net.host_access = false;
         a.config.net.forwards = vec![PortForward { host: 2222, guest: 22 }];
         a.config.enlightenments = false;
         a.save().unwrap();

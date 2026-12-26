@@ -60,6 +60,7 @@ struct SettingsForm {
     disks: Vec<DiskRow>,
     new_disk_gb: Entity<InputState>,
     net: bool,
+    host_access: bool,
     forwards: Vec<(Entity<InputState>, Entity<InputState>)>,
     firmware: Option<PathBuf>,
     enlightenments: bool,
@@ -93,6 +94,7 @@ impl SettingsForm {
             disks,
             new_disk_gb: cx.new(|cx| InputState::new(window, cx).default_value("20")),
             net: c.net.enabled,
+            host_access: c.net.host_access,
             forwards: c.net.forwards.iter().map(|f| (port_input(Some(f.host), "Puerto", window, cx), port_input(Some(f.guest), "Puerto", window, cx))).collect(),
             firmware: c.firmware.clone(),
             enlightenments: c.enlightenments,
@@ -118,6 +120,7 @@ impl SettingsForm {
         c.enlightenments = self.enlightenments;
         c.disks = self.disks.iter().map(|d| d.entry.clone()).collect();
         c.net.enabled = self.net;
+        c.net.host_access = self.host_access;
         let port = |i: &Entity<InputState>| match i.read(cx).value().trim().parse::<u16>() {
             Ok(p) if p > 0 => Ok(p),
             _ => Err("Los puertos son números de 1 a 65535".to_string()),
@@ -250,6 +253,12 @@ impl SettingsForm {
         if !self.net {
             return body.into_any_element();
         }
+        body = body
+            .child(Checkbox::new("host-access").label("Dejar que la máquina use programas de esta PC").checked(self.host_access).on_click(cx.listener(|this, on: &bool, _w, cx| {
+                this.host_access = *on;
+                cx.notify();
+            })))
+            .child(note("Sin marcar, no puede conectarse a nada que corra en esta PC. Internet y los demás equipos de tu red siguen a su alcance.", cx));
         body = body.child(div().pt_2().border_t_1().border_color(theme.border).text_sm().child("Puertos abiertos solo para esta PC"));
         if !self.forwards.is_empty() {
             body = body.child(
