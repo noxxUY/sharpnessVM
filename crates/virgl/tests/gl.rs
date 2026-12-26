@@ -179,6 +179,35 @@ fn clears_copies_and_blits() {
 }
 
 #[test]
+fn framebuffer_status_changes_and_recreated_names() {
+    let Some(mut r) = renderer() else { return };
+    r.ctx_create(1, "framebuffer status").unwrap();
+    r.resource_create(1, &texture(BGRA, 4, 4)).unwrap();
+    r.ctx_attach_resource(1, 1);
+    r.submit(1, &cmd(1, 8, &[10, 1, BGRA, 0, 0])).unwrap();
+
+    // Cache an incomplete framebuffer, then switch to an attachment and clear it.
+    let mut commands = cmd(5, 0, &[1, 0, 0]);
+    commands.extend(cmd(7, 0, &[4, 0, 0, 0, 0, 0, 0, 0]));
+    r.submit(1, &commands).unwrap();
+    let mut commands = cmd(5, 0, &[1, 0, 10]);
+    commands.extend(cmd(7, 0, &[4, 0, 0, 1.0f32.to_bits(), 1.0f32.to_bits(), 0, 0, 0]));
+    r.submit(1, &commands).unwrap();
+    assert_eq!(read_back(&mut r, 1, 4, 4)[..4], [255, 0, 0, 255]);
+
+    // Drop and recreate the GL name, then use the same framebuffer slot again.
+    r.submit(1, &cmd(3, 8, &[10])).unwrap();
+    r.resource_unref(1);
+    r.resource_create(1, &texture(BGRA, 4, 4)).unwrap();
+    r.ctx_attach_resource(1, 1);
+    r.submit(1, &cmd(1, 8, &[10, 1, BGRA, 0, 0])).unwrap();
+    let mut commands = cmd(5, 0, &[1, 0, 10]);
+    commands.extend(cmd(7, 0, &[4, 0, 1.0f32.to_bits(), 0, 1.0f32.to_bits(), 0, 0, 0]));
+    r.submit(1, &commands).unwrap();
+    assert_eq!(read_back(&mut r, 1, 4, 4)[..4], [0, 255, 0, 255]);
+}
+
+#[test]
 fn staging_and_command_stream_transfers() {
     let Some(mut r) = renderer() else { return };
     r.ctx_create(1, "test").unwrap();

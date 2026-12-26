@@ -81,6 +81,27 @@ struct Bound {
     program: GLuint,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct FbAttachment {
+    texture: GLuint,
+    level: u32,
+    layer: u32,
+}
+
+impl From<&Surface> for FbAttachment {
+    fn from(surface: &Surface) -> Self {
+        let (texture, level, layer) = surface.attachment();
+        Self { texture, level, layer }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FbKey {
+    colors: [FbAttachment; 8],
+    depth: (GLenum, FbAttachment),
+    color_count: u8,
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct Viewport {
     pub scale: [f32; 3],
@@ -150,7 +171,10 @@ pub struct Sub {
     cbufs: Vec<Option<Rc<Surface>>>,
     zsbuf: Option<Rc<Surface>>,
     attached: [bool; 8],
+    zs_attached: Option<GLenum>,
     fb_complete: bool,
+    fb_status: HashMap<FbKey, bool>,
+    fb_epoch: u64,
 
     stages: [StageState; 6],
     atomics: Vec<BufferRange>,
@@ -217,6 +241,7 @@ impl Sub {
             gl::CreateBuffers(1, &mut ubo);
             gl::NamedBufferStorage(ubo, size_of::<SysVals>() as isize, std::ptr::null(), gl::DYNAMIC_STORAGE_BIT);
             gl::BindFramebuffer(gl::FRAMEBUFFER, fbs[0]);
+            gl::NamedFramebufferReadBuffer(fbs[0], gl::NONE);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
             gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
             if !host.seamless_per_sampler {
@@ -255,7 +280,10 @@ impl Sub {
             cbufs: Vec::new(),
             zsbuf: None,
             attached: [false; 8],
+            zs_attached: None,
             fb_complete: false,
+            fb_status: HashMap::new(),
+            fb_epoch: crate::names_epoch(),
             stages: Default::default(),
             atomics: Vec::new(),
             vbos: Vec::new(),
@@ -453,6 +481,7 @@ impl Sub {
     }
 
     pub fn set_framebuffer_defaults(&mut self, w: u32, h: u32, layers: u32, samples: u32) {
+        self.fb_status.clear();
         for (p, v) in [
             (gl::FRAMEBUFFER_DEFAULT_WIDTH, w),
             (gl::FRAMEBUFFER_DEFAULT_HEIGHT, h),
@@ -567,6 +596,21 @@ impl Sub {
     fn emit_framebuffer(&mut self) {
         let fb = self.fb;
         let mut bufs = [gl::NONE; 8];
+        let mut colors = [FbAttachment::default(); 8];
+        for (i, surface) in self.cbufs.iter().take(8).enumerate() {
+            if let Some(surface) = surface {
+                colors[i] = surface.as_ref().into();
+            }
+        }
+        let depth = self.zsbuf.as_ref().map_or((0, FbAttachment::default()), |z| {
+            (formats::attachment(z.res.desc), z.as_ref().into())
+        });
+        let key = FbKey { colors, depth, color_count: self.cbufs.len().min(8) as u8 };
+        let epoch = crate::names_epoch();
+        if self.fb_epoch != epoch || self.fb_status.len() > 256 {
+            self.fb_status.clear();
+            self.fb_epoch = epoch;
+        }
         // SAFETY: own framebuffer; surfaces were validated.
         unsafe {
             for i in 0..8u32 {
@@ -585,8 +629,11 @@ impl Sub {
                 }
             }
             let point = self.zsbuf.as_ref().map(|z| formats::attachment(z.res.desc));
-            if point != Some(gl::DEPTH_STENCIL_ATTACHMENT) {
-                gl::NamedFramebufferTexture(fb, gl::DEPTH_STENCIL_ATTACHMENT, 0, 0);
+            if point != self.zs_attached {
+                if let Some(old) = self.zs_attached {
+                    gl::NamedFramebufferTexture(fb, old, 0, 0);
+                }
+                self.zs_attached = point;
             }
             if let (Some(z), Some(p)) = (&self.zsbuf, point) {
                 z.attach(fb, p);
@@ -595,15 +642,21 @@ impl Sub {
             if self.cbufs.is_empty() {
                 gl::NamedFramebufferDrawBuffer(fb, gl::NONE);
             }
-            gl::NamedFramebufferReadBuffer(fb, gl::NONE);
             gl::BindFramebuffer(gl::FRAMEBUFFER, fb);
-            let status = gl::CheckNamedFramebufferStatus(fb, gl::DRAW_FRAMEBUFFER);
-            self.fb_complete = status == gl::FRAMEBUFFER_COMPLETE;
-            if !self.fb_complete {
+        }
+        self.fb_complete = if let Some(&complete) = self.fb_status.get(&key) {
+            complete
+        } else {
+            // SAFETY: own framebuffer with current attachments.
+            let status = unsafe { gl::CheckNamedFramebufferStatus(fb, gl::DRAW_FRAMEBUFFER) };
+            let complete = status == gl::FRAMEBUFFER_COMPLETE;
+            self.fb_status.insert(key, complete);
+            if !complete {
                 let names: Vec<_> = self.cbufs.iter().chain([&self.zsbuf]).flatten().map(|s| s.desc.name).collect();
                 log::debug!("virgl: incomplete framebuffer {status:#x}: {names:?}");
             }
-        }
+            complete
+        };
         self.emit_srgb();
     }
 

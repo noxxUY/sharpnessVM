@@ -653,14 +653,18 @@ impl Surface {
     }
 
     pub fn attach(&self, fb: GLuint, point: GLenum) {
-        let tex = self.view.as_ref().map_or_else(|| self.res.texture().unwrap_or(0), |v| v.0);
+        let (tex, level, layer) = self.attachment();
         // SAFETY: level and layer were checked at creation.
         unsafe {
-            match self.layer {
-                Some(l) => gl::NamedFramebufferTextureLayer(fb, point, tex, self.level as GLint, l as GLint),
-                None => gl::NamedFramebufferTexture(fb, point, tex, self.level as GLint),
+            match layer {
+                u32::MAX => gl::NamedFramebufferTexture(fb, point, tex, level as GLint),
+                l => gl::NamedFramebufferTextureLayer(fb, point, tex, level as GLint, l as GLint),
             }
         }
+    }
+
+    pub fn attachment(&self) -> (GLuint, u32, u32) {
+        (self.view.as_ref().map_or_else(|| self.res.texture().unwrap_or(0), |v| v.0), self.level, self.layer.unwrap_or(u32::MAX))
     }
 
     pub fn is_emulated_alpha(&self) -> bool {
