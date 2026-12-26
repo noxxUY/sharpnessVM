@@ -32,7 +32,9 @@ c['Misc']['Security'].update(ScanPolicy=0, Vault='Optional', SecureBootModel='Di
 c['Misc']['Serial']['Init'] = bool(args)
 # The UUID and the ROM are places for the values `disk::macos` gives each VM.
 c['PlatformInfo']['Generic'].update(SystemProductName='iMac19,1', SystemUUID='00000000-0000-0000-0000-000000000000', ROM=bytes.fromhex('112233445566'))
-c['NVRAM']['Add']['7C436110-AB2A-4BBB-A880-FE41995C9F82'].update({'boot-args': args, 'csr-active-config': bytes(4), 'prev-lang:kbd': b'en-US:0'})
+# vsmcgen=1: VirtualSMC registers its device when it starts. Without it, it waits to be told that AppleSMC was loaded, which
+# sometimes never happens; then the drivers never finish starting and the screen stays black.
+c['NVRAM']['Add']['7C436110-AB2A-4BBB-A880-FE41995C9F82'].update({'boot-args': f'vsmcgen=1 {args}'.strip(), 'csr-active-config': bytes(4), 'prev-lang:kbd': b'en-US:0'})
 c['UEFI']['APFS'].update(MinDate=-1, MinVersion=-1)
 c['UEFI']['Input']['TimerResolution'] = 0  # there is no architectural timer to speed up
 c['UEFI']['Quirks']['RequestBootVarRouting'] = True  # the firmware keeps the routed variables, not Boot####

@@ -337,7 +337,7 @@
 				Rg==
 				</data>
 				<key>boot-args</key>
-				<string></string>
+				<string>vsmcgen=1</string>
 				<key>csr-active-config</key>
 				<data>
 				AAAAAA==
