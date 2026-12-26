@@ -58,8 +58,9 @@ impl MemFlags {
 #[derive(Debug, Clone)]
 pub struct VmConfig {
     pub cpu_count: u32,
-    /// Expose paravirtual timekeeping/interrupt interfaces to the guest (on WHP: the
-    /// Hyper-V enlightenments — reference TSC page, synthetic timers, APIC MSRs).
+    /// Expose paravirtual timekeeping/interrupt interfaces to the guest (the
+    /// Hyper-V enlightenments: reference TSC page, synthetic timers, APIC MSRs). Without them the guest is not told that
+    /// it is virtual.
     pub enlightenments: bool,
     /// Let the guest run virtual machines of its own (WSL2, Docker), with the processor's SVM or VT-x. An error if this PC cannot.
     pub nested: bool,

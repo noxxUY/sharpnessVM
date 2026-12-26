@@ -123,7 +123,8 @@ fn cpuid(kvm: &Device, config: &VmConfig) -> Result<CpuId> {
                 e.ebx = e.ebx & 0xFFFF | cpus << 16;
                 e.edx = e.edx & !(1 << 28) | u32::from(cpus > 1) << 28;
                 e.ecx = e.ecx & !(1 << 24) | u32::from(deadline_timer) << 24;
-                e.ecx |= 1 << 31; // there is a hypervisor
+                // As with WHP, a guest without the enlightenments is not told that there is a hypervisor.
+                e.ecx = e.ecx & !(1 << 31) | u32::from(config.enlightenments) << 31;
                 if !config.nested {
                     e.ecx &= !(1 << 5); // VMX
                 }
