@@ -375,6 +375,7 @@ pub const TEXTS: &[Row] = &[
     ["borrando {}", "deleting {}", "apagando {}", "en supprimant {}", "beim Löschen von {}", "cancellando {}"],
     ["reemplazando {}", "replacing {}", "substituindo {}", "en remplaçant {}", "beim Ersetzen von {}", "sostituendo {}"],
     ["abriendo {}", "opening {}", "abrindo {}", "en ouvrant {}", "beim Öffnen von {}", "aprendo {}"],
+    ["consultando bloques asignados de {}", "finding the used blocks of {}", "consultando os blocos usados de {}", "recherche des blocs utilisés de {}", "belegte Blöcke von {} werden gesucht", "ricerca dei blocchi usati di {}"],
     ["leyendo {}", "reading {}", "lendo {}", "en lisant {}", "beim Lesen von {}", "leggendo {}"],
     ["escribiendo {}", "writing {}", "gravando {}", "en écrivant {}", "beim Schreiben von {}", "scrivendo {}"],
     ["«{}» no es una VM de SharpnessVM", "“{}” is not a VM of SharpnessVM", "«{}» não é uma VM do SharpnessVM", "« {} » n'est pas une VM de SharpnessVM", "„{}“ ist keine VM von SharpnessVM", "«{}» non è una VM di SharpnessVM"],

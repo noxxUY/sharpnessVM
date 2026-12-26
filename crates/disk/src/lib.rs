@@ -7,6 +7,7 @@ use std::{
 
 mod cache;
 use cache::CachedRange;
+mod sparse;
 
 const ALPINE_ROOT: &str = "https://dl-cdn.alpinelinux.org/alpine";
 
@@ -618,6 +619,10 @@ impl RawImage {
 
     pub fn flush(&self) -> io::Result<()> {
         self.file.sync_all()
+    }
+
+    pub fn allocated_ranges(&self) -> io::Result<Vec<std::ops::Range<u64>>> {
+        sparse::allocated_ranges(&self.file, self.len)
     }
 }
 

@@ -68,7 +68,9 @@ fn validate_snapshot_name(name: &str) -> Result<()> {
 
 /// Snapshots of `vm`, oldest first. Broken or half-written ones are skipped.
 pub fn list(vm: &Vm) -> Vec<Snapshot> {
-    let Ok(rd) = std::fs::read_dir(snapshots_dir(vm)) else { return vec![] };
+    let Ok(rd) = std::fs::read_dir(snapshots_dir(vm)) else {
+        return vec![];
+    };
     let mut out: Vec<Snapshot> = rd
         .flatten()
         .filter(|e| !is_leftover(&e.file_name().to_string_lossy()))
@@ -267,20 +269,43 @@ pub fn copy_sparse(src: &Path, dst: &Path, progress: &mut dyn FnMut(u64)) -> Res
     let len = from.len();
     let to = disk::RawImage::create_sparse(dst, len).with_context(|| trf!("creando {}", dst.display()))?;
     let mut buf = vec![0u8; CHUNK];
-    let mut off = 0u64;
-    while off < len {
-        let n = (len - off).min(CHUNK as u64) as usize;
-        read_full(&from, &mut buf[..n], off).with_context(|| trf!("leyendo {}", src.display()))?;
-        if buf[..n].iter().any(|&b| b != 0) {
-            write_full(&to, &buf[..n], off).with_context(|| trf!("escribiendo {}", dst.display()))?;
+    let ranges = from.allocated_ranges().with_context(|| trf!("consultando bloques asignados de {}", src.display()))?;
+    let mut next_progress = 64 << 20;
+    let mut reported = 0;
+    let report_until = |limit: u64, progress: &mut dyn FnMut(u64), next: &mut u64, last: &mut u64| {
+        while *next <= limit {
+            progress(*next);
+            *last = *next;
+            let Some(value) = next.checked_add(64 << 20) else {
+                break;
+            };
+            *next = value;
         }
-        off += n as u64;
-        if off % (64 << 20) == 0 || off == len {
-            progress(off);
+    };
+    for range in ranges {
+        report_until(range.start, progress, &mut next_progress, &mut reported);
+        let mut off = range.start;
+        while off < range.end {
+            let to_boundary = CHUNK as u64 - off % CHUNK as u64;
+            let n = (range.end - off).min(CHUNK as u64).min(to_boundary) as usize;
+            read_full(&from, &mut buf[..n], off).with_context(|| trf!("leyendo {}", src.display()))?;
+            if !is_zero(&buf[..n]) {
+                write_full(&to, &buf[..n], off).with_context(|| trf!("escribiendo {}", dst.display()))?;
+            }
+            off += n as u64;
+            report_until(off, progress, &mut next_progress, &mut reported);
         }
+    }
+    report_until(len, progress, &mut next_progress, &mut reported);
+    if len == 0 || reported != len {
+        progress(len);
     }
     to.flush()?;
     Ok(len)
+}
+
+fn is_zero(bytes: &[u8]) -> bool {
+    bytes.chunks(4096).all(|chunk| chunk.iter().fold(0u8, |acc, &b| acc | b) == 0)
 }
 
 fn read_full(img: &disk::RawImage, mut buf: &mut [u8], mut off: u64) -> Result<()> {
@@ -436,6 +461,78 @@ mod tests {
         let s = take(&vm, "x", false, &mut |_, _| {}).unwrap();
         let used = used_bytes(&vm, &s);
         assert!(used < 4 << 20, "snapshot of 11 MiB of mostly zeros uses {used} bytes");
+    }
+
+    #[test]
+    fn sparse_copy_keeps_unflushed_allocations_and_last_partial_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("source.img");
+        let dst = tmp.path().join("copy.img");
+        let len = (3 * CHUNK + 37) as u64;
+        let image = disk::RawImage::create_sparse(&src, len).unwrap();
+        image.write_at(b"unflushed data", (CHUNK - 5) as u64).unwrap();
+        image.write_at(b"last bytes", len - 10).unwrap();
+        let mut progress = Vec::new();
+        assert_eq!(copy_sparse(&src, &dst, &mut |n| progress.push(n)).unwrap(), len);
+        let mut expected = vec![0; len as usize];
+        expected[CHUNK - 5..CHUNK - 5 + 14].copy_from_slice(b"unflushed data");
+        expected[len as usize - 10..].copy_from_slice(b"last bytes");
+        let copy = disk::RawImage::open(&dst, true).unwrap();
+        let mut actual = vec![0; len as usize];
+        read_full(&copy, &mut actual, 0).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(progress, [len]);
+    }
+
+    #[test]
+    fn sparse_copy_reports_holes_and_handles_empty_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("holes.img");
+        let dst = tmp.path().join("holes-copy.img");
+        disk::RawImage::create_sparse(&src, 130 << 20).unwrap();
+        let mut progress = Vec::new();
+        copy_sparse(&src, &dst, &mut |n| progress.push(n)).unwrap();
+        assert_eq!(progress, [64 << 20, 128 << 20, 130 << 20]);
+
+        let empty = tmp.path().join("empty.img");
+        let empty_copy = tmp.path().join("empty-copy.img");
+        disk::RawImage::create_sparse(&empty, 0).unwrap();
+        let mut empty_progress = Vec::new();
+        copy_sparse(&empty, &empty_copy, &mut |n| empty_progress.push(n)).unwrap();
+        assert_eq!(empty_progress, [0]);
+    }
+
+    #[test]
+    fn sparse_copy_handles_many_allocated_ranges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("many.img");
+        let dst = tmp.path().join("many-copy.img");
+        let image = disk::RawImage::create_sparse(&src, 3 << 20).unwrap();
+        for i in 0..300u64 {
+            image.write_at(&[i as u8], i * 8192).unwrap();
+        }
+        copy_sparse(&src, &dst, &mut |_| {}).unwrap();
+        let copy = disk::RawImage::open(&dst, true).unwrap();
+        for i in 0..300u64 {
+            let mut b = [0];
+            copy.read_at(&mut b, i * 8192).unwrap();
+            assert_eq!(b[0], i as u8);
+        }
+    }
+
+    #[test]
+    fn sparse_copy_reads_non_sparse_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("plain.img");
+        let dst = tmp.path().join("plain-copy.img");
+        let mut file = std::fs::File::create(&src).unwrap();
+        use std::io::{Seek, SeekFrom, Write};
+        file.set_len(2 * CHUNK as u64 + 19).unwrap();
+        file.seek(SeekFrom::Start(CHUNK as u64 + 17)).unwrap();
+        file.write_all(b"ordinary file contents").unwrap();
+        drop(file);
+        copy_sparse(&src, &dst, &mut |_| {}).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(&dst).unwrap());
     }
 
     #[test]
