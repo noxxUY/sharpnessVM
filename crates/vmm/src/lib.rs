@@ -421,19 +421,25 @@ impl<H: Hypervisor> Machine<H> {
             }
             None => None,
         };
-        let display = if cfg.display && cfg.gpu {
+        let mac_gpu = if cfg.display && cfg.setup.mac {
+            // For looking for mistakes: `0` = the plain display, or a folder for notes of what macOS asks of the card.
+            let asked = std::env::var_os("SHARPNESSVM_MACGPU").unwrap_or_default();
+            let notes = Some(&asked).filter(|f| !matches!(f.to_str(), Some("" | "0" | "1"))).map(Into::into);
+            let mapper = Arc::new(VmMapper(Arc::downgrade(&vm)));
+            let made = if asked == "0" { None } else { Some(macgpu::MacGpu::new(mem_access.clone(), irq.clone(), mapper, resolution, notes)?) };
+            made.filter(|(card, _)| card.draws())
+        } else {
+            None
+        };
+        let display = if let Some((card, display)) = mac_gpu {
+            pci.lock().unwrap().add(Box::new(card));
+            Some(display)
+        } else if cfg.display && cfg.gpu {
             let gpu_cfg = gpu::GpuConfig { resolution, accelerate: true };
             let mapper = Arc::new(VmMapper(Arc::downgrade(&vm)));
             let fast = Arc::new(FastMmioProvider(fast_mmio.clone()));
             let (function, display) = gpu::attach(gpu_cfg, mem_access.clone(), irq.clone(), mapper, fast);
             pci.lock().unwrap().add(function);
-            Some(display)
-        } else if let Some(folder) = std::env::var_os("SHARPNESSVM_MACGPU").filter(|_| cfg.display && cfg.setup.mac) {
-            // Not chosen on its own yet. The folder gets notes of what macOS asks of the card; `1` = none.
-            let notes = Some(folder).filter(|f| f != "1").map(Into::into);
-            let mapper = Arc::new(VmMapper(Arc::downgrade(&vm)));
-            let (function, display) = macgpu::MacGpu::new(mem_access.clone(), irq.clone(), mapper, resolution, notes)?;
-            pci.lock().unwrap().add(Box::new(function));
             Some(display)
         } else if cfg.display {
             let (function, display) = devices::bochs::BochsDisplay::with_preferred(Arc::new(VmMapper(Arc::downgrade(&vm))), resolution);

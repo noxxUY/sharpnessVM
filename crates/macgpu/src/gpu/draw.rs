@@ -587,7 +587,7 @@ impl<'a, 'g> Encoder<'a, 'g> {
                 let count = [0, 1, 2].map(|i| grid[i].div_ceil(group[i].max(1)));
                 return self.dispatch(count, group);
             }
-            0xCB | 0xCC | 0xCD | 0xCE | 0xCF => {
+            0xCB..=0xCF => {
                 let what = match command {
                     0xCB => 0,
                     0xCF => 1,

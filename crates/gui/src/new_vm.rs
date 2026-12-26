@@ -203,7 +203,7 @@ impl Render for NewVmForm {
                     cx,
                 )),
             Os::Macos => form.child(help(
-                tr("macOS Sonoma, experimental y sin aceleración 3D. Descarga lo necesario y lo configura solo; después instalás macOS desde su propia ventana. La licencia de Apple solo permite macOS en computadoras Apple."),
+                tr("macOS Sonoma, experimental. Descarga lo necesario y lo configura solo; después instalás macOS desde su propia ventana. La licencia de Apple solo permite macOS en computadoras Apple."),
                 cx,
             )),
             Os::Other => {

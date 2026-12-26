@@ -942,8 +942,8 @@ impl<'a> Emitter<'a> {
                     self.b.run(op::Bitcast, t, &[a])
                 }
                 _ => {
-                    let words = self.to_words(from, a)?;
-                    self.of_words(to, &words)?
+                    let words = self.words_of(from, a)?;
+                    self.from_words(to, &words)?
                 }
             },
             _ => return Err(error!("conversion {code}")),
@@ -963,7 +963,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// A number or a vector as it would be in memory.
-    fn to_words(&mut self, ty: TypeId, v: Id) -> Result<Vec<Id>> {
+    fn words_of(&mut self, ty: TypeId, v: Id) -> Result<Vec<Id>> {
         let (e, bits, n) = self.elements(ty)?;
         let (t, uint) = (self.reg_type(e)?, self.b.uint());
         let mut words: Vec<Id> = Vec::new();
@@ -993,7 +993,7 @@ impl<'a> Emitter<'a> {
         Ok(words)
     }
 
-    fn of_words(&mut self, ty: TypeId, words: &[Id]) -> Result<Id> {
+    fn from_words(&mut self, ty: TypeId, words: &[Id]) -> Result<Id> {
         let (e, bits, n) = self.elements(ty)?;
         let (t, uint) = (self.reg_type(e)?, self.b.uint());
         let mut parts = Vec::new();

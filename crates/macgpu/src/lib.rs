@@ -38,6 +38,7 @@ const RINGS: usize = 33;
 const HEADER: u32 = 12;
 const MAX_ROOT: u32 = 0x20000;
 const HEALTHY: u32 = u32::MAX;
+const STACK: usize = 64 << 20;
 
 #[derive(Default)]
 struct Msi {
@@ -94,6 +95,7 @@ pub struct MacGpu {
     shared: Arc<Shared>,
     plain: BochsDisplay,
     worker: Option<std::thread::JoinHandle<()>>,
+    draws: bool,
 }
 
 impl MacGpu {
@@ -113,12 +115,19 @@ impl MacGpu {
         let notes = census.clone();
         let census = census.map(Census::new).transpose()?;
         let mut gpu = Gpu::new().inspect_err(|e| log::warn!("macgpu: {e}")).ok();
+        let draws = gpu.is_some();
         if let Some(g) = &mut gpu {
             g.notes = notes;
         }
         let mut worker = Worker { shared: shared.clone(), tasks: Tasks::default(), port, gpu, census, epoch: 0 };
-        let worker = std::thread::Builder::new().name("macgpu".into()).spawn(move || worker.run())?;
-        Ok((Self { shared, plain, worker: Some(worker) }, screen))
+        // Shaders are translated branch inside branch.
+        let worker = std::thread::Builder::new().name("macgpu".into()).stack_size(STACK).spawn(move || worker.run())?;
+        Ok((Self { shared, plain, worker: Some(worker), draws }, screen))
+    }
+
+    /// False: this PC has no graphics card that can do it, and macOS would show nothing.
+    pub fn draws(&self) -> bool {
+        self.draws
     }
 }
 

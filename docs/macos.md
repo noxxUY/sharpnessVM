@@ -36,7 +36,7 @@ There are no patches for a processor or a graphics card. Every guest sees the sa
 | Processor | A 2018 Core with the features common to hosts since AVX2 (`hv/src/mac_cpu.rs`) | - |
 | Intel registers Hyper-V lacks | Fixed values (`MacCpu::msr`), wherever the host faults | - |
 | Disk | AHCI with its interrupt line; macOS does not use its message interrupts | AppleAHCI |
-| Screen | std VGA, no acceleration | Apple's, for QEMU |
+| Screen | `macgpu`: the paravirtual card of Apple (`106b:eeee`), drawn with Vulkan 1.3 on the card of the PC | Apple's, in macOS |
 | Network | virtio-net | AppleVirtIO |
 | Mouse, keyboard | One USB device; there is no driver for PS/2 | Apple's USB HID |
 | UEFI variables | Kept in `nvram.bin` of the machine (`--nvram`), which the restarts of the installer need | - |
@@ -50,7 +50,8 @@ The window for 64-bit device memory follows the address width of the host, becau
 - **Fewer than 4 processors.** With 1 or 2 the system starts but the screen stays black (3 of 3 tries); with 4 the
   window always appeared. The cause is not known.
 - Hosts with an Intel processor. `SHARPNESSVM_ADDRESS_BITS=39` plays their address width on another PC, nothing more.
-- Sound, graphics acceleration, sleep, iCloud.
+- Sleep, iCloud.
+- Hardware video decoding: macOS decodes with the processor, so the 4K video wallpapers move at about 10 to 25 frames/s.
 - A copy of a machine starts with no UEFI variables, and snapshots leave them out.
 
 ## Finding out why it stopped
@@ -58,3 +59,16 @@ The window for 64-bit device memory follows the address width of the host, becau
 - `guest/macos/config.py` with the arguments `"-v keepsyms=1 debug=0x100 serial=3"` makes a configuration that sends the log and any panic to the serial port.
 - `SHARPNESSVM_CRASH=<file>` saves the first GiB of memory when the machine stops, or when `<file>.now` appears.
 - `SHARPNESSVM_MSR_LOG=1` prints each access to a processor register that Hyper-V lacks.
+
+## Graphics
+
+`crates/macgpu` is the card and `crates/air` turns the shaders of macOS (AIR, which is LLVM bitcode) into SPIR-V. The card is chosen by
+itself; a PC without Vulkan 1.3 and `VK_EXT_robustness2` gets the plain display instead. Seen working: NVIDIA RTX 3060 Ti and the AMD
+graphics inside a Ryzen 7600. Not tried: Intel.
+
+- The card must have **no interrupt line** (pin 0): the driver listens to the first interrupt macOS lists, and a line comes before MSI.
+  With a line, no interrupt ever reaches it and everything waits for its timers.
+- Surfaces are copied to the card again only after opcode 52 or 60 named them, or after another texture over them was drawn.
+- `SHARPNESSVM_MACGPU=0` asks for the plain display; a folder as its value gets notes: shaders, passes, pictures of the first works.
+- Shaders use raw addresses. They reach only the memory this program has on the card, which is all of the same guest, but a hostile one can
+  stop the card for its VM.
