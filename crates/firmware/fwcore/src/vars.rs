@@ -9,6 +9,8 @@
 pub const NON_VOLATILE: u32 = 1;
 pub const BOOT_ACCESS: u32 = 2;
 pub const RUNTIME_ACCESS: u32 = 4;
+/// Time-based authenticated: only the firmware sets such a variable here.
+pub const AUTHENTICATED: u32 = 0x20;
 const APPEND: u32 = 0x40;
 const HEADER: usize = 32;
 
@@ -107,7 +109,7 @@ impl<const N: usize> VarStore<N> {
     pub fn set(&mut self, guid: &[u8; 16], name: &[u8], attrs: u32, data: &[u8], runtime: bool) -> Result<(), VarError> {
         let append = attrs & APPEND != 0;
         let mut attrs = attrs & !APPEND;
-        if name.is_empty() || name.len() % 2 != 0 || attrs & !7 != 0 || (attrs & RUNTIME_ACCESS != 0 && attrs & BOOT_ACCESS == 0) {
+        if name.is_empty() || name.len() % 2 != 0 || attrs & !(7 | AUTHENTICATED) != 0 || (attrs & RUNTIME_ACCESS != 0 && attrs & BOOT_ACCESS == 0) {
             return Err(VarError::Invalid);
         }
         let old = self.find(guid, name).filter(|r| Self::visible(r, runtime));

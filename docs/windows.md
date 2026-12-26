@@ -36,9 +36,9 @@ bus = "sata"
 
 - No 3D acceleration (`gpu = true` needs a virtio-gpu driver, which only Linux guests have). The resolution is the one of `vm.toml`;
   Windows cannot change it.
-- WSL2 and Docker do not work yet. With `nested = true` the guest sees AMD's virtualization, but Windows' own hypervisor does not start
+- WSL2 and Docker do not work yet. With `virtualization = true` the guest sees AMD's virtualization, but Windows' own hypervisor does not start
   (Kernel-Boot event 124, 0xC00000BB) and WSL says `HCS_E_HYPERV_NOT_INSTALLED`.
-- No microphone, no TPM, no Secure Boot, no clipboard or file sharing.
+- No microphone, no TPM, no clipboard or file sharing.
 - UEFI variables are forgotten at power off. Windows does not mind: the firmware finds its boot manager by path.
 - The clock of the VM is UTC; `autounattend.xml` tells Windows so (`RealTimeIsUniversal`). Without it the time is off by the time zone.
 

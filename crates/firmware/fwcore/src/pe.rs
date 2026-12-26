@@ -73,6 +73,14 @@ pub fn parse(img: &[u8]) -> Result<PeInfo, PeError> {
     })
 }
 
+/// Where the checksum and, if there is one, the certificate directory entry are: signing changes both.
+pub fn signing_fields(img: &[u8]) -> Option<(usize, Option<usize>)> {
+    parse(img).ok()?;
+    let opt = u32at(img, 0x3C).ok()? as usize + 24;
+    let has_entry = u32at(img, opt + 108).ok()? > 4 && u16at(img, opt - 4).ok()? as usize >= 112 + 5 * 8;
+    Some((opt + 64, has_entry.then_some(opt + 112 + 4 * 8)))
+}
+
 /// Loads an image from a slice (see [`load_with`]).
 pub fn load(img: &[u8], info: &PeInfo, dest: &mut [u8], load_base: u64) -> Result<(), PeError> {
     load_with(

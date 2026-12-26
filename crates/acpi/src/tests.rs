@@ -13,6 +13,7 @@ fn cfg() -> Config {
         mmio32_size: 0x3EC0_0000,
         mmio64_base: 0x80_0000_0000,
         mmio64_size: 0x80_0000_0000,
+        com1: true,
     }
 }
 

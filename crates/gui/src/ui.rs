@@ -1,6 +1,7 @@
 //! The main window: a toolbar, the list of machines and the details of the selected one. Each
 //! machine that is on has its own window (`vm_window.rs`).
 
+use i18n::{app::tr, trf};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, KeyDownEvent, MouseButton, SharedString, Styled, Window, div, px, svg};
 use gpui_component::button::{Button, ButtonVariants};
@@ -45,25 +46,25 @@ fn item(this: &Entity<Manager>, label: &'static str, enabled: bool, act: Do) -> 
 fn machine_menu(menu: PopupMenu, this: &Entity<Manager>, cx: &App) -> PopupMenu {
     let can = this.read(cx).can();
     let first = if can.show {
-        item(this, "Mostrar", true, |m, vm, _, cx| m.show_window(vm, cx))
+        item(this, tr("Mostrar"), true, |m, vm, _, cx| m.show_window(vm, cx))
     } else {
-        item(this, "Iniciar", can.start, |m, vm, _, cx| m.start(vm, cx))
+        item(this, tr("Iniciar"), can.start, |m, vm, _, cx| m.start(vm, cx))
     };
     menu.item(first)
-        .item(item(this, if can.paused { "Reanudar" } else { "Pausar" }, can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)))
-        .item(item(this, "Reiniciar…", can.pause, |m, vm, w, cx| m.confirm_power(vm, true, w, cx)))
-        .item(item(this, "Detener…", can.stop, |m, vm, w, cx| m.confirm_power(vm, false, w, cx)))
+        .item(item(this, if can.paused { tr("Reanudar") } else { tr("Pausar") }, can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)))
+        .item(item(this, tr("Reiniciar…"), can.pause, |m, vm, w, cx| m.confirm_power(vm, true, w, cx)))
+        .item(item(this, tr("Detener…"), can.stop, |m, vm, w, cx| m.confirm_power(vm, false, w, cx)))
         .separator()
-        .item(item(this, "Configuración…", can.edit, |m, _, w, cx| m.open_settings(Section::General, w, cx)))
-        .item(item(this, "Tomar snapshot…", can.snapshot, |m, vm, w, cx| m.open_snapshot_dialog(vm, w, cx)))
-        .item(item(this, "Duplicar…", can.edit, |m, _, w, cx| m.open_duplicate(w, cx)))
-        .item(item(this, "Abrir carpeta", can.any, |m, _, _, cx| {
+        .item(item(this, tr("Configuración…"), can.edit, |m, _, w, cx| m.open_settings(Section::General, w, cx)))
+        .item(item(this, tr("Tomar snapshot…"), can.snapshot, |m, vm, w, cx| m.open_snapshot_dialog(vm, w, cx)))
+        .item(item(this, tr("Duplicar…"), can.edit, |m, _, w, cx| m.open_duplicate(w, cx)))
+        .item(item(this, tr("Abrir carpeta"), can.any, |m, _, _, cx| {
             if let Some(vm) = m.selected_vm() {
                 cx.open_with_system(&vm.dir);
             }
         }))
         .separator()
-        .item(item(this, "Eliminar…", can.edit, |m, _, w, cx| m.delete_selected(w, cx)))
+        .item(item(this, tr("Eliminar…"), can.edit, |m, _, w, cx| m.delete_selected(w, cx)))
 }
 
 /// The machines go on without the main window, unless the preferences say something else.
@@ -89,12 +90,12 @@ pub fn confirm_quit(manager: &Entity<Manager>, window: &mut Window, cx: &mut App
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let m = m.clone();
             let text = if on == 1 {
-                "Hay una máquina encendida. Puede seguir en segundo plano. Detenerla es como cortarle la luz: se pierde lo que no se guardó.".to_string()
+                tr("Hay una máquina encendida. Puede seguir en segundo plano. Detenerla es como cortarle la luz: se pierde lo que no se guardó.").to_string()
             } else {
-                format!("Hay {on} máquinas encendidas. Pueden seguir en segundo plano. Detenerlas es como cortarles la luz: se pierde lo que no se guardó.")
+                trf!("Hay {} máquinas encendidas. Pueden seguir en segundo plano. Detenerlas es como cortarles la luz: se pierde lo que no se guardó.", on)
             };
             dialog
-                .title("Salir de SharpnessVM")
+                .title(tr("Salir de SharpnessVM"))
                 .w(px(400.0))
                 .child(div().text_sm().child(text))
                 .footer(
@@ -103,13 +104,13 @@ pub fn confirm_quit(manager: &Entity<Manager>, window: &mut Window, cx: &mut App
                             .w_full()
                             .justify_end()
                             .gap_2()
-                            .child(Button::new("quit-cancel").label("Cancelar").ghost().small().on_click(|_, window, cx| window.close_dialog(cx)))
-                            .child(Button::new("quit-stop").label("Detener y salir").small().on_click(move |_, window, cx| {
+                            .child(Button::new("quit-cancel").label(tr("Cancelar")).ghost().small().on_click(|_, window, cx| window.close_dialog(cx)))
+                            .child(Button::new("quit-stop").label(tr("Detener y salir")).small().on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 m.update(cx, |m, cx| m.quit(cx));
                             }))
                             .child(
-                                Button::new("quit-keep").label("Dejar encendidas").primary().small().on_click(|_, window, _| window.remove_window()),
+                                Button::new("quit-keep").label(tr("Dejar encendidas")).primary().small().on_click(|_, window, _| window.remove_window()),
                             ),
                     ),
                 )
@@ -179,41 +180,38 @@ impl Manager {
                     .ghost()
                     .small()
                     .icon(Icon::empty().path("icons/plus.svg"))
-                    .label("Nueva")
+                    .label(tr("Nueva"))
                     .on_click(cx.listener(|m, _, w, cx| m.open_new_dialog(w, cx))),
             )
-            .child(tool("settings", "Configuración", "icons/settings.svg", can.edit, |m, _, w, cx| m.open_settings(Section::General, w, cx)).ghost())
+            .child(tool("settings", tr("Configuración"), "icons/settings.svg", can.edit, |m, _, w, cx| m.open_settings(Section::General, w, cx)).ghost())
             .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(theme.border))
             .child(if can.show {
-                tool("show", "Mostrar", "icons/monitor.svg", true, |m, vm, _, cx| m.show_window(vm, cx)).primary()
+                tool("show", tr("Mostrar"), "icons/monitor.svg", true, |m, vm, _, cx| m.show_window(vm, cx)).primary()
             } else {
-                tool("start", "Iniciar", "icons/play.svg", can.start, |m, vm, _, cx| m.start(vm, cx)).primary()
+                tool("start", tr("Iniciar"), "icons/play.svg", can.start, |m, vm, _, cx| m.start(vm, cx)).primary()
             })
             .child(if can.paused {
-                tool("pause", "Reanudar", "icons/play.svg", can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)).ghost()
+                tool("pause", tr("Reanudar"), "icons/play.svg", can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)).ghost()
             } else {
-                tool("pause", "Pausar", "icons/pause.svg", can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)).ghost()
+                tool("pause", tr("Pausar"), "icons/pause.svg", can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)).ghost()
             })
-            .child(tool("stop", "Detener", "icons/power.svg", can.stop, |m, vm, w, cx| m.confirm_power(vm, false, w, cx)).ghost())
+            .child(tool("stop", tr("Detener"), "icons/power.svg", can.stop, |m, vm, w, cx| m.confirm_power(vm, false, w, cx)).ghost())
             .child(div().flex_1())
-            .child(icon("theme", "icons/palette.svg", "Tema").dropdown_menu(move |mut menu, _w, cx| {
+            .child(icon("theme", "icons/palette.svg", tr("Tema")).dropdown_menu(move |mut menu, _w, cx| {
                 let current = prefs::get(cx).theme;
                 for t in ThemeChoice::ALL {
                     menu = menu.item(PopupMenuItem::new(t.label()).checked(t == current).on_click(move |_, _w, cx| brand::choose(t, cx)));
-                    if t == ThemeChoice::Dark {
-                        menu = menu.separator();
-                    }
                 }
                 menu
             }))
-            .child(icon("more", "icons/ellipsis.svg", "Más").dropdown_menu(move |menu, _w, _cx| {
+            .child(icon("more", "icons/ellipsis.svg", tr("Más")).dropdown_menu(move |menu, _w, _cx| {
                 let (folder, about, prefs) = (more.clone(), more.clone(), more.clone());
-                menu.item(PopupMenuItem::new("Preferencias…").on_click(move |_, w, cx| prefs.update(cx, |m, cx| m.open_prefs(0, w, cx))))
-                .item(PopupMenuItem::new("Abrir carpeta de máquinas").on_click(move |_, _w, cx| {
+                menu.item(PopupMenuItem::new(tr("Preferencias…")).on_click(move |_, w, cx| prefs.update(cx, |m, cx| m.open_prefs(0, w, cx))))
+                .item(PopupMenuItem::new(tr("Abrir carpeta de máquinas")).on_click(move |_, _w, cx| {
                     let dir = folder.read(cx).lib.root().to_path_buf();
                     cx.open_with_system(&dir);
                 }))
-                .item(PopupMenuItem::new("Acerca de SharpnessVM").on_click(move |_, w, cx| about.update(cx, |m, cx| m.open_prefs(ABOUT, w, cx))))
+                .item(PopupMenuItem::new(tr("Acerca de SharpnessVM")).on_click(move |_, w, cx| about.update(cx, |m, cx| m.open_prefs(ABOUT, w, cx))))
             }))
     }
 
@@ -316,12 +314,12 @@ impl Manager {
                 .children(rows)
         };
         let screen = match c.resolution() {
-            Ok((w, h)) => format!("{w} × {h}{}", if c.gpu { ", con 3D" } else { "" }),
+            Ok((w, h)) => format!("{w} × {h}{}", if c.gpu { tr(", con 3D") } else { "" }),
             Err(e) => format!("{e:#}"),
         };
-        let mut system = vec![row("Memoria", format!("{} MiB", c.memory_mib)), row("Procesadores", c.cpus.to_string()), row("Pantalla", screen)];
+        let mut system = vec![row(tr("Memoria"), format!("{} MiB", c.memory_mib)), row(tr("Procesadores"), c.cpus.to_string()), row(tr("Pantalla"), screen)];
         if let Some(ms) = c.boot_timeout_ms {
-            system.push(row("Arranque", if ms == 0 { "Sin esperar en el menú".into() } else { format!("Espera {} s en el menú", ms as f64 / 1000.0) }));
+            system.push(row(tr("Arranque"), if ms == 0 { tr("Sin esperar en el menú").into() } else if ms == u32::MAX { tr("Espera en el menú a que elijas").into() } else { trf!("Espera {} s en el menú", ms as f64 / 1000.0) }));
         }
         let mut disks: Vec<AnyElement> = Vec::new();
         for (i, d) in c.disks.iter().enumerate() {
@@ -329,10 +327,11 @@ impl Manager {
             let file = d.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             let missing = self.disk_sizes.get(i).copied().flatten().is_none();
             let info = match self.disk_sizes.get(i).copied().flatten() {
-                None => "No se encuentra el archivo".to_string(),
+                _ if !d.connected => tr("Desconectado").to_string(),
+                None => tr("No se encuentra el archivo").to_string(),
                 Some((size, _)) if dvd => format!("DVD, {}", human_bytes(size)),
                 Some((size, used)) => {
-                    format!("{}, {}, usa {}{}", bus_label(d.bus), human_bytes(size), human_bytes(used), if d.read_only { ", solo lectura" } else { "" })
+                    trf!("{}, {}, usa {}{}", bus_label(d.bus), human_bytes(size), human_bytes(used), if d.read_only { tr(", solo lectura") } else { "" })
                 }
             };
             disks.push(
@@ -351,15 +350,15 @@ impl Manager {
             );
         }
         if disks.is_empty() {
-            disks.push(div().text_color(theme.muted_foreground).child("Sin discos").into_any_element());
+            disks.push(div().text_color(theme.muted_foreground).child(tr("Sin discos")).into_any_element());
         }
-        let mut net = vec![row("Internet", if c.net.enabled { "Conectada, por NAT" } else { "Desconectada" }.into()).into_any_element()];
+        let mut net = vec![row(tr("Internet"), if c.net.enabled { tr("Conectada, por NAT") } else { tr("Desconectada") }.into()).into_any_element()];
         if c.net.enabled {
-            net.push(row("Acceso a esta PC", if c.net.host_access { "Permitido" } else { "Bloqueado" }.into()).into_any_element());
+            net.push(row(tr("Acceso a esta PC"), if c.net.host_access { tr("Permitido") } else { tr("Bloqueado") }.into()).into_any_element());
         }
         if c.net.enabled && !c.net.forwards.is_empty() {
             let ports: Vec<_> = c.net.forwards.iter().map(|f| format!("{} → {}", f.host, f.guest)).collect();
-            net.push(row("Puertos", ports.join(", ")).into_any_element());
+            net.push(row(tr("Puertos"), ports.join(", ")).into_any_element());
         }
         let left = v_flex()
             .flex_1()
@@ -380,9 +379,9 @@ impl Manager {
                         .child(div().flex_1().min_w_0().text_color(if failed { theme.danger } else { theme.muted_foreground }).child(note)),
                 )
             })
-            .child(group("Sistema", system.into_iter().map(|r| r.into_any_element()).collect()))
-            .child(group("Almacenamiento", disks))
-            .child(group("Red", net));
+            .child(group(tr("Sistema"), system.into_iter().map(|r| r.into_any_element()).collect()))
+            .child(group(tr("Almacenamiento"), disks))
+            .child(group(tr("Red"), net));
         let frame = div().id("preview").w(px(200.0)).h(px(150.0)).flex_none().rounded(theme.radius).overflow_hidden();
         let preview = match rt.filter(|_| state.active()) {
             Some(rt) => frame
@@ -410,7 +409,7 @@ impl Manager {
         for (snap, used) in &self.snapshots {
             let (id_r, id_d) = (snap.id.clone(), snap.id.clone());
             let (name_r, name_d) = (snap.name.clone(), snap.name.clone());
-            let on = if snap.taken_while_running { ", con la máquina encendida" } else { "" };
+            let on = if snap.taken_while_running { tr(", con la máquina encendida") } else { "" };
             list = list.child(
                 h_flex()
                     .py_2()
@@ -428,14 +427,14 @@ impl Manager {
                     )
                     .child(
                         Button::new(SharedString::from(format!("snap-restore-{}", snap.id)))
-                            .label("Restaurar")
+                            .label(tr("Restaurar"))
                             .small()
                             .disabled(busy || !can.edit)
                             .on_click(cx.listener(move |m, _, w, cx| m.confirm_restore(id_r.clone(), name_r.clone(), w, cx))),
                     )
                     .child(
                         Button::new(SharedString::from(format!("snap-delete-{}", snap.id)))
-                            .label("Eliminar")
+                            .label(tr("Eliminar"))
                             .small()
                             .ghost()
                             .disabled(busy)
@@ -444,11 +443,11 @@ impl Manager {
             );
         }
         let hint = if self.snapshots.is_empty() {
-            "Todavía no hay snapshots. Tomá uno antes de un cambio grande para poder volver a este punto."
+            tr("Todavía no hay snapshots. Tomá uno antes de un cambio grande para poder volver a este punto.")
         } else if !can.edit {
-            "Para restaurar un snapshot, primero detené la máquina."
+            tr("Para restaurar un snapshot, primero detené la máquina.")
         } else {
-            "Restaurar devuelve los discos a ese punto. La memoria no se guarda."
+            tr("Restaurar devuelve los discos a ese punto. La memoria no se guarda.")
         };
         div()
             .id("snapshots")
@@ -465,7 +464,7 @@ impl Manager {
                             .child(div().flex_1().min_w_0().text_sm().text_color(theme.muted_foreground).child(hint))
                             .child(
                                 Button::new("snap-take")
-                                    .label("Tomar snapshot")
+                                    .label(tr("Tomar snapshot"))
                                     .small()
                                     .disabled(!can.snapshot)
                                     .on_click(cx.listener(|m, _, w, cx| m.act(|m, vm, w, cx| m.open_snapshot_dialog(vm, w, cx), w, cx))),
@@ -490,12 +489,12 @@ impl Manager {
             .text_sm()
             .child(svg().path("icons/triangle-alert.svg").size(px(16.0)).flex_none().text_color(theme.warning))
             .child(div().flex_1().min_w_0().child(
-                "Las máquinas no pueden arrancar: falta activar «Plataforma del hipervisor de Windows». Marcala en la lista de características y reiniciá la PC.",
+                tr("Las máquinas no pueden arrancar: falta activar «Plataforma del hipervisor de Windows». Marcala en la lista de características y reiniciá la PC."),
             ))
-            .child(Button::new("whp-again").ghost().small().label("Volver a comprobar").on_click(cx.listener(|m, _, _w, cx| m.check_hypervisor(cx))))
-            .child(Button::new("whp-on").small().label("Abrir la lista").on_click(cx.listener(|m, _, _w, cx| {
+            .child(Button::new("whp-again").ghost().small().label(tr("Volver a comprobar")).on_click(cx.listener(|m, _, _w, cx| m.check_hypervisor(cx))))
+            .child(Button::new("whp-on").small().label(tr("Abrir la lista")).on_click(cx.listener(|m, _, _w, cx| {
                 if let Err(e) = std::process::Command::new("optionalfeatures.exe").spawn() {
-                    m.flash = Some(format!("No se pudo abrir la lista de características: {e}"));
+                    m.flash = Some(trf!("No se pudo abrir la lista de características: {}", e));
                     cx.notify();
                 }
             })))
@@ -508,9 +507,9 @@ impl Manager {
             .justify_center()
             .gap_3()
             .child(brand::mark("welcome", Mark::On, px(48.0), cx))
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Creá tu primera máquina virtual"))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Con Alpine Linux listo para usar, Windows 11 o el sistema que quieras instalar."))
-            .child(Button::new("welcome-new").primary().small().label("Nueva máquina").on_click(cx.listener(|m, _, w, cx| m.open_new_dialog(w, cx))))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(tr("Creá tu primera máquina virtual")))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(tr("Con Alpine Linux listo para usar, Windows 11 o el sistema que quieras instalar.")))
+            .child(Button::new("welcome-new").primary().small().label(tr("Nueva máquina")).on_click(cx.listener(|m, _, w, cx| m.open_new_dialog(w, cx))))
             .into_any_element()
     }
 }
@@ -530,7 +529,7 @@ impl Render for Manager {
                     .underline()
                     .small()
                     .px_3()
-                    .children(PAGES.map(|(_, label)| Tab::new().label(label)))
+                    .children(PAGES.map(|(_, label)| Tab::new().label(tr(label))))
                     .selected_index(PAGES.iter().position(|(p, _)| *p == page).unwrap_or(0))
                     .on_click(cx.listener(|m, ix: &usize, _w, cx| m.show(PAGES[*ix].0, cx)));
                 h_flex()

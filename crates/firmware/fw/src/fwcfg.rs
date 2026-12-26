@@ -2,6 +2,8 @@
 use crate::port::*;
 use alloc::string::String;
 use alloc::vec::Vec;
+use fwcore::settings::{self, Host, Settings};
+use i18n::firmware::tr;
 
 const SEL: u16 = 0x510;
 const DATA: u16 = 0x511;
@@ -71,4 +73,45 @@ pub fn read_u16_item(sel: u16) -> u16 {
     let mut b = [0u8; 2];
     read_bytes(&mut b);
     u16::from_le_bytes(b)
+}
+
+/// Where settings are saved; 0 = this machine has no place for them. The runtime services use it too.
+static SAVE: Global<u16> = Global::new(0);
+
+/// The settings of the machine, if the host lets the firmware change them.
+pub fn settings() -> Option<(Settings, Host)> {
+    let text = read_file(&find(settings::FILE)?);
+    *SAVE.get() = find(settings::SAVE_FILE)?.select;
+    match settings::decode(core::str::from_utf8(&text).ok()?) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            crate::println!("settings of the machine: {e}");
+            None
+        }
+    }
+}
+
+/// Selecting the item starts over, writing adds to it, and the first read hands it to the host, which answers with a
+/// length (u32, little endian) and that many bytes: nothing, or what is wrong.
+pub fn save_settings(text: &str) -> Result<(), String> {
+    if *SAVE.get() == 0 {
+        return Err(tr("Esta máquina no guarda ajustes.").into());
+    }
+    select(*SAVE.get());
+    text.bytes().for_each(|b| outb(DATA, b));
+    let mut len = [0; 4];
+    read_bytes(&mut len);
+    let mut answer = alloc::vec![0; u32::from_le_bytes(len).min(4096) as usize];
+    read_bytes(&mut answer);
+    if answer.is_empty() { Ok(()) } else { Err(String::from_utf8_lossy(&answer).into_owned()) }
+}
+
+/// Asks the host to open the setup after the next reset. Also called by the runtime services: no heap, no printing.
+pub fn enter_setup_next() {
+    let item = *SAVE.get();
+    if item != 0 {
+        select(item);
+        settings::ENTER_SETUP.bytes().for_each(|b| outb(DATA, b));
+        inb(DATA);
+    }
 }

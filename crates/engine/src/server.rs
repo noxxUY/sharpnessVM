@@ -377,6 +377,9 @@ mod tests {
     #[test]
     fn a_client_that_does_not_read_is_dropped_and_the_log_stays_small() {
         let (hub, _c, t) = test_hub("stuck");
+        while hub.state.lock().unwrap().clients.is_empty() {
+            thread::yield_now();
+        }
         for _ in 0..QUEUE * 2 {
             hub.serial(&[b'x'; 1000]);
         }

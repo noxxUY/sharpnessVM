@@ -1,6 +1,7 @@
 :root {
-  --bosque: #00513F; /* fondos y símbolo sobre claro */
-  --menta: #C4F7D2;  /* símbolo y acentos sobre oscuro */
-  --noche: #0A1F1A;  /* texto y fondo de la app */
-  --papel: #EEF5F0;  /* superficies claras */
+  --negro: #000000;  /* fondo */
+  --blanco: #FFFFFF; /* símbolo, texto y selección */
+  --suave: #A6A6A6;  /* explicaciones sobre negro */
+  --linea: #3D3D3D;  /* separadores sobre negro */
+  --papel: #F2F2F2;  /* superficies claras */
 }

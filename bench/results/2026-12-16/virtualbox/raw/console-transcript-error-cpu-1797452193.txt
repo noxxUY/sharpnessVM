@@ -32,10 +32,10 @@
  * Setting hostname to localhost from /etc/hostname ... [ ok ]
  * Starting busybox syslog ... [ ok ]
  * Starting firstboot ... [ ok ]
-
+
 Welcome to Alpine Linux 3.25
 Kernel 7.3.9-0-virt on x86_64 (/dev/ttyS0)
-
+
 localhost login: root
 Welcome to Alpine!
 

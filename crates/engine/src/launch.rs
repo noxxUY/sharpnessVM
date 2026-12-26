@@ -1,5 +1,6 @@
 //! Starts programs that live on their own.
 
+use i18n::{app::tr, trf};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -41,7 +42,7 @@ impl Drop for Process {
 /// A program of ours, next to the running one.
 pub fn sibling(name: &str) -> io::Result<PathBuf> {
     let path = std::env::current_exe()?.with_file_name(name);
-    if path.is_file() { Ok(path) } else { Err(io::Error::new(io::ErrorKind::NotFound, format!("falta {}", path.display()))) }
+    if path.is_file() { Ok(path) } else { Err(io::Error::new(io::ErrorKind::NotFound, trf!("falta {}", path.display()))) }
 }
 
 /// Quotes one argument the way Windows programs take them apart.

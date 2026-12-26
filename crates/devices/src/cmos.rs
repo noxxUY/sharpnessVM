@@ -1,4 +1,4 @@
-//! MC146818 CMOS/RTC at ports 0x70/0x71. Time is the host's UTC, in BCD, 24-hour mode.
+//! MC146818 CMOS/RTC at ports 0x70/0x71. Time is the host's UTC, or a fixed distance from it, in BCD, 24-hour mode.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,11 +7,13 @@ use crate::Device;
 pub struct Cmos {
     index: u8,
     ram: [u8; 128],
+    offset: i64,
 }
 
 impl Cmos {
-    pub fn new() -> Self {
-        let mut c = Self { index: 0, ram: [0; 128] };
+    /// `offset`: seconds the clock is ahead of UTC.
+    pub fn new(offset: i64) -> Self {
+        let mut c = Self { index: 0, ram: [0; 128], offset };
         c.ram[0x0A] = 0x26; // 32.768 kHz base, 1024 Hz rate
         c.ram[0x0B] = 0x02; // 24-hour, BCD
         c.ram[0x0D] = 0x80; // valid RAM and time
@@ -43,7 +45,7 @@ impl Device for Cmos {
             data[0] = self.index;
             return;
         }
-        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0).saturating_add(self.offset);
         let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
         let tod = secs.rem_euclid(86_400) as u32;
         let wday = ((secs.div_euclid(86_400) + 4).rem_euclid(7) + 1) as u32; // 1 = Sunday

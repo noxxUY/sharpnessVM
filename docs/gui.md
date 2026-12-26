@@ -16,18 +16,24 @@ Machines run in their own processes, not in the app: see [engine.md](engine.md).
   machine stops. In full screen the bar hides while the guest has the keyboard; right Ctrl brings it back.
 - A picture is uploaded to the texture atlas of each window that paints it, so the screen and the thumbnail each drop their own previous
   image. The thumbnail refreshes every 400 ms, not at the guest's rate.
-- **Themes** (`brand.rs`): *Como Windows* follows the light/dark setting of Windows; *Claro*, *Oscuro*, *Bosque*, *Menta*, *Océano* and *Ciruela*
-  are fixed. The choice is kept in `preferences.txt` in the folder of the machines (`prefs.rs`). Each theme is one `Palette` of colors by role; a unit test checks the
+- **Themes** (`brand.rs`): *Como Windows* follows the light/dark setting of Windows; *Claro* and *Oscuro*
+  are fixed. Everything is black, white or gray; red is only for errors and what cannot be undone. The choice is kept in `preferences.txt` in the folder of the machines (`prefs.rs`). Each theme is one `Palette` of colors by role; a unit test checks the
   contrast of the pairs that meet on screen, so a new theme is a new constant plus an entry in `ThemeChoice`.
+
+## Languages
+
+`crates/i18n` has a table for the app and another for the firmware, one row per text with its six languages. The Spanish text is the key:
+`tr("Guardar")`, or `trf!("Hay {} de {}", a, b)` with values. Its tests read the sources and fail if a text has no row or a row is not used. The language is the
+first one of Windows' own list that there is (English if none), or `language=` in `preferences.txt` (`library::language`); the engine gives it to the firmware.
 
 ## Dialogs
 
 - **Nueva máquina** (`new_vm.rs`): Alpine Linux (downloaded), Windows 11 (an ISO; the unattended install uses the answers of `docs/windows/autounattend.xml`,
   the manual one only skips the TPM/Secure Boot checks) or another system (ISO, raw disk image, or no disks). An ISO with holes, which is what an
   unfinished download leaves, is refused before anything is created.
-- **Configuración** (`settings.rs`, machine off): General, Sistema, Pantalla, Almacenamiento (new disk, image, DVD, bus, read-only, order), Red (NAT on/off,
-  whether the guest may connect to programs of this PC, and TCP ports of 127.0.0.1 forwarded to the guest) and Avanzado (firmware, Hyper-V clocks). New disks are created on *Guardar*; removing a disk keeps its file.
-- **Preferencias** (`prefs_dialog.rs`): theme, what closing a machine's window does, hypervisor and folder, keyboard, about.
+- **Configuración** (`settings.rs`, machine off): General, Sistema (with sound, nested virtualization and the clock), Arranque (what the firmware's setup utility has too: language, password, logo, menu, order, Secure Boot), Pantalla, Almacenamiento (new disk, image, DVD, connected, bus, read-only, order), Red (NAT on/off,
+  whether the guest may connect to programs of this PC, and TCP ports of 127.0.0.1 forwarded to the guest) and Avanzado (firmware, Hyper-V clocks, serial port). New disks are created on *Guardar*; removing a disk keeps its file.
+- **Preferencias** (`prefs_dialog.rs`): theme, language, what closing a machine's window does, hypervisor and folder, keyboard, about.
 - **Duplicar** copies the configuration and the disks, not the snapshots. Read-only disks and DVDs outside the folder are shared, not copied.
 - *Detener* and *Reiniciar* are the power and reset buttons, not a shutdown of the guest, so they ask first.
 - Keys in the list: Enter, F2 (settings), Supr (delete), Ctrl+N, Ctrl+comma (preferences).
@@ -42,10 +48,10 @@ menu through the PS/2 keyboard, `--selftest-snapshot <vm>` pause/resume + live s
 "Aceleración 3D" (`gpu = true` in `vm.toml`) gives the VM a virtio-gpu with OpenGL on the host's GPU (`docs/gpu.md`). It is on by default for
 Alpine VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). `--autostart <vm>` opens the program and turns that VM on. Screenshot: `docs/screenshots/gui-3d-desktop.png`.
 
-## Sonido y virtualización anidada
+## Sonido y virtualización
 
-"Escuchar la máquina en esta PC" (`sound`, on by default) and "Permitir máquinas virtuales adentro" (`nested`, off by default) are in the
-settings, under Sistema and Avanzado. A PC that cannot nest refuses to start the VM with an error.
+"Escuchar la máquina en esta PC" (`sound`, on by default) and "Permitir máquinas virtuales adentro de esta" (`virtualization`, off by default; `nested` is its
+old name) are in the settings, under Sistema, and in the firmware's setup. A PC that cannot nest starts the VM without it.
 
 ## Pausar y snapshots
 

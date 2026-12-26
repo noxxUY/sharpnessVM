@@ -48,7 +48,7 @@ pub struct VmConfig {
     /// Expose paravirtual timekeeping/interrupt interfaces to the guest (on WHP: the
     /// Hyper-V enlightenments — reference TSC page, synthetic timers, APIC MSRs).
     pub enlightenments: bool,
-    /// Let the guest run virtual machines of its own (WSL2, Docker). An error if this PC cannot.
+    /// Let the guest run virtual machines of its own (WSL2, Docker), with the processor's SVM or VT-x. An error if this PC cannot.
     pub nested: bool,
 }
 

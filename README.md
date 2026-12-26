@@ -29,7 +29,13 @@ Máquinas nuevas con Alpine, Windows 11 o el sistema que elijas, y todo se confi
 
 <p align="center">
   <img src="docs/screenshots/app-new.png" width="49%" alt="Diálogo Nueva máquina virtual con Windows 11 elegido: ISO, instalación automática, memoria, procesadores, disco y resolución">
-  <img src="docs/screenshots/app-settings.png" width="49%" alt="Configuración de una máquina, sección Almacenamiento: lista de discos y botones para agregar un disco nuevo, una imagen o un DVD">
+  <img src="docs/screenshots/app-settings.png" width="49%" alt="Configuración de una máquina, sección Arranque: BIOS, idioma, contraseña, logo, menú de arranque, orden y arranque seguro">
+</p>
+
+Con F2 al encender se abre la BIOS. Lo que cambies ahí queda en la configuración de la app, y al revés:
+
+<p align="center">
+  <img src="docs/screenshots/bios-setup.png" width="780" alt="Configuración de la BIOS, página Avanzado: núcleos, virtualización, memoria, resolución, dispositivos y discos, con la explicación de cada opción a la derecha">
 </p>
 
 ## Rendimiento
@@ -88,15 +94,17 @@ Si algo no arranca, `cargo run --release -p sharpnessvm -- check` te dice si Win
 
 | | |
 | --- | --- |
-| **Windows 11** | Se instala solo desde una ISO en español, sin TPM ni arranque seguro. Con sonido. Dibuja con la CPU: DirectX anda de entrada y OpenGL con [un script](docs/windows/graphics.ps1). |
+| **Windows 11** | Se instala solo desde una ISO en español, sin TPM. Con sonido. Dibuja con la CPU: DirectX anda de entrada y OpenGL con [un script](docs/windows/graphics.ps1). |
 | **Pantalla y teclado** | Una ventana por máquina, de 640×480 a 2560×1440, o en pantalla completa. El mouse funciona sin captura; el teclado capturado incluye Alt+Tab y la tecla Windows. Ctrl derecho lo suelta. |
 | **Aceleración 3D** | OpenGL de Linux sobre la placa de video de la PC, con virtio-gpu y Mesa. Sin Vulkan. Probada solo en NVIDIA. |
 | **Snapshots** | Copias con nombre de los discos, incluso con la VM encendida. Guardan los discos, no la memoria. Se restauran con la VM apagada. |
 | **Pausar y reanudar** | Congela las CPU y el reloj del invitado: la pausa no cuenta como tiempo perdido. |
 | **Discos** | Virtio, SATA y DVD, en imágenes crudas que ocupan solo lo que se escribe. |
 | **Red** | Salida a internet por NAT, sin instalar drivers en Windows, y puertos de la PC hacia la máquina. |
-| **Menú de arranque** | Elegís la entrada desde la pantalla o desde la consola serie. |
-| **Temas** | Claro u oscuro según Windows, y además Bosque, Menta, Océano y Ciruela. |
+| **BIOS** | Memoria, núcleos, virtualización anidada, dispositivos, discos, reloj, orden de arranque y contraseña. F12 abre el menú de arranque. No tiene TPM. |
+| **Arranque seguro** | Bloquea lo que no esté firmado con las claves de Microsoft, y podés permitir un sistema a mano. |
+| **Idiomas** | Español, inglés, portugués, francés, alemán e italiano, en la app y en la BIOS. Usa el de Windows, o el que elijas. |
+| **Temas** | Blanco o negro, según cómo esté Windows o fijo el que elijas. |
 | **Terminal** | Las VMs también corren sin ventana, con `sharpnessvm run`. |
 
 Los invitados probados son Alpine Linux y Windows 11.
@@ -115,6 +123,7 @@ Los invitados probados son Alpine Linux y Windows 11.
 | `crates/disk` | Imágenes de disco y descarga de Alpine |
 | `crates/sound` | Placa de sonido |
 | `crates/net` | Red virtio con NAT en modo usuario |
+| `crates/i18n` | Los textos en cada idioma |
 | `crates/library` | Definiciones de las VMs (`vm.toml`) |
 | `crates/engine` | El motor: un proceso por VM, que sigue aunque cierres la app |
 | `crates/gui` | La app, con GPUI |

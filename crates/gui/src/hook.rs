@@ -9,6 +9,7 @@
 //! A key is only swallowed while a window of this process is in the foreground; otherwise the capture
 //! reports itself lost and every event passes through untouched.
 
+use i18n::app::tr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -95,13 +96,13 @@ impl KeyboardHook {
         {
             let mut active = ACTIVE.lock().unwrap();
             if active.is_some() {
-                return Err(anyhow!("el gancho del teclado ya está instalado"));
+                return Err(anyhow!(tr("el gancho del teclado ya está instalado")));
             }
             *active = Some(shared.clone());
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new().name("keyboard-hook".into()).spawn(move || win::hook_thread(tx));
-        let join = thread.context("no se pudo crear el hilo del gancho").inspect_err(|_| *ACTIVE.lock().unwrap() = None)?;
+        let join = thread.context(tr("no se pudo crear el hilo del gancho")).inspect_err(|_| *ACTIVE.lock().unwrap() = None)?;
         match rx.recv() {
             Ok(Ok(thread_id)) => {
                 HOOK_THREAD.store(thread_id, Ordering::SeqCst);
@@ -114,7 +115,7 @@ impl KeyboardHook {
             }
             Err(_) => {
                 *ACTIVE.lock().unwrap() = None;
-                Err(anyhow!("el hilo del gancho terminó sin avisar"))
+                Err(anyhow!(tr("el hilo del gancho terminó sin avisar")))
             }
         }
     }
@@ -171,6 +172,7 @@ pub fn foreground_is_ours() -> bool {
 }
 
 mod win {
+    use i18n::{app::tr, trf};
     use std::sync::mpsc::Sender;
 
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -216,7 +218,7 @@ mod win {
         let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(proc), None, 0) } {
             Ok(h) => h,
             Err(e) => {
-                let _ = ready.send(Err(format!("SetWindowsHookEx falló: {e}")));
+                let _ = ready.send(Err(trf!("SetWindowsHookEx falló: {}", e)));
                 return;
             }
         };

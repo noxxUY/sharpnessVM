@@ -29,6 +29,22 @@ pub fn init() {
     flush_tlb();
 }
 
+/// Lets the processor cache the video memory at `[base, base+len)`, whole 2 MiB pages below 4 GiB. It is RAM of the
+/// host, so nothing gets lost, and drawing the screen takes a tiny part of the time.
+pub fn cache_framebuffer(base: u64, len: u64) {
+    if base + len > 1 << 32 {
+        return;
+    }
+    let pds = PD0 as *mut u64;
+    for i in base.div_ceil(1 << 21)..(base + len) >> 21 {
+        unsafe {
+            let e = pds.add(i as usize);
+            e.write_volatile(e.read_volatile() & !(PCD | PWT));
+        }
+    }
+    flush_tlb();
+}
+
 fn flush_tlb() {
     unsafe { core::arch::asm!("mov rax, cr3", "mov cr3, rax", out("rax") _) };
 }

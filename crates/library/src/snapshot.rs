@@ -9,6 +9,7 @@
 //! Only disks are saved, not RAM: a snapshot taken while the VM runs is what the disk would hold
 //! after a power cut at that moment (whatever Linux had not written yet is not in it).
 
+use i18n::{app::tr, trf};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -59,9 +60,9 @@ pub fn snapshots_dir(vm: &Vm) -> PathBuf {
 }
 
 fn validate_snapshot_name(name: &str) -> Result<()> {
-    ensure!(!name.trim().is_empty(), "el nombre del snapshot no puede estar vacío");
-    ensure!(name.chars().count() <= 80, "el nombre del snapshot es demasiado largo");
-    ensure!(!name.chars().any(|c| c.is_control()), "el nombre del snapshot tiene caracteres no permitidos");
+    ensure!(!name.trim().is_empty(), tr("el nombre del snapshot no puede estar vacío"));
+    ensure!(name.chars().count() <= 80, tr("el nombre del snapshot es demasiado largo"));
+    ensure!(!name.chars().any(|c| c.is_control()), tr("el nombre del snapshot tiene caracteres no permitidos"));
     Ok(())
 }
 
@@ -83,9 +84,9 @@ pub fn list(vm: &Vm) -> Vec<Snapshot> {
 }
 
 fn snapshot_dir(vm: &Vm, id: &str) -> Result<PathBuf> {
-    ensure!(!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "snapshot inválido: {id:?}");
+    ensure!(!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "{}", trf!("snapshot inválido: {}", format!("{:?}", id)));
     let dir = snapshots_dir(vm).join(id);
-    ensure!(dir.join(INFO_FILE).is_file(), "no existe el snapshot {id}");
+    ensure!(dir.join(INFO_FILE).is_file(), "{}", trf!("no existe el snapshot {}", id));
     Ok(dir)
 }
 
@@ -94,11 +95,11 @@ fn snapshot_dir(vm: &Vm, id: &str) -> Result<PathBuf> {
 pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn FnMut(u64, u64)) -> Result<Snapshot> {
     validate_snapshot_name(name)?;
     let disks: Vec<_> = vm.config.disks.iter().filter(|d| !d.read_only && d.bus != crate::DiskBus::Cdrom).collect();
-    ensure!(!disks.is_empty(), "esta VM no tiene discos que se puedan guardar");
+    ensure!(!disks.is_empty(), tr("esta VM no tiene discos que se puedan guardar"));
     let now = chrono::Local::now();
     let base = now.format("%Y%m%d-%H%M%S").to_string();
     let root = snapshots_dir(vm);
-    std::fs::create_dir_all(&root).with_context(|| format!("creando {}", root.display()))?;
+    std::fs::create_dir_all(&root).with_context(|| trf!("creando {}", root.display()))?;
     // unique id, also for several snapshots within one second
     let (id, dir) = (0..)
         .map(|n| if n == 0 { base.clone() } else { format!("{base}-{n}") })
@@ -110,7 +111,7 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
         let sources: Vec<PathBuf> = disks.iter().map(|d| vm.resolve_disk(d)).collect();
         let mut total = 0;
         for p in &sources {
-            total += std::fs::metadata(p).with_context(|| format!("no se encontró el disco {}", p.display()))?.len();
+            total += std::fs::metadata(p).with_context(|| trf!("no se encontró el disco {}", p.display()))?.len();
         }
         let mut done = 0;
         let mut saved = Vec::new();
@@ -128,7 +129,7 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
             disks: saved,
         };
         write_atomic(&staging.join(INFO_FILE), toml::to_string_pretty(&snap)?.as_bytes())?;
-        move_patiently(&staging, &dir).with_context(|| format!("creando {}", dir.display()))?;
+        move_patiently(&staging, &dir).with_context(|| trf!("creando {}", dir.display()))?;
         Ok(snap)
     })();
     if result.is_err() {
@@ -145,7 +146,7 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
 /// some of each, [`check_whole`] fails until a restore gets to its end.
 pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
     let dir = snapshot_dir(vm, id)?;
-    let snap = list(vm).into_iter().find(|s| s.id == id).context("snapshot ilegible")?;
+    let snap = list(vm).into_iter().find(|s| s.id == id).context(tr("snapshot ilegible"))?;
     let total: u64 = snap.disks.iter().map(|d| d.size_bytes).sum();
     let targets: Vec<PathBuf> = snap
         .disks
@@ -155,8 +156,8 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
     // The list comes from a file next to the VM: it must not reach a disk that belongs to another one by now.
     let own: Vec<PathBuf> = vm.config.disks.iter().filter(|d| d.bus != crate::DiskBus::Cdrom).map(|d| vm.resolve_disk(d)).collect();
     for (d, t) in snap.disks.iter().zip(&targets) {
-        ensure!(own.contains(t), "{} ya no es un disco de esta máquina: agregalo en la configuración para restaurar", t.display());
-        ensure!(Path::new(&d.file).file_name() == Some(d.file.as_ref()), "snapshot inválido: {:?}", d.file);
+        ensure!(own.contains(t), "{}", trf!("{} ya no es un disco de esta máquina: agregalo en la configuración para restaurar", t.display()));
+        ensure!(Path::new(&d.file).file_name() == Some(d.file.as_ref()), "{}", trf!("snapshot inválido: {}", format!("{:?}", d.file)));
     }
     // Fail before touching anything if a disk is open anywhere (a running VM, another program).
     for t in &targets {
@@ -168,7 +169,7 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
                 use std::os::windows::fs::OpenOptionsExt;
                 o.share_mode(0); // exclusive: fails with a sharing violation if anyone has it open
             }
-            o.open(t).with_context(|| format!("el disco {} está en uso (¿la VM está encendida?)", t.display()))?;
+            o.open(t).with_context(|| trf!("el disco {} está en uso (¿la VM está encendida?)", t.display()))?;
         }
     }
     let mut done = 0;
@@ -188,7 +189,7 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
                 if i == 0 {
                     let _ = std::fs::remove_file(&pending); // all the disks are still the old ones
                 }
-                return Err(e).with_context(|| format!("reemplazando {}", t.display()));
+                return Err(e).with_context(|| trf!("reemplazando {}", t.display()));
             }
         }
         std::fs::remove_file(&pending)?;
@@ -206,7 +207,7 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
 /// must not start like that.
 pub fn check_whole(vm: &Vm) -> Result<()> {
     match std::fs::read_to_string(vm.dir.join(PENDING_FILE)) {
-        Ok(id) => bail!("la restauración del snapshot {id} quedó a medias: restauralo de nuevo para que todos los discos sean del mismo momento"),
+        Ok(id) => bail!("{}", trf!("la restauración del snapshot {} quedó a medias: restauralo de nuevo para que todos los discos sean del mismo momento", id)),
         Err(_) => Ok(()),
     }
 }
@@ -262,16 +263,16 @@ fn sibling(p: &Path, ext: &str) -> PathBuf {
 /// Copies `src` to a new sparse file `dst` (must not exist), skipping all-zero chunks.
 /// Returns the size; `progress` gets the bytes copied so far.
 pub fn copy_sparse(src: &Path, dst: &Path, progress: &mut dyn FnMut(u64)) -> Result<u64> {
-    let from = disk::RawImage::open(src, true).with_context(|| format!("abriendo {}", src.display()))?;
+    let from = disk::RawImage::open(src, true).with_context(|| trf!("abriendo {}", src.display()))?;
     let len = from.len();
-    let to = disk::RawImage::create_sparse(dst, len).with_context(|| format!("creando {}", dst.display()))?;
+    let to = disk::RawImage::create_sparse(dst, len).with_context(|| trf!("creando {}", dst.display()))?;
     let mut buf = vec![0u8; CHUNK];
     let mut off = 0u64;
     while off < len {
         let n = (len - off).min(CHUNK as u64) as usize;
-        read_full(&from, &mut buf[..n], off).with_context(|| format!("leyendo {}", src.display()))?;
+        read_full(&from, &mut buf[..n], off).with_context(|| trf!("leyendo {}", src.display()))?;
         if buf[..n].iter().any(|&b| b != 0) {
-            write_full(&to, &buf[..n], off).with_context(|| format!("escribiendo {}", dst.display()))?;
+            write_full(&to, &buf[..n], off).with_context(|| trf!("escribiendo {}", dst.display()))?;
         }
         off += n as u64;
         if off % (64 << 20) == 0 || off == len {
@@ -286,7 +287,7 @@ fn read_full(img: &disk::RawImage, mut buf: &mut [u8], mut off: u64) -> Result<(
     while !buf.is_empty() {
         let n = img.read_at(buf, off)?;
         if n == 0 {
-            bail!("el archivo terminó antes de lo esperado");
+            bail!(tr("el archivo terminó antes de lo esperado"));
         }
         buf = &mut buf[n..];
         off += n as u64;
@@ -298,7 +299,7 @@ fn write_full(img: &disk::RawImage, mut buf: &[u8], mut off: u64) -> Result<()> 
     while !buf.is_empty() {
         let n = img.write_at(buf, off)?;
         if n == 0 {
-            bail!("no se pudo escribir");
+            bail!(tr("no se pudo escribir"));
         }
         buf = &buf[n..];
         off += n as u64;
@@ -322,9 +323,9 @@ mod tests {
         disk::RawImage::create_sparse(&outside, 3 << 20).unwrap();
         disk::RawImage::create_sparse(vm.dir.join("ro.img"), 1 << 20).unwrap();
         vm.config.disks = vec![
-            DiskEntry { path: "a.img".into(), read_only: false, bus: Default::default() },
-            DiskEntry { path: outside, read_only: false, bus: Default::default() },
-            DiskEntry { path: "ro.img".into(), read_only: true, bus: Default::default() },
+            DiskEntry { path: "a.img".into(), read_only: false, bus: Default::default(), connected: true },
+            DiskEntry { path: outside, read_only: false, bus: Default::default(), connected: true },
+            DiskEntry { path: "ro.img".into(), read_only: true, bus: Default::default(), connected: true },
         ];
         vm.save().unwrap();
         vm

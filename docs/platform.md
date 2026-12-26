@@ -26,7 +26,7 @@ The vCPU starts in the architectural reset state: real mode, `CS.base = 0xFFFF_0
 
 | Port | Device |
 |---|---|
-| `0x3F8–0x3FF` | COM1, 16550A UART, ISA IRQ 4. Firmware + Linux console |
+| `0x3F8–0x3FF` | COM1, 16550A UART, ISA IRQ 4. Absent if the VM has its serial port off; the firmware then leaves it out of the ACPI tables. Firmware + Linux console |
 | `0x60` / `0x64` | **i8042 PS/2 controller**: data at `0x60`, status/command at `0x64`. Keyboard on IRQ 1, mouse (aux port) on IRQ 12. See "Input" below |
 | `0x70–0x71` | CMOS/RTC (MC146818). Index 0x00–0x09 time/date in BCD, 0x0B status B |
 | `0x402` | Debug console (QEMU "debugcon" compatible): every byte written goes to the host log |
@@ -57,6 +57,8 @@ Files (found through the directory):
 |---|---|
 | `etc/e820` | Array of `{ u64 addr, u64 len, u32 type }` (type 1 = RAM, 2 = reserved). RAM regions only (QEMU-compatible) |
 | `opt/sharpnessvm/platform` | Present only on SharpnessVM. Packed struct, see below. Absent on QEMU → firmware uses the q35 defaults in this document |
+| `opt/sharpnessvm/setup` | Optional. The settings of the VM for the firmware's setup utility, text (`fwcore::settings`), see "Setup utility" |
+| `opt/sharpnessvm/setup-save` | With the one above. Takes the changed settings: selecting it empties it, writes to `0x511` append, and the first read hands the text to the VMM and returns a u32 LE length and an error text (empty = stored) |
 | `opt/sharpnessvm/boot-timeout` | Optional. u32 milliseconds for the boot menu |
 | `opt/sharpnessvm/resolution` | Present with the display. Two u32 (little-endian): width, height of the screen the VM is configured for (`--resolution`, `resolution` in `vm.toml`; default 1024x768). The firmware's GOP starts in it |
 
@@ -208,7 +210,7 @@ address carries its access size: Windows stops with 0x5C (`HAL_INITIALIZATION_FA
    `\EFI\Microsoft\Boot\bootmgfw.efi`, else `\EFI\BOOT\BOOTX64.EFI`. DVDs (El Torito, EFI image) come after the disks; "Press any key
    to boot from CD" is answered by the firmware.
 5. Boot menu (timeout), on the serial console and, with a display, on the screen: the GOP mode is programmed first and the menu is
-   drawn into the framebuffer with an 8x8 font. Keys come from COM1 and from the **PS/2 keyboard** (polled i8042, set 1): Up/Down,
+   drawn into the framebuffer with IBM Plex Sans (`fwcore/src/font.rs`). Keys come from COM1 and from the **PS/2 keyboard** (polled i8042, set 1): Up/Down,
    Home/End, digits (an unambiguous digit selects its entry, longer numbers for more than 9 entries), Enter boots, any key stops the
    countdown. Then load the selected `.efi` (Linux kernel EFI stub) through a minimal
    UEFI implementation (Boot Services, Runtime Services, LoadImage/StartImage, Simple File System,
@@ -232,3 +234,15 @@ cmdline = "console=tty0 console=ttyS0 modules=virtio_pci,virtio_blk"
 ```
 
 If missing, the firmware falls back to `\EFI\BOOT\BOOTX64.EFI`.
+
+## Setup utility and Secure Boot
+
+F2 (or Del) at the logo opens the setup, F12 the boot menu. Without the `setup` file (CLI, benchmarks) there is no logo and no setup.
+- The guest writes `setup-save`, so the host trusts nothing in it: `library::setup::save` only takes known options in their ranges, never paths, and keeps the rest of `vm.toml`.
+- Every reset reads `vm.toml` again and builds a new machine. If it cannot be built, the engine goes back to the last settings that worked and the setup says why.
+- An OS can ask for the setup with bit 0 of `OsIndications` ("restart into firmware settings"), and the app with `boot.enter_setup`.
+- **Secure Boot** (`fwcore::secureboot`) checks the Authenticode signature (RSA, SHA-256) of what boots and of every image loaded later, against Microsoft's Windows
+  certificates (2011 and 2023), those for third parties (optional) and the hashes the owner trusts. Microsoft's revocation list (`dbx.bin`) is built in, so it is as old as the firmware. The keys
+  cannot be changed from the guest.
+- **Nested virtualization** is `WHvPartitionPropertyCodeNestedVirtualization`; the option shows "not available" where Windows refuses it.
+- There is no TPM, and nothing about fans, voltages or CPU speed: a VM has none of them, and WHP has no CPU limit here.

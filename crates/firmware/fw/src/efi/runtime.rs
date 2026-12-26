@@ -5,7 +5,7 @@
 //! Calls the linker could not make direct go through the GOT, which `SetVirtualAddressMap` relocates.
 use crate::port::{self, Global, outb};
 use core::ffi::c_void;
-use fwcore::vars::{VarError, VarStore};
+use fwcore::vars::{AUTHENTICATED, VarError, VarStore};
 use r_efi::efi::{self, Status};
 
 unsafe extern "efiapi" fn get_time(t: *mut efi::Time, caps: *mut efi::TimeCapabilities) -> Status {
@@ -189,19 +189,47 @@ unsafe extern "efiapi" fn set_variable(name: *mut u16, guid: *mut efi::Guid, att
         return Status::INVALID_PARAMETER;
     }
     if attrs & 0x38 != 0 {
-        return Status::UNSUPPORTED; // authenticated variables: no Secure Boot here
+        return Status::UNSUPPORTED; // the keys are changed in the setup, not by the OS
+    }
+    let key = unsafe { &*(guid as *const [u8; 16]) };
+    let global = same(key, super::guids::GLOBAL_VARIABLE.as_bytes());
+    if global && (is_name(n, b"SecureBoot") || is_name(n, b"SetupMode")) {
+        return Status::WRITE_PROTECTED;
+    }
+    if VARS.get().get(key, n, false).is_some_and(|(a, _)| a & AUTHENTICATED != 0) {
+        return Status::SECURITY_VIOLATION;
     }
     let value: &[u8] = if size == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data as *const u8, size) } };
     match VARS.get().set(unsafe { &*(guid as *const [u8; 16]) }, n, attrs, value, super::st().exited_boot_services) {
-        Ok(()) => Status::SUCCESS,
+        Ok(()) => {
+            // EFI_OS_INDICATIONS_BOOT_TO_FW_UI: "restart into the firmware settings".
+            if global && is_name(n, b"OsIndications") && value.first().is_some_and(|b| b & 1 != 0) {
+                crate::fwcfg::enter_setup_next();
+            }
+            Status::SUCCESS
+        }
         Err(e) => var_status(e),
     }
 }
 
+/// Byte by byte, like the rest of what runs after the OS moved this code.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
+}
+
+/// Whether a UTF-16 name is this ASCII one.
+fn is_name(name: &[u8], ascii: &[u8]) -> bool {
+    name.len() == 2 * ascii.len() && name.chunks_exact(2).zip(ascii).all(|(u, a)| u[0] == *a && u[1] == 0)
+}
+
 /// Sets a variable from the firmware itself, before the OS starts.
 pub fn define(name: &str, attrs: u32, data: &[u8]) {
+    define_in(&super::guids::GLOBAL_VARIABLE, name, attrs, data);
+}
+
+pub fn define_in(guid: &efi::Guid, name: &str, attrs: u32, data: &[u8]) {
     let name: alloc::vec::Vec<u8> = name.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    if let Err(e) = VARS.get().set(super::guids::GLOBAL_VARIABLE.as_bytes(), &name, attrs, data, false) {
+    if let Err(e) = VARS.get().set(guid.as_bytes(), &name, attrs, data, false) {
         crate::println!("variable store: {e:?}");
     }
 }

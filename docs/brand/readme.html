@@ -5,8 +5,8 @@
 <title>README de SharpnessVM, vista previa</title>
 <link rel="icon" href="svg/favicon.svg">
 <style>
-:root{--bg:#fff;--fg:#1f2328;--soft:#59636e;--line:#d1d9e0;--code:#f6f8fa;--link:#0969da}
-[data-theme=dark]{--bg:#0d1117;--fg:#f0f6fc;--soft:#9198a1;--line:#3d444d;--code:#151b23;--link:#4493f8}
+:root{--bg:#fff;--fg:#1f2328;--soft:#59636e;--line:#d1d9e0;--code:#f6f8fa;--link:#1f2328}
+[data-theme=dark]{--bg:#0d1117;--fg:#f0f6fc;--soft:#9198a1;--line:#3d444d;--code:#151b23;--link:#f0f6fc}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}
 .bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;max-width:1012px;margin:0 auto;padding:16px}
@@ -44,14 +44,25 @@ thead:not(:has(th:not(:empty))){display:none}
   <a href="#documentación">Documentación</a>
 </p>
 
-<p>SharpnessVM corre Linux en una ventana de Windows 11. El monitor de máquinas virtuales, el firmware UEFI, los dispositivos y la app son código propio en Rust. La virtualización del procesador la pone Windows Hypervisor Platform, así que convive con Hyper-V.</p>
+<p>SharpnessVM corre Linux y Windows 11 en una ventana de Windows 11. El monitor de máquinas virtuales, el firmware UEFI, los dispositivos y la app son código propio en Rust. La virtualización del procesador la pone Windows Hypervisor Platform, así que convive con Hyper-V.</p>
 <p align="center">
   <img src="../screenshots/app-light.png" class="l" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida"><img src="../screenshots/app-dark.png" class="d" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
 </p>
 
 <p>Cada máquina encendida se abre en su propia ventana:</p>
 <p align="center">
-  <img src="../screenshots/app-vm.png" width="780" alt="Ventana de una máquina con el escritorio XFCE de Alpine Linux, y arriba una barra con pausar, detener, snapshot, consola y pantalla completa">
+  <img src="../screenshots/app-vm.png" width="780" alt="Ventana de una máquina con el escritorio XFCE de Alpine Linux, y arriba una barra con pausar, reiniciar, detener, snapshot, teclas, captura, consola y pantalla completa">
+</p>
+
+<p>Máquinas nuevas con Alpine, Windows 11 o el sistema que elijas, y todo se configura desde la app:</p>
+<p align="center">
+  <img src="../screenshots/app-new.png" width="49%" alt="Diálogo Nueva máquina virtual con Windows 11 elegido: ISO, instalación automática, memoria, procesadores, disco y resolución">
+  <img src="../screenshots/app-settings.png" width="49%" alt="Configuración de una máquina, sección Arranque: BIOS, idioma, contraseña, logo, menú de arranque, orden y arranque seguro">
+</p>
+
+<p>Con F2 al encender se abre la BIOS. Lo que cambies ahí queda en la configuración de la app, y al revés:</p>
+<p align="center">
+  <img src="../screenshots/bios-setup.png" width="780" alt="Configuración de la BIOS, página Avanzado: núcleos, virtualización, memoria, resolución, dispositivos y discos, con la explicación de cada opción a la derecha">
 </p>
 
 <h2 id="rendimiento">Rendimiento</h2>
@@ -131,6 +142,10 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 </thead>
 <tbody>
 <tr>
+<td><strong>Windows 11</strong></td>
+<td>Se instala solo desde una ISO en español, sin TPM. Dibuja con la CPU, sin 3D ni sonido.</td>
+</tr>
+<tr>
 <td><strong>Pantalla y teclado</strong></td>
 <td>Una ventana por máquina, de 640×480 a 2560×1440, o en pantalla completa. El mouse funciona sin captura; el teclado capturado incluye Alt+Tab y la tecla Windows. Ctrl derecho lo suelta.</td>
 </tr>
@@ -147,16 +162,28 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <td>Congela las CPU y el reloj del invitado: la pausa no cuenta como tiempo perdido.</td>
 </tr>
 <tr>
-<td><strong>Red</strong></td>
-<td>Salida a internet por NAT, sin instalar drivers en Windows.</td>
+<td><strong>Discos</strong></td>
+<td>Virtio, SATA y DVD, en imágenes crudas que ocupan solo lo que se escribe.</td>
 </tr>
 <tr>
-<td><strong>Menú de arranque</strong></td>
-<td>Elegís la entrada desde la pantalla o desde la consola serie.</td>
+<td><strong>Red</strong></td>
+<td>Salida a internet por NAT, sin instalar drivers en Windows, y puertos de la PC hacia la máquina.</td>
+</tr>
+<tr>
+<td><strong>BIOS</strong></td>
+<td>Memoria, núcleos, virtualización anidada, dispositivos, discos, reloj, orden de arranque y contraseña. F12 abre el menú de arranque. No tiene TPM.</td>
+</tr>
+<tr>
+<td><strong>Arranque seguro</strong></td>
+<td>Bloquea lo que no esté firmado con las claves de Microsoft, y podés permitir un sistema a mano.</td>
+</tr>
+<tr>
+<td><strong>Idiomas</strong></td>
+<td>Español, inglés, portugués, francés, alemán e italiano, en la app y en la BIOS. Usa el de Windows, o el que elijas.</td>
 </tr>
 <tr>
 <td><strong>Temas</strong></td>
-<td>Claro u oscuro según Windows, y además Bosque, Menta, Océano y Ciruela.</td>
+<td>Blanco o negro, según cómo esté Windows o fijo el que elijas.</td>
 </tr>
 <tr>
 <td><strong>Terminal</strong></td>
@@ -164,7 +191,7 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 </tr>
 </tbody>
 </table></div>
-<p>Por ahora el invitado probado es Alpine Linux.</p>
+<p>Los invitados probados son Alpine Linux y Windows 11.</p>
 <h2 id="cómo-está-hecho">Cómo está hecho</h2>
 <div class="t"><table>
 <thead>
@@ -211,6 +238,10 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <td>Red virtio con NAT en modo usuario</td>
 </tr>
 <tr>
+<td><code>crates/i18n</code></td>
+<td>Los textos en cada idioma</td>
+</tr>
+<tr>
 <td><code>crates/library</code></td>
 <td>Definiciones de las VMs (<code>vm.toml</code>)</td>
 </tr>
@@ -240,6 +271,10 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <tr>
 <td>Saber cómo funciona la app</td>
 <td><span class="lnk">docs/gui.md</span></td>
+</tr>
+<tr>
+<td>Instalar Windows 11</td>
+<td><span class="lnk">docs/windows.md</span></td>
 </tr>
 <tr>
 <td>Saber cómo funciona la aceleración 3D</td>

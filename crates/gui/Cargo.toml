@@ -12,6 +12,7 @@ name = "sharpnessvm-gui"
 path = "src/main.rs"
 
 [dependencies]
+i18n = { path = "../i18n" }
 raw-window-handle = "0.6"
 anyhow = "1"
 gpui = "=0.3.0"

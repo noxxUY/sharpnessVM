@@ -1,5 +1,6 @@
 //! The other side: starts engines, connects to them and offers the VM as if it ran in this process.
 
+use i18n::{app::tr, trf};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -224,9 +225,9 @@ pub struct Info {
 fn connect(pipe: &str) -> Result<(Arc<Pipe>, Info)> {
     let p = Pipe::connect(pipe)?;
     p.send(&ToEngine::Hello { version: VERSION })?;
-    match p.receive(Some(HELLO_TIMEOUT)).context("la máquina no contesta")? {
+    match p.receive(Some(HELLO_TIMEOUT)).context(tr("la máquina no contesta"))? {
         FromEngine::Hello { version: VERSION, name, dir } => Ok((Arc::new(p), Info { name, dir: dir.into() })),
-        _ => bail!("la máquina corre con otra versión de SharpnessVM: apagala desde adentro y volvé a encenderla"),
+        _ => bail!(tr("la máquina corre con otra versión de SharpnessVM: apagala desde adentro y volvé a encenderla")),
     }
 }
 
@@ -297,13 +298,13 @@ fn reach(dir: &Path, may_start: bool) -> Result<Arc<Pipe>> {
             _ => {} // on its way out, or gone since the last look
         }
         if Instant::now() > until {
-            bail!("la máquina anterior no termina de cerrarse");
+            bail!(tr("la máquina anterior no termina de cerrarse"));
         }
         thread::sleep(Duration::from_millis(20));
     }
-    let starter = launch::detached(&launch::sibling(launch::ENGINE)?, &["start", &dir.to_string_lossy()]).context("no se pudo iniciar el motor")?;
+    let starter = launch::detached(&launch::sibling(launch::ENGINE)?, &["start", &dir.to_string_lossy()]).context(tr("no se pudo iniciar el motor"))?;
     if starter.wait(Duration::from_secs(25)) != Some(0) {
-        bail!("el motor se cerró al empezar (ver {})", dir.join(crate::server::LOG_FILE).display());
+        bail!("{}", trf!("el motor se cerró al empezar (ver {})", dir.join(crate::server::LOG_FILE).display()));
     }
     Ok(connect(&name)?.0)
 }
@@ -338,7 +339,7 @@ fn follow(pipe: &Arc<Pipe>, events: &Sender<Event>, serial: &Sender<Vec<u8>>) ->
     let mut current: Option<(u32, Arc<RemoteDisplay>)> = None;
     let mut sections = Sections::default();
     loop {
-        let message = pipe.receive::<FromEngine>(None).map_err(|e| format!("el motor de la máquina se cerró de golpe ({e})"));
+        let message = pipe.receive::<FromEngine>(None).map_err(|e| trf!("el motor de la máquina se cerró de golpe ({})", e));
         let of = |epoch| current.as_ref().filter(|(e, _)| *e == epoch).map(|(_, d)| d.0.lock().unwrap());
         match message? {
             FromEngine::Ready { epoch, display, pointer } => {

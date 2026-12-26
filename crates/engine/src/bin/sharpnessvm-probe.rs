@@ -1,11 +1,33 @@
 //! Drives a VM through its engine, for tests and measurements:
-//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | text | wait:<ms> | shot:<file.bmp> | type:<text> | chord:<scancodes in hex, e0 first if extended, joined by +> | click:<x>,<y in thousandths> | frames:<ms> | pause | resume | reset | stop]...`
+//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | keys:<names with commas> | text | wait:<ms> | shot:<file.bmp> | type:<text> | chord:<scancodes in hex, e0 first if extended, joined by +> | click:<x>,<y in thousandths> | frames:<ms> | pause | resume | reset | stop]...`
 //! It starts the VM if it is off and leaves it as it is at the end.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use engine::client::{self, Event};
+
+/// Scancode (set 1) of a key, and whether it has the `E0` prefix.
+fn named_key(name: &str) -> Option<(u8, bool)> {
+    const ROWS: [(&str, u8); 4] = [("1234567890", 0x02), ("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C)];
+    Some(match name {
+        "esc" => (0x01, false),
+        "backspace" => (0x0E, false),
+        "enter" => (0x1C, false),
+        "f2" => (0x3C, false),
+        "f9" => (0x43, false),
+        "f10" => (0x44, false),
+        "f12" => (0x58, false),
+        "home" => (0x47, true),
+        "up" => (0x48, true),
+        "left" => (0x4B, true),
+        "right" => (0x4D, true),
+        "end" => (0x4F, true),
+        "down" => (0x50, true),
+        "del" => (0x53, true),
+        _ => ROWS.iter().find_map(|(row, first)| Some((first + row.find(name)? as u8, false)))?,
+    })
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -57,6 +79,14 @@ fn main() {
                 text.drain(..at + arg.len());
             }
             "send" => input.unwrap().push(format!("{arg}\r").as_bytes()),
+            "keys" => {
+                for name in arg.split(',') {
+                    let (code, extended) = named_key(name).unwrap_or_else(|| panic!("what key is {name:?}?"));
+                    keyboard.key(code, extended, true);
+                    keyboard.key(code, extended, false);
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            }
             "text" => println!("{}", std::mem::take(&mut text)),
             "wait" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
             "pause" => println!("{:>7.2?} pause: {}", t0.elapsed(), control.pause()),

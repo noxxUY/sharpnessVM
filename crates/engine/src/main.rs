@@ -70,6 +70,7 @@ fn log_to(file: Option<File>) {
 }
 
 fn main() {
+    i18n::set(library::language::current());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["start", dir] => {

@@ -11,12 +11,26 @@ pub const NB_CPUS: u16 = 0x0005;
 pub const FILE_DIR: u16 = 0x0019;
 const FIRST_FILE: u16 = 0x0020;
 
+/// Takes what the guest wrote and returns the answer, empty if all went well.
+pub type OnWrite = Box<dyn FnMut(&[u8]) -> String + Send>;
+
+/// An item the guest writes to. Selecting it starts over; the first read after writing hands the text over, and reads
+/// give the answer: its length (u32, little endian) and its bytes.
+struct Inbox {
+    select: u16,
+    text: Vec<u8>,
+    limit: usize,
+    answered: bool,
+    on_write: OnWrite,
+}
+
 #[derive(Default)]
 pub struct FwCfg {
     items: BTreeMap<u16, Vec<u8>>,
     files: Vec<(String, u16)>,
     selected: u16,
     offset: usize,
+    inbox: Option<Inbox>,
 }
 
 impl FwCfg {
@@ -35,6 +49,13 @@ impl FwCfg {
         self.files.push((name.to_string(), select));
         self.items.insert(select, data);
         self.rebuild_dir();
+    }
+
+    /// A file the guest can write up to `limit` bytes to. There is only one.
+    pub fn add_inbox(&mut self, name: &str, limit: usize, on_write: OnWrite) {
+        let select = FIRST_FILE + self.files.len() as u16;
+        self.add_file(name, vec![]);
+        self.inbox = Some(Inbox { select, text: vec![], limit, answered: false, on_write });
     }
 
     fn rebuild_dir(&mut self) {
@@ -57,6 +78,12 @@ impl Device for FwCfg {
             data.fill(0);
             return;
         }
+        if let Some(i) = self.inbox.as_mut().filter(|i| i.select == self.selected && !i.answered) {
+            i.answered = true;
+            let answer = if i.text.len() > i.limit { "too long".into() } else { (i.on_write)(&i.text) };
+            self.offset = 0;
+            self.items.insert(i.select, [&(answer.len() as u32).to_le_bytes(), answer.as_bytes()].concat());
+        }
         for b in data.iter_mut() {
             *b = self.items.get(&self.selected).and_then(|v| v.get(self.offset)).copied().unwrap_or(0);
             self.offset += 1;
@@ -67,6 +94,14 @@ impl Device for FwCfg {
         if offset == 0 && data.len() >= 2 {
             self.selected = u16::from_le_bytes([data[0], data[1]]);
             self.offset = 0;
+            if let Some(i) = self.inbox.as_mut().filter(|i| i.select == self.selected) {
+                i.text.clear();
+                i.answered = false;
+            }
+        } else if offset == 1 {
+            if let Some(i) = self.inbox.as_mut().filter(|i| i.select == self.selected && !i.answered && i.text.len() <= i.limit) {
+                i.text.extend(data);
+            }
         }
     }
 }
@@ -95,6 +130,25 @@ mod tests {
             *b = x[0];
         }
         out
+    }
+
+    #[test]
+    fn inbox() {
+        let mut c = FwCfg::new(1);
+        c.add_file("a", vec![1]);
+        c.add_inbox("in", 8, Box::new(|t| if t == b"hola" { String::new() } else { format!("no {}", t.len()) }));
+        let mut send = |text: &[u8]| {
+            c.write(0, &0x21u16.to_le_bytes());
+            text.iter().for_each(|b| c.write(1, &[*b]));
+            let mut out = [0; 8];
+            out.iter_mut().for_each(|b| c.read(1, std::slice::from_mut(b)));
+            c.write(1, b"x"); // after the answer: ignored
+            out
+        };
+        assert_eq!(send(b"hola"), [0; 8]);
+        assert_eq!(&send(b"abc"), b"\x04\0\0\0no 3");
+        assert_eq!(&send(&[7; 5000])[..6], b"\x08\0\0\0to");
+        assert_eq!(read_item(&mut c, 0x20, 2), [1, 0]);
     }
 
     #[test]

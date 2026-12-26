@@ -210,12 +210,12 @@ fn real_main() -> Result<i32> {
                             .collect(),
                         doorbells,
                         enlightenments: !no_enlightenments,
-                        nested,
                         display: !no_display,
                         resolution,
                         gpu,
                         sound: (!no_sound).then(|| sound_file.clone().map_or(vmm::SoundTarget::Speakers, vmm::SoundTarget::Wav)),
                         net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), host_access: !no_host_access, ..Default::default() }),
+                        setup: vmm::SetupConfig { nested, ..Default::default() },
                     },
                 )?;
                 if let (Some(path), Some(display)) = (screenshot.clone(), machine.display()) {

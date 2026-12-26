@@ -23,7 +23,7 @@ SVG, PNG = HERE / "svg", HERE / "png"
 SVG.mkdir(exist_ok=True)
 PNG.mkdir(exist_ok=True)
 
-GREEN, MINT, INK, PAPER = "#00513F", "#C4F7D2", "#0A1F1A", "#EEF5F0"
+WHITE, BLACK, SOFT, PAPER = "#FFFFFF", "#000000", "#A6A6A6", "#F2F2F2"
 
 # Zigzag de trazo parejo: V y M comparten una pata. Todos los vértices en grilla de 16.
 SAW = "M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"
@@ -84,7 +84,7 @@ def save(name, w, h, body, title, png=None):
 
 
 # --- símbolo y logo -------------------------------------------------------
-VARIANTS = {"on-light": GREEN, "on-dark": MINT, "mono": "currentColor"}
+VARIANTS = {"on-dark": WHITE, "on-light": BLACK, "mono": "currentColor"}
 for v, color in VARIANTS.items():
     png = v != "mono"
     save(f"mark-{v}", 16, 16, mark(0, 0, 16, color), "SharpnessVM", 1024 if png else None)
@@ -94,45 +94,45 @@ for v, color in VARIANTS.items():
     save(f"logo-{v}", round(m + 26 + tw + 2), m + 6, mark(0, 0, m, color) + path, "SharpnessVM",
          1600 if png else None)
 
-# --- ícono de la app: 64 de lado, símbolo de 40 centrado ---------------------
-for v, bg, fg in (("green", GREEN, MINT), ("mint", MINT, GREEN)):
-    save(f"app-icon-{v}", 64, 64, f'<path fill="{bg}" d="M0 0H64V64H0Z"/>' + mark(12, 12, 40, fg),
-         "SharpnessVM", 1024)
-# En 16 y 32 px el margen se come el símbolo: queda en 1/16 de lado.
-save("favicon", 18, 18, f'<path fill="{GREEN}" d="M0 0H18V18H0Z"/>' + mark(1, 1, 16, MINT), "SharpnessVM")
+# --- ícono de la app: líneas blancas sobre fondo negro -----------------------
+def icon(name, margin, png=None):
+    """The mark in white on a black tile; `margin` is on the 16x16 grid of the mark."""
+    n = 16 + 2 * margin
+    tile = f'<rect width="{n:g}" height="{n:g}" rx="{n * 0.2:g}" fill="{BLACK}"/>'
+    save(name, n, n, tile + mark(margin, margin, 16, WHITE), "SharpnessVM", png)
+
+
+icon("app-icon", 4, 1024)
+icon("favicon", 2)
 fav = (SVG / "favicon.svg").read_text(encoding="utf-8")
-icon = (SVG / "app-icon-green.svg").read_text(encoding="utf-8")
+big = (SVG / "app-icon.svg").read_text(encoding="utf-8")
 frames = []
-for px in (16, 32, 48, 64, 128, 256):
-    raw = bytes(resvg_py.svg_to_bytes(svg_string=fav if px <= 32 else icon, width=px))
-    (PNG / f"icon-{px}.png").write_bytes(raw)
+for px in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+    raw = bytes(resvg_py.svg_to_bytes(svg_string=fav if px <= 32 else big, width=px))
+    if px not in (20, 24, 40):  # solo para la barra de tareas
+        (PNG / f"icon-{px}.png").write_bytes(raw)
     frames.append(Image.open(io.BytesIO(raw)).convert("RGBA"))
 frames[-1].save(HERE / "sharpnessvm.ico", append_images=frames[:-1], bitmap_format="bmp", sizes=[f.size for f in frames])
 
 
 # --- banner del README y social preview ------------------------------------
-def poster(name, w, h, big, bx, by, word, tag_size, tags, left, tooth=0):
-    """Fondo verde. Con tooth > 0 el borde de abajo se corta en dientes, con el ángulo del símbolo."""
-    floor = h - tooth * 1.25
-    edge = f"V{floor:g}" + "".join(f"L{w - tooth * (i + .5):g} {h}L{w - tooth * (i + 1):g} {floor:g}"
-                                   for i in range(int(w / tooth))) if tooth else f"V{h}H0"
-    field = f"M0 0H{w}{edge}Z"
-    body = (f'<clipPath id="f"><path d="{field}"/></clipPath><path fill="{GREEN}" d="{field}"/>'
-            f'<g clip-path="url(#f)">{mark(bx, by, big, MINT)}</g>')
+def poster(name, w, h, big, bx, by, word, tag_size, tags, left):
+    """Fondo negro, líneas blancas."""
+    body = f'<path fill="{BLACK}" d="M0 0H{w}V{h}H0Z"/>' + mark(bx, by, big, WHITE)
     cap = DISPLAY.cap * word
     block = cap + 0.62 * word + (len(tags) - 1) * tag_size * 1.3 + BODY.cap * tag_size
-    y = (floor - block) / 2 + cap
-    body += DISPLAY.text("SharpnessVM", left, y, word, MINT)[0]
+    y = (h - block) / 2 + cap
+    body += DISPLAY.text("SharpnessVM", left, y, word, WHITE)[0]
     y += 0.62 * word + BODY.cap * tag_size
     for t in tags:
-        body += BODY.text(t, left, y, tag_size, "#FFFFFF")[0]
+        body += BODY.text(t, left, y, tag_size, SOFT)[0]
         y += tag_size * 1.3
     save(name, w, h, body, "SharpnessVM: máquinas virtuales para Windows 11, escritas en Rust", w * 2)
 
 
 TAGS = ["Máquinas virtuales para Windows 11,", "escritas en Rust de punta a punta."]
-poster("banner", 1280, 420, 292, 900, 44, 84, 31, TAGS, 72, tooth=32)
-poster("social-preview", 1280, 640, 392, 810, 124, 84, 33, TAGS, 72)
+poster("banner", 1280, 380, 236, 960, 72, 84, 31, TAGS, 72)
+poster("social-preview", 1280, 640, 320, 876, 160, 84, 33, TAGS, 72)
 
 # --- gráfico del benchmark (bench/RESULTS.md, 16/12/2026) -------------------
 ROWS = [  # etiqueta, veces más rápido que VirtualBox, detalle
@@ -143,8 +143,8 @@ ROWS = [  # etiqueta, veces más rápido que VirtualBox, detalle
     ("CPU, 4 hilos", 9768 / 9101, "9.768 contra 9.101 eventos/s"),
     ("Descarga de internet", 5.86 / 5.90, "5,90 contra 5,86 s"),
 ]
-for theme, text, soft, bar, line in (("light", INK, "#55645E", GREEN, "#7F918A"),
-                                     ("dark", "#F0F5F2", "#9DADA6", MINT, "#7D8F87")):
+for theme, text, soft, bar, line in (("light", BLACK, "#595959", BLACK, "#8C8C8C"),
+                                     ("dark", WHITE, SOFT, WHITE, "#7A7A7A")):
     W, x0, unit, y = 960, 236, 24.5, 74
     body = BOLD.text("Cuántas veces más rápido que VirtualBox 7", 0, 22, 22, text)[0]
     rows = ""
@@ -162,9 +162,10 @@ for theme, text, soft, bar, line in (("light", INK, "#55645E", GREEN, "#7F918A")
          + "; ".join(f"{l}, {d}" for l, _, d in ROWS))
 
 (HERE / "tokens.css").write_text(f""":root {{
-  --bosque: {GREEN}; /* fondos y símbolo sobre claro */
-  --menta: {MINT};  /* símbolo y acentos sobre oscuro */
-  --noche: {INK};  /* texto y fondo de la app */
+  --negro: {BLACK};  /* fondo */
+  --blanco: {WHITE}; /* símbolo, texto y selección */
+  --suave: {SOFT};  /* explicaciones sobre negro */
+  --linea: #3D3D3D;  /* separadores sobre negro */
   --papel: {PAPER};  /* superficies claras */
 }}
 """, encoding="utf-8")
