@@ -116,16 +116,20 @@ On 2026-12-26, besides the unit tests:
 - The boot comparison, with the disk of that VM: it found the two files that were put in the EFI partition.
 - On the PC, without administrator: commands, files and the list of what starts by itself.
 
-**Not tested**: a complete Windows with its background activity, its Defender and `COM1` by that name (the installer gives the port none, so it was
-`\\.\GLOBALROOT\Device\Serial0`); scheduled tasks and hosts inside a VM; the restart of the VM in the middle; and any real malware. The last change of the client (it keeps its time limits
-while the guest never stops sending) came after the runs in the VM: only the tests in memory cover it.
+**Not tested**: scheduled tasks and hosts inside a VM; the restart of the VM in the middle; and any real malware.
 
-**From end to end**, on the same day, through `sharpnessvm-mcp` and the real engine, with an Alpine Linux as the template, because there was not enough free memory for
-a Windows: the copy, the analysis profile with a SATA disk, the exclusive serial port (another client got only the notice), ending early with `stop_vm`, the disk
+**From end to end**, on the same day, through `sharpnessvm-mcp` and the real engine. With an Alpine Linux as the template: the copy, the analysis profile with a SATA disk, the exclusive serial port (another client got only the notice), ending early with `stop_vm`, the disk
 comparison, the report, and the deletion of the copy. In the template, a DNS query and an HTTP request to a made-up name were answered and recorded. Alpine has no helper,
-so no sample ran there: that part, from `analyze_file` to the report, `run_command` and `copy_file` are tested against a fake helper in memory.
+so no sample ran there.
 
-**Not tested**: `SETUP.CMD`, the helper in an installed Windows, and a whole analysis with it.
+With an installed Windows 11 Pro 23H2 (build 22631, 2 GB, 4 processors) as the template: the steps of *Using it* by hand, `SETUP.CMD` included; Defender still off and the
+helper answering after a restart, as administrator; `run_command`; `copy_file` both ways, with the same hash; and `analyze_file` with the harmless program and a `curl` to a
+made-up name. In about a minute it gave the report: the process tree, the files, the Run key with its value (high) and the request `GET http://evil-c2.test/gate.php`, seen from
+inside and from outside and attributed to the sample. There were 2,828 events, none reported lost, 147 of them of the sample. The VM shut down when asked, and the copy was deleted.
+In that analysis the disk of the copy was a hard link to the one of the template, for lack of space on the PC: a real copy of a disk of Windows (some 14 GB) was not timed.
+
+It also showed that Windows talks a lot on its own: the network section and the indicators of the report have its servers and its multicast mixed with those of
+the sample. Look first at what says *by the sample*. The EFI partition changes in every start, and is reported as information.
 
 ## Limits
 

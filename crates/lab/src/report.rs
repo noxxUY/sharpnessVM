@@ -371,7 +371,7 @@ fn change(c: &Change) -> String {
 fn section<T>(out: &mut String, title: &str, list: &List<T>, max: usize, line: impl Fn(&T) -> String) {
     let _ = writeln!(out, "\n## {title}\n");
     if list.items.is_empty() {
-        let _ = writeln!(out, "Nothing seen.");
+        let _ = writeln!(out, "Nothing seen. *Limits* says what was not watched.");
     }
     for item in list.items.iter().take(max) {
         let _ = writeln!(out, "- {}", line(item));
@@ -419,7 +419,7 @@ pub fn markdown(r: &Report) -> String {
 
     let _ = writeln!(o, "\n## Process tree\n");
     if r.processes.items.is_empty() {
-        let _ = writeln!(o, "Nothing seen.");
+        let _ = writeln!(o, "Nothing seen. *Limits* says what was not watched.");
     }
     tree(o, &r.processes.items);
     if r.processes.left_out > 0 {

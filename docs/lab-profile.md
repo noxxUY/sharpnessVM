@@ -89,8 +89,8 @@ Each figure is one run on a PC in use, with 4 virtual processors:
 | Guest seconds between two `time` commands typed 14.1 s apart | 14.23 and 14.26 | 14.25 and 14.23 |
 | Reading the clock in Linux | 32 ns | 58 ns |
 
-So no extra processor use at rest shows above the noise, although Windows makes about four times as many exits. **Not tested:** an installed Windows (only
-its installer), long sessions, speed under load, and Intel hosts.
+So no extra processor use at rest shows above the noise, although Windows makes about four times as many exits. An installed Windows 11 also starts
+with it, in some 35 s to the desktop, but its speed was not measured. **Not tested:** long sessions, speed under load, and Intel hosts.
 
 ## What still gives it away
 
