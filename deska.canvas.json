@@ -1,4 +1,4 @@
 {"version":1,"pages":[{"id":"marca","title":"SharpnessVM","flow":"row","sections":[{"frames":[
-{"title":"Guía de marca","file":"docs/brand/index.html","width":1360,"height":900},
-{"title":"README en GitHub","file":"docs/brand/readme.html","width":1100,"height":900},
-{"title":"La app","file":"docs/brand/app.html","width":900,"height":1400}]}]}]}
+{"title":"Brand guide","file":"docs/brand/index.html","width":1360,"height":900},
+{"title":"README on GitHub","file":"docs/brand/readme.html","width":1100,"height":900},
+{"title":"The app","file":"docs/brand/app.html","width":900,"height":1400}]}]}]}

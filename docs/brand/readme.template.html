@@ -28,13 +28,13 @@ thead:not(:has(th:not(:empty))){display:none}
 </style>
 </head>
 <body>
-<header class="bar"><p>Así se vería el README en GitHub</p><button type="button" id="t">Ver en tema claro</button></header>
+<header class="bar"><p>How the README looks on GitHub</p><button type="button" id="t">View in light theme</button></header>
 <main>
 <h1 style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">SharpnessVM</h1>
 {{README}}
 </main>
 <script>
 const b=document.getElementById('t'),r=document.documentElement
-b.onclick=()=>{const d=r.dataset.theme==='light';r.dataset.theme=d?'dark':'light';b.textContent=d?'Ver en tema claro':'Ver en tema oscuro'}
+b.onclick=()=>{const d=r.dataset.theme==='light';r.dataset.theme=d?'dark':'light';b.textContent=d?'View in light theme':'View in dark theme'}
 </script>
 </body></html>

@@ -1,52 +1,52 @@
 window.NOTES={
  "finds": [
   [
-   "El 65% de la CPU es Linux trabajando dentro de la VM",
-   "No es código nuestro: es la función que le entrega el procesador a la VM. Del código nuestro, lo que más CPU usa es leer y escribir discos al crearlos.",
+   "65% of the CPU is Linux working inside the VM",
+   "It is not our code: it is the function that hands the processor to the VM. In our own code, what uses the most CPU is reading and writing disks while creating them.",
    "hv::whp::<WhpVcpu as Vcpu>::run"
   ],
   [
-   "Crear un disco con Alpine hace 1,6 millones de lecturas y escrituras chicas",
-   "Se van ahí 8,5 de los 11,7 segundos que tarda. Juntarlas en bloques grandes debería bajar mucho ese tiempo.",
+   "Creating a disk with Alpine makes 1.6 million small reads and writes",
+   "They take 8.5 of the 11.7 seconds it needs. Grouping them into large blocks should cut that time a lot.",
    "disk::positioned_write"
   ],
   [
-   "Leer datos sueltos por SATA es entre 9 y 60 veces más lento que por virtio",
-   "Se vio en las cuatro comparaciones, con lecturas de 4 KB. Importa para Windows, que arranca desde SATA.",
+   "Reading scattered data over SATA is 9 to 60 times slower than over virtio",
+   "Seen in all four comparisons, with 4 KB reads. It matters for Windows, which boots from SATA.",
    "devices::ahci::Worker::run"
   ],
   [
-   "Mostrar la pantalla pide 7,4 MB nuevos por cada cuadro a 720p",
-   "Son dos copias de la imagen que se tiran enseguida. Reusar la misma memoria evitaría esos pedidos.",
+   "Showing the screen requests 7.4 MB of new memory for every 720p frame",
+   "They are two copies of the picture that are thrown away at once. Reusing the same memory would avoid those requests.",
    "gui::screen::ScreenView::tick_picture"
   ],
   [
-   "644 de las 1.231 funciones medidas tardan menos de 1 µs por llamada",
-   "Es la duración típica: la mitad de sus llamadas tarda menos que eso. En esas funciones casi no hay nada para ganar.",
+   "644 of the 1,231 measured functions take less than 1 µs per call",
+   "That is the typical duration: half of their calls take less than that. There is almost nothing to gain in those functions.",
    null
   ],
   [
-   "El 9% del programa de terminal es un buscador de texto para los mensajes de error",
-   "Son 369 KB de 4,2 MB. Los trae env_logger y se pueden quitar desactivando una opción.",
+   "9% of the terminal program is a text search engine for the error messages",
+   "It is 369 KB out of 4.2 MB. env_logger brings it in, and turning off one option removes it.",
    null
   ]
  ],
  "method": [
-  "El código se midió tal como estaba el 25 de diciembre de 2026 a las 18:01, con los cambios sin guardar en git. Se hizo una copia y se le agregó un medidor al principio de cada función. Tu código no se modificó.",
+  "The code was measured as it was on December 25, 2026 at 18:01, with the changes not yet saved in git. A copy was made and a profiler was added at the start of every function. The original code was not modified.",
   [
-   "Se corrieron 16 usos reales: arrancar Linux, disco, red, SATA con DVD, escritorio 3D, la app con sus pruebas, snapshots y crear discos. El firmware se midió en tres de esos arranques.",
-   "También se corrieron todos los tests, para las funciones que ningún uso real ejecuta.",
-   "La PC era un Ryzen 5 7600 con 16 GB de RAM y una RTX 3060 Ti."
+   "16 real uses were run: booting Linux, disk, network, SATA with DVD, 3D desktop, the app with its tests, snapshots and creating disks. The firmware was measured in three of those boots.",
+   "All the tests were run too, for the functions that no real use reaches.",
+   "The PC was a Ryzen 5 7600 with 16 GB of RAM and an RTX 3060 Ti."
   ],
-  "Qué tener en cuenta al leer los números:",
+  "What to keep in mind when reading the numbers:",
   [
-   "La PC estaba ocupada: ps5-dump-forge y otra VM usaron los 12 hilos durante todas las corridas. Los tiempos de reloj salen inflados: con menos carga, arrancar Linux hasta el login tardó 4 s en vez de unos 20 s. Sirven para comparar funciones entre sí, no como velocidad final.",
-   "El tiempo de CPU se ve menos afectado, porque Windows cuenta solo lo que usó cada hilo. Sale de una segunda corrida y es una estimación, sobre todo en funciones de menos de 1 µs.",
-   "El medidor suma unos 33 ns por llamada. Ese costo se descuenta, pero en las funciones más chicas queda un error de algunos nanosegundos.",
-   "Cada uso se midió una vez. Los tiempos cambian de una corrida a otra; la RAM y las llamadas cambian poco.",
-   "La RAM por función es la que piden las funciones de Rust. No incluye la RAM de la VM, la de la placa de video ni la que piden Windows y sus drivers.",
-   "Las funciones que genera una macro y las closures se cuentan dentro de la función que las contiene.",
-   "El tamaño en el programa cuenta también el código que el compilador copió dentro de otras funciones."
+   "The PC was busy: ps5-dump-forge and another VM used all 12 threads during every run. Clock times come out inflated: with less load, booting Linux to the login took 4 s instead of about 20 s. They are good for comparing functions with each other, not as final speed.",
+   "CPU time is less affected, because Windows counts only what each thread used. It comes from a second run and is an estimate, above all in functions under 1 µs.",
+   "The profiler adds about 33 ns per call. That cost is subtracted, but in the smallest functions an error of a few nanoseconds remains.",
+   "Each use was measured once. Times change from run to run; RAM and calls change little.",
+   "RAM per function is what the Rust functions request. It leaves out the RAM of the VM, that of the graphics card, and what Windows and its drivers request.",
+   "Functions generated by a macro and closures are counted inside the function that contains them.",
+   "The size in the program also counts the code the compiler copied into other functions."
   ]
  ]
 };

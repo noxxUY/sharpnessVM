@@ -1,9 +1,9 @@
-"""Genera los archivos de marca de SharpnessVM (svg/, png/, tokens.css).
+"""Generates the brand files of SharpnessVM (svg/, png/, tokens.css).
 
-Uso: python build.py <carpeta con Anybody.ttf y SG.ttf>
-Fuentes: Anybody y Special Gothic (Google Fonts, licencia OFL).
-Requiere: fonttools, uharfbuzz, resvg_py, pillow.
-El texto se convierte en trazos porque GitHub no carga fuentes dentro de un SVG.
+Usage: python build.py <folder with Anybody.ttf and SG.ttf>
+Fonts: Anybody and Special Gothic (Google Fonts, OFL license).
+Requires: fonttools, uharfbuzz, resvg_py, pillow.
+Text is turned into paths because GitHub does not load fonts inside an SVG.
 """
 import io
 import re
@@ -29,11 +29,11 @@ PNG.mkdir(exist_ok=True)
 
 WHITE, BLACK, SOFT, PAPER = "#FFFFFF", "#000000", "#A6A6A6", "#F2F2F2"
 
-# Zigzag de trazo parejo: V y M comparten una pata. Todos los vértices en grilla de 16.
+# Even-stroke zigzag: V and M share a leg. Every vertex is on a grid of 16.
 SAW = "M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"
 
 
-GLYPHS = {}  # letra ya dibujada -> id, para no repetir el trazo
+GLYPHS = {}  # letter already drawn -> id, so the path is not repeated
 
 
 class Face:
@@ -51,7 +51,7 @@ class Face:
         self.hb = hb.Font(hb.Face(buf.getvalue()))
 
     def text(self, s, x, y, size, fill, anchor="start", track=0.0):
-        """Devuelve (path svg, ancho) con la línea de base en y."""
+        """Returns (svg path, width) with the baseline at y."""
         b = hb.Buffer()
         b.add_str(s)
         b.guess_segment_properties()
@@ -59,7 +59,7 @@ class Face:
         k = size / self.upm
         width = sum(p.x_advance * k + track * size for p in b.glyph_positions) - track * size
         x -= {"start": 0, "middle": width / 2, "end": width}[anchor]
-        # Un trazo por letra: Deska Cloud no publica etiquetas de más de 16 KiB.
+        # One path per letter: Deska Cloud does not publish tags over 16 KiB.
         out = []
         for info, pos in zip(b.glyph_infos, b.glyph_positions):
             pen = SVGPathPen(self.glyphs, ntos=lambda v: f"{v:.2f}".rstrip("0").rstrip("."))
@@ -93,15 +93,15 @@ def save(name, w, h, body, title, png=None):
         (PNG / f"{name}.png").write_bytes(bytes(data))
 
 
-# --- logo: solo la sierra -------------------------------------------------------
-# Siempre blanco sobre negro: el fondo es parte del archivo.
+# --- logo: only the saw -------------------------------------------------------
+# Always white on black: the background is part of the file.
 def black(w, h):
     return f'<path fill="{BLACK}" d="M0 0H{w:g}V{h:g}H0Z"/>'
 
 
 save("mark", 24, 24, black(24, 24) + mark(4, 4, 16, WHITE), "SharpnessVM", 1024)
 
-# --- ícono de la app: líneas blancas sobre fondo negro -----------------------
+# --- app icon: white lines on black -----------------------
 def icon(name, margin, png=None):
     """The mark in white on a black tile; `margin` is on the 16x16 grid of the mark."""
     n = 16 + 2 * margin
@@ -116,29 +116,29 @@ big = (SVG / "app-icon.svg").read_text(encoding="utf-8")
 frames = []
 for px in (16, 20, 24, 32, 40, 48, 64, 128, 256):
     raw = bytes(resvg_py.svg_to_bytes(svg_string=fav if px <= 32 else big, width=px))
-    if px not in (20, 24, 40):  # solo para la barra de tareas
+    if px not in (20, 24, 40):  # only for the taskbar
         (PNG / f"icon-{px}.png").write_bytes(raw)
     frames.append(Image.open(io.BytesIO(raw)).convert("RGBA"))
 frames[-1].save(HERE / "sharpnessvm.ico", append_images=frames[:-1], bitmap_format="bmp", sizes=[f.size for f in frames])
 
 
-# --- social preview: solo la sierra --------------------
+# --- social preview: only the saw --------------------
 def poster(name, w, h, size):
     save(name, w, h, black(w, h) + mark((w - size) / 2, (h - size) / 2, size, WHITE), "SharpnessVM", w * 2)
 
 
 poster("social-preview", 1280, 640, 320)
 
-# --- gráficos del README ----------------------------------------------------
+# --- README charts ----------------------------------------------------
 charts.draw(sys.modules[__name__])
 fetch.draw(sys.modules[__name__])
 
 (HERE / "tokens.css").write_text(f""":root {{
-  --negro: {BLACK};  /* fondo */
-  --blanco: {WHITE}; /* símbolo, texto y selección */
-  --suave: {SOFT};  /* explicaciones sobre negro */
-  --linea: #3D3D3D;  /* separadores sobre negro */
-  --papel: {PAPER};  /* superficies claras */
+  --black: {BLACK};  /* background */
+  --white: {WHITE}; /* mark, text and selection */
+  --soft: {SOFT};  /* explanations on black */
+  --line: #3D3D3D;  /* separators on black */
+  --paper: {PAPER};  /* light surfaces */
 }}
 """, encoding="utf-8")
 print("ok", len(list(SVG.iterdir())), "svg", len(list(PNG.iterdir())), "png")

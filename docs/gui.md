@@ -9,14 +9,14 @@ Machines run in their own processes, not in the app: see [engine.md](engine.md).
 
 ## Windows and themes
 
-- The **main window** (`ui.rs`) only manages: toolbar, list of machines, *Detalles* (with a live thumbnail) and *Snapshots*, and a notice while Windows Hypervisor Platform is off. Closing it with
+- The **main window** (`ui.rs`) only manages: toolbar, list of machines, *Details* (with a live thumbnail) and *Snapshots*, and a notice while Windows Hypervisor Platform is off. Closing it with
   machines on asks whether to leave them on or to stop them. Opened again, the app finds the ones that are on. In the list, up/down select and Enter starts the machine or shows its window.
 - Every machine that is on has **its own window** (`vm_window.rs`): the screen or the serial console under a thin bar (pause, reset, stop, snapshot,
-  key combinations, save a picture, console, full screen). Closing it asks whether to leave the machine on (or does what the preferences say); *Mostrar* or the thumbnail opens it again. It closes by itself when the
+  key combinations, save a picture, console, full screen). Closing it asks whether to leave the machine on (or does what the preferences say); *Show* or the thumbnail opens it again. It closes by itself when the
   machine stops. In full screen the bar hides while the guest has the keyboard; right Ctrl brings it back.
 - A picture is uploaded to the texture atlas of each window that paints it, so the screen and the thumbnail each drop their own previous
   image. The thumbnail refreshes every 400 ms, not at the guest's rate.
-- **Themes** (`brand.rs`): *Como Windows* follows the light/dark setting of Windows; *Claro* and *Oscuro*
+- **Themes** (`brand.rs`): *Same as Windows* follows the light/dark setting of Windows; *Light* and *Dark*
   are fixed. Everything is black, white or gray; red is only for errors and what cannot be undone. The choice is kept in `preferences.txt` in the folder of the machines (`prefs.rs`). Each theme is one `Palette` of colors by role; a unit test checks the
   contrast of the pairs that meet on screen, so a new theme is a new constant plus an entry in `ThemeChoice`.
 
@@ -28,40 +28,40 @@ first one of Windows' own list that there is (English if none), or `language=` i
 
 ## Dialogs
 
-- **Nueva máquina** (`new_vm.rs`): Alpine Linux (downloaded), Windows 11 (an ISO; the unattended install uses the answers of `docs/windows/autounattend.xml`,
+- **New machine** (`new_vm.rs`): Alpine Linux (downloaded), Windows 11 (an ISO; the unattended install uses the answers of `docs/windows/autounattend.xml`,
   the manual one only skips the TPM/Secure Boot checks) or another system (ISO, raw disk image, or no disks). An ISO with holes, which is what an
   unfinished download leaves, is refused before anything is created.
-- **Configuración** (`settings.rs`, machine off): General, Sistema (with sound, nested virtualization and the clock), Arranque (what the firmware's setup utility has too: language, password, logo, menu, order, Secure Boot), Pantalla, Almacenamiento (new disk, image, DVD, connected, bus, read-only, order), Red (NAT on/off,
-  whether the guest may connect to programs of this PC, and TCP ports of 127.0.0.1 forwarded to the guest) and Avanzado (firmware, Hyper-V clocks, serial port). New disks are created on *Guardar*; removing a disk keeps its file.
-- **Preferencias** (`prefs_dialog.rs`): theme, language, what closing a machine's window does, hypervisor and folder, keyboard, about.
-- **Duplicar** copies the configuration and the disks, not the snapshots. Read-only disks and DVDs outside the folder are shared, not copied.
-- *Detener* and *Reiniciar* are the power and reset buttons, not a shutdown of the guest, so they ask first.
-- Keys in the list: Enter, F2 (settings), Supr (delete), Ctrl+N, Ctrl+comma (preferences).
+- **Settings** (`settings.rs`, machine off): General, System (with sound, nested virtualization and the clock), Boot (what the firmware's setup utility has too: language, password, logo, menu, order, Secure Boot), Display, Storage (new disk, image, DVD, connected, bus, read-only, order), Network (NAT on/off,
+  whether the guest may connect to programs of this PC, and TCP ports of 127.0.0.1 forwarded to the guest) and Advanced (firmware, Hyper-V clocks, serial port). New disks are created on *Save*; removing a disk keeps its file.
+- **Preferences** (`prefs_dialog.rs`): theme, language, what closing a machine's window does, hypervisor and folder, keyboard, about.
+- **Duplicate** copies the configuration and the disks, not the snapshots. Read-only disks and DVDs outside the folder are shared, not copied.
+- *Stop* and *Restart* are the power and reset buttons, not a shutdown of the guest, so they ask first.
+- Keys in the list: Enter, F2 (settings), Del (delete), Ctrl+N, Ctrl+comma (preferences).
 
 Debug flags: `--fb-demo [--fb-seconds N]` framebuffer benchmark, `--selftest <vm>` start/type/stop check on the serial console,
 `--selftest-screen <vm>` the same through the screen and the PS/2 keyboard (see below), `--selftest-menu <vm>` the firmware boot
 menu through the PS/2 keyboard, `--selftest-snapshot <vm>` pause/resume + live snapshot + restore (see below),
 `--autostart <vm>`, `--show <vm>` (only the window of that VM), `--open-dialog`, `--pretend-no-hypervisor` (shows the notice).
 
-## Aceleración 3D
+## 3D acceleration
 
-"Aceleración 3D" (`gpu = true` in `vm.toml`) gives the VM a virtio-gpu with OpenGL on the host's GPU (`docs/gpu.md`). It is on by default for
+"3D acceleration" (`gpu = true` in `vm.toml`) gives the VM a virtio-gpu with OpenGL on the host's GPU (`docs/gpu.md`). It is on by default for
 Alpine VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). `--autostart <vm>` opens the program and turns that VM on. Screenshot: `docs/screenshots/app-vm.png`.
 
-## Sonido y virtualización
+## Sound and virtualization
 
-"Escuchar la máquina en esta PC" (`sound`, on by default) and "Permitir máquinas virtuales adentro de esta" (`virtualization`, off by default; `nested` is its
-old name) are in the settings, under Sistema, and in the firmware's setup. A PC that cannot nest starts the VM without it.
+"Hear the machine on this PC" (`sound`, on by default) and "Allow virtual machines inside this one" (`virtualization`, off by default; `nested` is its
+old name) are in the settings, under System, and in the firmware's setup. A PC that cannot nest starts the VM without it.
 
-## Pausar y snapshots
+## Pause and snapshots
 
-- **Pausar / Reanudar:** every vCPU thread parks between exits (`VmControl::pause` waits until all are parked) and the
+- **Pause / Resume:** every vCPU thread parks between exits (`VmControl::pause` waits until all are parked) and the
   guest clocks are frozen with `WHvSuspendPartitionTime`, so the guest does not see the pause as lost time. The CLI does
   the same with Ctrl+A P.
 - **Snapshot:** a named copy of every writable disk under `<vm>\snapshots\<id>\` (`library::snapshot`). Copies are sparse
   (all-zero 1 MiB chunks are skipped). A running VM is paused for the copy and resumed after it; only disks are saved,
   not RAM, so a live snapshot is what the disk holds after a power cut at that moment.
-- **Restaurar:** only with the VM off. Each disk is copied to `<disk>.restoring` and renamed over the original. A running
+- **Restore:** only with the VM off. Each disk is copied to `<disk>.restoring` and renamed over the original. A running
   VM opens its disks without `FILE_SHARE_DELETE`, and restore first tries an exclusive open of every disk, so it refuses
   disks in use before changing anything.
 - `--selftest-snapshot <vm>` (the VM needs a writable data disk as its second disk): logs in on COM1, writes `SNAP_MARK_A`

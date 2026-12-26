@@ -1,7 +1,7 @@
-"""Cabecera del README al estilo de fastfetch: la sierra en ASCII y los datos del proyecto.
+"""README header in the style of fastfetch: the saw in ASCII and the project's facts.
 
-Lo llama build.py. Fuente: Cascadia Mono (licencia OFL, viene con Windows).
-Escribe svg/fetch.svg y saw.txt (el dibujo en texto plano).
+Called by build.py. Font: Cascadia Mono (OFL license, comes with Windows).
+Writes svg/fetch.svg and saw.txt (the drawing in plain text).
 """
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -32,7 +32,7 @@ INFO = [
 
 
 def ascii_saw():
-    """Para cada celda, el carácter cuya forma más se parece a ese pedazo de la sierra."""
+    """For each cell, the character whose shape is closest to that piece of the saw."""
     cw, ch = 12, 24
     big = Image.new("L", (COLS * cw * 4, ROWS * ch * 4))
     ImageDraw.Draw(big).polygon([(x / 16 * big.width, y / 16 * big.height) for x, y in SAW], fill=255)
@@ -66,7 +66,7 @@ def draw(k):
     out = []
 
     def put(face, text, x, y, fill):
-        # Letra por letra, para que cada una quede en su columna.
+        # Letter by letter, so that each one stays in its column.
         out.extend(face.text(c, x + i * adv, y, size, fill)[0] for i, c in enumerate(text) if c != " ")
 
     top = pad + 18

@@ -1,6 +1,6 @@
 # Saving a running VM (feasibility, 2026-12-25)
 
-Question of stage 1 of the [agents plan](plan-agentes.md): can a VM be saved with its RAM and brought back? **Yes**, for the
+Question of stage 1 of the [agents plan](agents-plan.md): can a VM be saved with its RAM and brought back? **Yes**, for the
 RAM and the processors. The state of the virtual devices is still to be written (stage 6).
 
 ## The test

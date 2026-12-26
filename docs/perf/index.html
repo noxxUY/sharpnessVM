@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SharpnessVM, función por función</title>
+<title>SharpnessVM, function by function</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@100,800&family=Special+Gothic:wdth,wght@75..100,400..700&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -10,69 +10,69 @@
 <body>
 <header class="top"><div class="w">
   <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="#fff" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/></svg>
-  <div><h1>SharpnessVM, función por función</h1><p id="lead"></p></div>
-  <nav aria-label="Secciones"><a href="#cambios">Mejoras</a><a href="#explorar">Funciones</a><a href="#ram">RAM</a><a href="#disco">Disco</a><a href="#compilar">Compilación</a><a href="#metodo">Cómo se midió</a></nav>
+  <div><h1>SharpnessVM, function by function</h1><p id="lead"></p></div>
+  <nav aria-label="Sections"><a href="#cambios">Improvements</a><a href="#explorar">Functions</a><a href="#ram">RAM</a><a href="#disco">Disk</a><a href="#compilar">Build</a><a href="#metodo">How it was measured</a></nav>
 </div></header>
 <main>
-<section class="w" id="hallazgos"><h2>Lo más importante</h2><ol id="finds"></ol></section>
+<section class="w" id="hallazgos"><h2>The main points</h2><ol id="finds"></ol></section>
 
 <section class="w" id="cambios" hidden>
-  <div class="head"><h2>Antes y después de cada mejora</h2><p>Después de cada cambio se volvió a medir el programa y se comparó con la versión anterior. Tocá un cambio para ver qué funciones movió.</p></div>
+  <div class="head"><h2>Before and after each improvement</h2><p>After each change the program was measured again and compared with the previous version. Click a change to see which functions it moved.</p></div>
   <ol id="cl"></ol>
-  <div class="ctl mt"><label class="grow">Cambio<select id="cs"></select></label><label class="grow">Uso<select id="cu"></select></label></div>
+  <div class="ctl mt"><label class="grow">Change<select id="cs"></select></label><label class="grow">Use<select id="cu"></select></label></div>
   <p id="cnote" class="note" aria-live="polite"></p>
-  <div class="lg"><span><i class="ga"></i>Antes</span><span><i class="gb"></i>Después</span></div>
+  <div class="lg"><span><i class="ga"></i>Before</span><span><i class="gb"></i>After</span></div>
   <div id="cp"></div>
   <p id="cq" class="note"></p>
-  <h3 class="mt">Funciones que más cambiaron</h3>
-  <p id="ce" class="note" hidden>Ninguna función cambió de forma clara en este uso.</p>
-  <div class="sx" tabindex="0" role="region" aria-label="Funciones que más cambiaron"><table id="cf"></table></div>
+  <h3 class="mt">Functions that changed the most</h3>
+  <p id="ce" class="note" hidden>No function changed clearly in this use.</p>
+  <div class="sx" tabindex="0" role="region" aria-label="Functions that changed the most"><table id="cf"></table></div>
 </section>
 
 <section class="wide" id="explorar">
-  <div class="head"><h2>Todas las funciones</h2><p>Cada bloque es una función. Tocá una para ver sus tiempos, su memoria, quién la llama y a quién llama.</p></div>
+  <div class="head"><h2>All the functions</h2><p>Each block is a function. Click one to see its times, its memory, who calls it and what it calls.</p></div>
   <div class="ctl">
-    <label>Qué medir<select id="metric"></select></label>
-    <label>En qué uso<select id="scen"></select></label>
-    <label>Módulo<select id="crate"></select></label>
-    <label>Estado<select id="status"></select></label>
-    <label class="grow">Buscar<input id="q" type="search" placeholder="nombre, archivo o descripción" autocomplete="off"></label>
+    <label>What to measure<select id="metric"></select></label>
+    <label>In which use<select id="scen"></select></label>
+    <label>Module<select id="crate"></select></label>
+    <label>Status<select id="status"></select></label>
+    <label class="grow">Search<input id="q" type="search" placeholder="name, file or description" autocomplete="off"></label>
   </div>
   <p id="mhelp" class="note" aria-live="polite"></p>
   <div class="ex">
     <div class="left">
-      <div id="map" role="group" aria-label="Mapa de funciones"></div>
-      <div class="tbar"><strong id="count"></strong><button id="csv" type="button">Bajar CSV</button></div>
-      <div id="tw" tabindex="0" role="region" aria-label="Tabla de funciones"><table id="tb"><thead></thead><tbody></tbody></table></div>
+      <div id="map" role="group" aria-label="Function map"></div>
+      <div class="tbar"><strong id="count"></strong><button id="csv" type="button">Download CSV</button></div>
+      <div id="tw" tabindex="0" role="region" aria-label="Function table"><table id="tb"><thead></thead><tbody></tbody></table></div>
     </div>
     <aside id="det" aria-live="polite"></aside>
   </div>
 </section>
 
 <section class="w" id="ram">
-  <div class="head"><h2>RAM de cada uso</h2><p>Medida en el programa normal, sin el medidor. Incluye la RAM que Linux ya tocó dentro de la VM.</p></div>
-  <div class="ctl"><label>Uso<select id="rs"></select></label></div>
+  <div class="head"><h2>RAM of each use</h2><p>Measured in the normal program, without the profiler. It includes the RAM Linux has already touched inside the VM.</p></div>
+  <div class="ctl"><label>Use<select id="rs"></select></label></div>
   <div id="rc" class="chart"></div>
-  <details><summary>Ver todos los usos en una tabla</summary><div class="sx"><table id="rt"></table></div></details>
+  <details><summary>See every use in a table</summary><div class="sx"><table id="rt"></table></div></details>
 </section>
 
 <section class="w" id="disco">
-  <div class="head"><h2>Espacio en disco</h2></div>
+  <div class="head"><h2>Disk space</h2></div>
   <div class="two">
-    <div><h3>Para quien lo usa</h3><p id="ut"></p><div id="ub"></div></div>
-    <div><h3>Para quien lo desarrolla</h3><p id="dt"></p><div id="db"></div></div>
+    <div><h3>For those who use it</h3><p id="ut"></p><div id="ub"></div></div>
+    <div><h3>For those who develop it</h3><p id="dt"></p><div id="db"></div></div>
   </div>
-  <h3 class="mt">Qué hay adentro de cada programa</h3>
-  <div class="ctl"><label>Programa<select id="es"></select></label></div>
+  <h3 class="mt">What is inside each program</h3>
+  <div class="ctl"><label>Program<select id="es"></select></label></div>
   <p id="et" class="note"></p><div id="eb"></div>
 </section>
 
 <section class="w" id="compilar">
-  <div class="head"><h2>Compilación</h2><p id="ct"></p></div><div id="cb"></div>
+  <div class="head"><h2>Build</h2><p id="ct"></p></div><div id="cb"></div>
 </section>
 
-<section class="w" id="metodo"><h2>Cómo se midió</h2><div id="mt" class="prose"></div></section>
+<section class="w" id="metodo"><h2>How it was measured</h2><div id="mt" class="prose"></div></section>
 </main>
 <div id="tip" role="tooltip" hidden></div>
-<script src="data.js"></script><script src="notes.js"></script><script src="app.js"></script><script src="history.js"></script><script src="cambios.js"></script>
+<script src="data.js"></script><script src="notes.js"></script><script src="app.js"></script><script src="history.js"></script><script src="changes.js"></script>
 </body></html>

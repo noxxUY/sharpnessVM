@@ -8,15 +8,15 @@ $url = "https://github.com/pal1000/mesa-dist-win/releases/download/$version/mesa
 
 $admin = [Security.Principal.WindowsBuiltInRole]::Administrator
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole($admin)) {
-    throw 'Hay que ejecutarlo como administrador.'
+    throw 'Run this as administrator.'
 }
 $dir = Join-Path $env:TEMP "mesa-$version"
 New-Item -ItemType Directory -Force $dir | Out-Null
 & curl.exe -sSL --fail --retry 5 -o "$dir\mesa.7z" $url
-if ($LASTEXITCODE) { throw "No se pudo bajar Mesa (curl $LASTEXITCODE)." }
-if ((Get-FileHash "$dir\mesa.7z").Hash -ne $sha256) { throw 'El archivo de Mesa no es el esperado.' }
+if ($LASTEXITCODE) { throw "Could not download Mesa (curl $LASTEXITCODE)." }
+if ((Get-FileHash "$dir\mesa.7z").Hash -ne $sha256) { throw 'The Mesa file is not the expected one.' }
 & "$env:SystemRoot\System32\tar.exe" -xf "$dir\mesa.7z" -C $dir
-if ($LASTEXITCODE) { throw "No se pudo descomprimir Mesa (tar $LASTEXITCODE)." }
+if ($LASTEXITCODE) { throw "Could not unpack Mesa (tar $LASTEXITCODE)." }
 
 # The files go in under the names Mesa's own system-wide installer uses, so that one can update or remove them.
 foreach ($a in @(@{ from = 'x64'; to = 'System32'; reg = 'HKLM:\SOFTWARE'; view = 'x86_64' }, @{ from = 'x86'; to = 'SysWOW64'; reg = 'HKLM:\SOFTWARE\WOW6432Node'; view = 'x86' })) {
@@ -34,4 +34,4 @@ foreach ($a in @(@{ from = 'x64'; to = 'System32'; reg = 'HKLM:\SOFTWARE'; view 
 # Plain software drawing: the other choice, over DirectX 12, would go through Windows' own software DirectX.
 [Environment]::SetEnvironmentVariable('GALLIUM_DRIVER', 'llvmpipe', 'Machine')
 Remove-Item $dir -Recurse -Force
-'Listo: OpenGL y Vulkan por software. Los programas que ya estaban abiertos hay que abrirlos de nuevo.'
+'Done: OpenGL and Vulkan in software. Programs that were already open must be opened again.'

@@ -2,7 +2,18 @@
   <img src="docs/brand/svg/fetch.svg" alt="SharpnessVM in the style of fastfetch: the saw logo drawn with characters, next to the project's facts: virtual machines for Windows 11, 58,000 lines of Rust, its own UEFI firmware, Alpine Linux and Windows 11 guests, boot in 1.84 seconds">
 </p>
 
-SharpnessVM runs Linux and Windows 11 in a window on Windows 11. The monitor, the UEFI firmware, the devices and the app are our own Rust code, on top of Windows Hypervisor Platform.
+SharpnessVM runs virtual machines on Windows 11, each in its own window. The goal is to support every major system: Linux, Windows and macOS. The monitor, the UEFI firmware, the devices and the app are our own Rust code, on top of Windows Hypervisor Platform.
+
+It is also made for AI agents. Through a local MCP server, an agent can create a machine, turn it on, look at the screen, click and type on its own.
+
+| | Status |
+| --- | --- |
+| **Linux** | Works, with 3D acceleration |
+| **Windows 11** | Works, without 3D acceleration |
+| **macOS** | In progress: the Sonoma installer starts, but no installation has been completed yet |
+| **MCP server** | In progress: works in development |
+
+macOS support and the MCP server are not in this branch yet.
 
 <p align="center">
   <img width="49%" src="docs/screenshots/app-dark.png" alt="The main window: the list of machines on the left, and the details and live preview of the selected one on the right">

@@ -146,8 +146,8 @@ OpenGL, `INDIRECT_DESC`, `EVENT_IDX`. One scanout, no blob resources. See `docs/
 
 ### Resolution
 
-The VM has one configured screen size (default 1024x768, `--resolution WxH` / `resolution = "WxH"` in `vm.toml`, the "Resolución" field of
-the GUI's *Nueva máquina virtual* dialog). Limits (`devices::edid::check_resolution`): 640x480 to 3840x2160, width a multiple of 8, and two
+The VM has one configured screen size (default 1024x768, `--resolution WxH` / `resolution = "WxH"` in `vm.toml`, the "Resolution" field of
+the GUI's *New virtual machine* dialog). Limits (`devices::edid::check_resolution`): 640x480 to 3840x2160, width a multiple of 8, and two
 32-bit frames must fit in VRAM, i.e. up to 2560x1440 / 2560x1600 today. Both consumers learn it without any kernel command line change:
 - **Firmware**: the VMM publishes it in fw_cfg (`opt/sharpnessvm/resolution`); the GOP programs that mode at boot (adding it to its mode list
   when it is not one of the eight built-in ones).

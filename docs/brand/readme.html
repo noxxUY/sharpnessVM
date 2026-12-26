@@ -28,14 +28,42 @@ thead:not(:has(th:not(:empty))){display:none}
 </style>
 </head>
 <body>
-<header class="bar"><p>Así se vería el README en GitHub</p><button type="button" id="t">Ver en tema claro</button></header>
+<header class="bar"><p>How the README looks on GitHub</p><button type="button" id="t">View in light theme</button></header>
 <main>
 <h1 style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">SharpnessVM</h1>
 <p align="center">
   <img src="svg/fetch.svg" alt="SharpnessVM in the style of fastfetch: the saw logo drawn with characters, next to the project's facts: virtual machines for Windows 11, 58,000 lines of Rust, its own UEFI firmware, Alpine Linux and Windows 11 guests, boot in 1.84 seconds">
 </p>
 
-<p>SharpnessVM runs Linux and Windows 11 in a window on Windows 11. The monitor, the UEFI firmware, the devices and the app are our own Rust code, on top of Windows Hypervisor Platform.</p>
+<p>SharpnessVM runs virtual machines on Windows 11, each in its own window. The goal is to support every major system: Linux, Windows and macOS. The monitor, the UEFI firmware, the devices and the app are our own Rust code, on top of Windows Hypervisor Platform.</p>
+<p>It is also made for AI agents. Through a local MCP server, an agent can create a machine, turn it on, look at the screen, click and type on its own.</p>
+<div class="t"><table>
+<thead>
+<tr>
+<th></th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Linux</strong></td>
+<td>Works, with 3D acceleration</td>
+</tr>
+<tr>
+<td><strong>Windows 11</strong></td>
+<td>Works, without 3D acceleration</td>
+</tr>
+<tr>
+<td><strong>macOS</strong></td>
+<td>In progress: the Sonoma installer starts, but no installation has been completed yet</td>
+</tr>
+<tr>
+<td><strong>MCP server</strong></td>
+<td>In progress: works in development</td>
+</tr>
+</tbody>
+</table></div>
+<p>macOS support and the MCP server are not in this branch yet.</p>
 <p align="center">
   <img width="49%" src="../screenshots/app-dark.png" alt="The main window: the list of machines on the left, and the details and live preview of the selected one on the right">
   <img width="49%" src="../screenshots/bios-setup.png" alt="BIOS setup, Advanced page: cores, virtualization, memory, resolution, devices and disks, with help for each option on the right">
@@ -59,6 +87,6 @@ target\release\sharpnessvm-gui.exe
 </main>
 <script>
 const b=document.getElementById('t'),r=document.documentElement
-b.onclick=()=>{const d=r.dataset.theme==='light';r.dataset.theme=d?'dark':'light';b.textContent=d?'Ver en tema claro':'Ver en tema oscuro'}
+b.onclick=()=>{const d=r.dataset.theme==='light';r.dataset.theme=d?'dark':'light';b.textContent=d?'View in light theme':'View in dark theme'}
 </script>
 </body></html>

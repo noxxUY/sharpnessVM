@@ -1,7 +1,7 @@
-"""Gráficos del README, en blanco sobre negro. Los llama build.py.
+"""README charts, white on black. Called by build.py.
 
-Datos: bench/RESULTS.md (contra VirtualBox) y charts.json (RAM y CPU por función;
-ese archivo dice de dónde sale cada medición).
+Data: bench/RESULTS.md (against VirtualBox) and charts.json (RAM and CPU per function;
+that file says where each measurement comes from).
 """
 import json
 from pathlib import Path
@@ -22,7 +22,7 @@ def ms(v):
 
 
 def bar(x, y, w, h, fill=WHITE):
-    """Recta en la base, con la punta apenas redondeada."""
+    """Square at the base, with a slightly rounded tip."""
     r = min(4, w)
     return (f'<path fill="{fill}" d="M{x:g} {y:g}H{x + w - r:.1f}q{r:g} 0 {r:g} {r:g}V{y + h - r:g}'
             f'q0 {r:g} {-r:g} {r:g}H{x:g}Z"/>')
@@ -36,7 +36,7 @@ def draw(k):
         return BOLD.text(title, 40, 58, 24, WHITE)[0] + BODY.text(sub, 40, 88, 17, SOFT)[0]
 
     def bars(name, title, sub, rows, fmt, x0=390, note=None):
-        """rows: (etiqueta, explicación, valor). Una barra por fila, todas desde cero."""
+        """rows: (label, explanation, value). One bar per row, all from zero."""
         top, step = max(r[2] for r in rows), 54 if rows[0][1] else 40
         unit, y = (W - x0 - 130) / top, 122
         body = head(title, sub)
@@ -54,7 +54,7 @@ def draw(k):
             y += 28
         save(name, W, y + 22, black(W, y + 22) + body, f"{title}: " + "; ".join(f"{r[0]}, {fmt(r[2])}" for r in rows))
 
-    # --- contra VirtualBox -------------------------------------------------
+    # --- against VirtualBox -------------------------------------------------
     rows = [
         ("4 KB random read", 68143 / 4063, "68,143 vs 4,063 IOPS"),
         ("Boot to login", 7.74 / 1.84, "1.84 vs 7.74 s"),
@@ -77,11 +77,11 @@ def draw(k):
     save("bench", W, y + 56, black(W, y + 56) + body,
          "SharpnessVM vs VirtualBox 7: " + "; ".join(f"{l}, {d}" for l, _, d in rows))
 
-    # --- por uso y por función ---------------------------------------------
+    # --- per use and per function ---------------------------------------------
     for c in D["barras"]:
         bars(c["archivo"], c["titulo"], c["bajada"], c["filas"], {"bytes": size, "ms": ms}[c["unidad"]], c.get("x0", 390), c.get("nota"))
 
-    # --- RAM mientras corre una VM -------------------------------------------
+    # --- RAM while a VM runs -------------------------------------------
     t = D["ram_en_el_tiempo"]
     pts, x0, x1, y0, y1 = t["muestras"], 96, W - 40, 420, 150
     end, top = pts[-1][0], 250
@@ -100,7 +100,7 @@ def draw(k):
         body += BODY.text(name, X(s) + (6 if anchor == "start" else -6), y1 - 4, 15, WHITE, anchor)[0]
     save("ram-tiempo", W, 470, black(W, 470) + body, t["titulo"] + ". " + t["bajada"])
 
-    # --- antes y después ---------------------------------------------------
+    # --- before and after ---------------------------------------------------
     rows, x0, wmax, y = D["mejoras"], 390, 330, 132
     body = head("What the optimizations changed", "Gray is before, white is after. Each row has its own scale.")
     for label, what, a, b in rows:

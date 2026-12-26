@@ -33,31 +33,31 @@ def row(title, getter, fmt="{:.0f}", products=P):
 
 
 def head(title):
-    return f"\n### {title}\n\n| Medida | Windows (host) | SharpnessVM | VirtualBox |\n|---|---|---|---|"
+    return f"\n### {title}\n\n| Measurement | Windows (host) | SharpnessVM | VirtualBox |\n|---|---|---|---|"
 
 
-print(head("Arranque (segundos hasta el login)"))
-print(row("Arranque en frío", lambda r: r["boot_s"]["runs"], "{:.2f}"))
+print(head("Boot (seconds to the login)"))
+print(row("Cold boot", lambda r: r["boot_s"]["runs"], "{:.2f}"))
 
-print(head("CPU: eventos por segundo (más alto = mejor)"))
+print(head("CPU: events per second (higher = better)"))
 for t in (1, 4):
-    print(row(f"primebench, {t} hilo(s)", lambda r, t=t: [x["events_per_s"] for x in r["cpu"][f"primebench_t{t}"]]))
+    print(row(f"primebench, {t} thread(s)", lambda r, t=t: [x["events_per_s"] for x in r["cpu"][f"primebench_t{t}"]]))
 for t in (1, 4):
-    print(row(f"sysbench, {t} hilo(s)", lambda r, t=t: [x["events_per_s"] for x in r["cpu"][f"sysbench_t{t}"]]))
-print(row("primebench, 12 hilos (host)", lambda r: [x["events_per_s"] for x in r["cpu"]["primebench_t12"]]))
+    print(row(f"sysbench, {t} thread(s)", lambda r, t=t: [x["events_per_s"] for x in r["cpu"][f"sysbench_t{t}"]]))
+print(row("primebench, 12 threads (host)", lambda r: [x["events_per_s"] for x in r["cpu"]["primebench_t12"]]))
 
-print(head("Memoria: MiB/s (más alto = mejor)"))
+print(head("Memory: MiB/s (higher = better)"))
 for t in (1, 4):
-    for k, lbl in (("write_mib_s", "escritura"), ("read_mib_s", "lectura")):
-        print(row(f"primebench {lbl}, {t} hilo(s)", lambda r, t=t, k=k: [x[k] for x in r["mem"][f"primebench_t{t}"]]))
+    for k, lbl in (("write_mib_s", "write"), ("read_mib_s", "read")):
+        print(row(f"primebench {lbl}, {t} thread(s)", lambda r, t=t, k=k: [x[k] for x in r["mem"][f"primebench_t{t}"]]))
 for t in (1, 4):
-    for o, lbl in (("write", "escritura"), ("read", "lectura")):
-        print(row(f"sysbench {lbl}, {t} hilo(s)", lambda r, t=t, o=o: [x["mib_s"] for x in r["mem"][f"sysbench_{o}_t{t}"]]))
+    for o, lbl in (("write", "write"), ("read", "read")):
+        print(row(f"sysbench {lbl}, {t} thread(s)", lambda r, t=t, o=o: [x["mib_s"] for x in r["mem"][f"sysbench_{o}_t{t}"]]))
 
 jobs = ["seq-write-1M-qd8", "seq-read-1M-qd8", "rand-read-4k-qd1", "rand-write-4k-qd1", "rand-read-4k-qd32",
         "rand-write-4k-qd32", "rand-read-4k-4jobs-qd32"]
 for mode in ("direct", "cached"):
-    print(f"\n### Disco, fio. Host en modo `{mode}`\n\n| Prueba | Host ({mode}) IOPS | SharpnessVM IOPS | VirtualBox IOPS | Host MiB/s | SharpnessVM MiB/s | VirtualBox MiB/s |\n|---|---|---|---|---|---|---|")
+    print(f"\n### Disk, fio. Host in `{mode}` mode\n\n| Test | Host ({mode}) IOPS | SharpnessVM IOPS | VirtualBox IOPS | Host MiB/s | SharpnessVM MiB/s | VirtualBox MiB/s |\n|---|---|---|---|---|---|---|")
     for j in jobs:
         d = "read" if "read" in j else "write"
         cells = []
@@ -69,7 +69,7 @@ for mode in ("direct", "cached"):
                 except (KeyError, TypeError):
                     cells.append("-")
         print(f"| {j} | " + " | ".join(cells) + " |")
-print("\n### Latencia media de disco, de punta a punta (microsegundos, más bajo = mejor)\n\n| Prueba | Host direct | SharpnessVM | VirtualBox |\n|---|---|---|---|")
+print("\n### Mean disk latency, end to end (microseconds, lower = better)\n\n| Test | Host direct | SharpnessVM | VirtualBox |\n|---|---|---|---|")
 for j in ("rand-read-4k-qd1", "rand-write-4k-qd1"):
     d = "read" if "read" in j else "write"
     cells = []
@@ -84,7 +84,7 @@ for j in ("rand-read-4k-qd1", "rand-write-4k-qd1"):
             cells.append("-")
     print(f"| {j} | " + " | ".join(cells) + " |")
 
-print(head("Red"))
-print(row("Descarga ISO (segundos)", lambda r: r["net"]["download_s"], "{:.2f}"))
-print(head("Compilación"))
-print(row("Lua 5.4.7, 5 compilaciones seguidas, make -j4 (segundos)", lambda r: r["build"]["lua_make_j4_x5_s"], "{:.1f}"))
+print(head("Network"))
+print(row("ISO download (seconds)", lambda r: r["net"]["download_s"], "{:.2f}"))
+print(head("Build"))
+print(row("Lua 5.4.7, 5 builds in a row, make -j4 (seconds)", lambda r: r["build"]["lua_make_j4_x5_s"], "{:.1f}"))
