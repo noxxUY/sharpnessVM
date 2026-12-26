@@ -435,12 +435,16 @@ impl<H: Hypervisor> Machine<H> {
         } else {
             None
         };
-        if let Some(target) = &cfg.sound {
+        let mut sound_out = match &cfg.sound {
             // A PC without speakers, or a file that cannot be written, must not keep the VM from starting.
-            let out = sound::open(target).or_else(|e| {
+            Some(target) => Some(sound::open(target).or_else(|e| {
                 log::warn!("the VM starts without sound: {e}");
                 sound::open(&SoundTarget::Silent)
-            })?;
+            })?),
+            None => None,
+        };
+        // macOS has no driver for this one; its loudspeakers are on USB, below.
+        if let Some(out) = sound_out.take_if(|_| !cfg.setup.mac) {
             let mut pci = pci.lock().unwrap();
             let gsi = devices::pci::intx_gsi(pci.next_slot());
             pci.add(Box::new(sound::Hda::new(mem_access.clone(), irq.clone(), gsi, out)?));
@@ -448,7 +452,13 @@ impl<H: Hypervisor> Machine<H> {
         // The absolute pointer only makes sense with a screen to point at.
         let pointer = if cfg.display {
             let (function, pointer): (Box<dyn devices::pci::PciFunction>, _) = if cfg.setup.mac {
-                let (f, p, keyboard) = devices::xhci::tablet_with_keyboard(mem_access.clone(), irq.clone());
+                let (f, p, keyboard) = devices::xhci::tablet_with_keyboard(
+                    mem_access.clone(),
+                    irq.clone(),
+                    sound_out.take().map(|mut out| -> devices::usb_sound::Play {
+                        Box::new(move |samples| out.play(devices::usb_sound::RATE, samples))
+                    }),
+                )?;
                 ps2 = ps2.with_keyboard(keyboard);
                 (Box::new(f), p.into())
             } else if no_virtio {

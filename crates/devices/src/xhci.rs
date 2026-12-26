@@ -5,13 +5,16 @@
 //! for three) that share one MSI message.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 
 use crate::bus::{from_u64, to_u64};
 use crate::irq::InterruptSink;
 use crate::mem::{GuestMemoryAccess, GuestMemoryExt, barrier};
 use crate::usb_keyboard::{self, Keyboard};
+use crate::usb_sound::{self, Sound};
 use crate::pci::{BarSpec, PciFunction, PciIds};
 
 const BAR_SIZE: u64 = 0x4000;
@@ -33,6 +36,8 @@ const PORT_COUNT: usize = 2;
 const CMD_RUN: u32 = 1 << 0;
 const CMD_RESET: u32 = 1 << 1;
 const CMD_INTE: u32 = 1 << 2;
+/// Report each time the frame counter starts again.
+const CMD_EWE: u32 = 1 << 10;
 const STS_HALTED: u32 = 1 << 0;
 const STS_EINT: u32 = 1 << 3;
 const STS_PCD: u32 = 1 << 4;
@@ -64,6 +69,7 @@ const TRB_NORMAL: u32 = 1;
 const TRB_SETUP: u32 = 2;
 const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
+const TRB_ISOCH: u32 = 5;
 const TRB_LINK: u32 = 6;
 const TRB_EVENT_DATA: u32 = 7;
 const TRB_CYCLE: u32 = 1 << 0;
@@ -72,10 +78,13 @@ const TRB_ISP: u32 = 1 << 2;
 const TRB_CHAIN: u32 = 1 << 4;
 const TRB_IOC: u32 = 1 << 5;
 const TRB_BIT9: u32 = 1 << 9;
+/// Isochronous transfers: any frame will do, the driver names none.
+const TRB_SIA: u32 = 1 << 31;
 
 const EV_TRANSFER: u32 = 32;
 const EV_COMMAND: u32 = 33;
 const EV_PORT: u32 = 34;
+const EV_FRAMES: u32 = 39;
 
 const CC_SUCCESS: u32 = 1;
 const CC_TRB_ERROR: u32 = 5;
@@ -101,11 +110,20 @@ const SLOT_CONFIGURED: u32 = 3;
 const DCI_CONTROL: usize = 1;
 const DCI_REPORTS: usize = 3;
 const DCI_KEYS: usize = 5;
+const DCI_SOUND: usize = 6;
+
+/// How often to look whether there is sound to play.
+const IDLE_TICK: Duration = Duration::from_millis(30);
+/// A host busy for longer than this many milliseconds does not catch up on the sound.
+const MAX_LAG: u64 = 200;
 
 /// A ring that never ends would keep a vCPU thread busy forever; this is far above what drivers queue.
 const MAX_TRBS: usize = 4096;
 
 type Trb = (u64, u32, u32);
+
+/// The frame counter starts again after this many.
+const FRAMES: u64 = 2048;
 
 #[derive(Clone, Copy, Default)]
 struct Ring {
@@ -165,6 +183,10 @@ struct State {
     interrupters: [Interrupter; INTERRUPTERS],
     slots: [Slot; MAX_SLOTS + 1],
     tablet: Tablet,
+    /// Turns of the frame counter the driver was told about.
+    turns: u64,
+    /// The next frame (millisecond) whose packet of sound is due.
+    frame: u64,
 }
 
 fn port_after_reset(port: usize) -> u32 {
@@ -186,6 +208,8 @@ impl State {
             interrupters: Default::default(),
             slots: Default::default(),
             tablet: Tablet::default(),
+            turns: 0,
+            frame: 0,
         }
     }
 }
@@ -213,12 +237,48 @@ pub fn tablet(mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>) -> (
     (Xhci(c.clone()), UsbTablet(c))
 }
 
-/// The tablet is also a keyboard. Not for guests that read the PS/2 one: every key would arrive twice.
-pub fn tablet_with_keyboard(mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>) -> (Xhci, UsbTablet, UsbKeyboard) {
+/// The tablet is also a keyboard, and loudspeakers if there is somewhere to `play`. Not for guests that read the PS/2
+/// keyboard: every key would arrive twice.
+pub fn tablet_with_keyboard(
+    mem: Arc<dyn GuestMemoryAccess>,
+    irq: Arc<dyn InterruptSink>,
+    play: Option<usb_sound::Play>,
+) -> std::io::Result<(Xhci, UsbTablet, UsbKeyboard)> {
     let (function, tablet) = tablet(mem, irq);
-    tablet.0.lock().tablet.keyboard = Some(Keyboard::default());
+    let sound = play.is_some();
+    {
+        let mut s = tablet.0.lock();
+        s.tablet.keyboard = Some(Keyboard::default());
+        s.tablet.sound = play.map(Sound::new);
+    }
+    if sound {
+        let c = Arc::downgrade(&tablet.0);
+        std::thread::Builder::new().name("usb-sound".into()).spawn(move || keep_time(&c))?;
+    }
     let keyboard = UsbKeyboard(tablet.0.clone());
-    (function, tablet, keyboard)
+    Ok((function, tablet, keyboard))
+}
+
+/// Takes the sound at its pace and counts frames for the driver, until the controller is gone.
+///
+/// macOS keeps the time of its sound with the moment each packet is reported, so they go one by one, each in its
+/// millisecond. A few reported together have the same time, and it then plays nothing.
+fn keep_time(controller: &Weak<Controller>) {
+    // It does very little, but on time: on a busy PC it goes first.
+    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
+        log::debug!("xhci: priority of the sound: {e}");
+    }
+    while let Some(c) = controller.upgrade() {
+        let mut s = c.lock();
+        let now = c.frame();
+        c.count_turns(&mut s, now);
+        c.take_sound(&mut s, now);
+        let playing = s.tablet.sound.as_ref().is_some_and(|x| x.on);
+        drop(s);
+        let into_frame = c.start.elapsed().subsec_micros() % 1000;
+        drop(c);
+        std::thread::sleep(if playing { Duration::from_micros(u64::from(1000 - into_frame)) } else { IDLE_TICK });
+    }
 }
 
 impl UsbKeyboard {
@@ -256,6 +316,22 @@ impl UsbTablet {
 // ---- rings and events ------------------------------------------------------------------------------------------------
 
 impl Controller {
+    /// Milliseconds since the start; the guest sees the low 11 bits.
+    fn frame(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    /// Reports a new turn of the frame counter. Before the driver can read the counter, or it takes the new low
+    /// numbers for old ones.
+    fn count_turns(&self, s: &mut State, now: u64) {
+        if now / FRAMES != s.turns {
+            s.turns = now / FRAMES;
+            if s.cmd & (CMD_RUN | CMD_EWE) == CMD_RUN | CMD_EWE {
+                self.event(s, 0, (0, CC_SUCCESS << 24, EV_FRAMES << 10));
+            }
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -297,15 +373,20 @@ impl Controller {
 
     /// `target`: the interrupter that reports it. Commands and ports always use the first one.
     fn event(&self, s: &mut State, target: usize, event: Trb) {
+        self.quiet_event(s, target, event, false);
+    }
+
+    /// With `quiet`, the driver finds the event when it looks; no interrupt.
+    fn quiet_event(&self, s: &mut State, target: usize, event: Trb, quiet: bool) {
         // Only a driver that never takes its events gets here.
         let waiting = &mut s.interrupters[target].waiting;
         if waiting.len() < 2 * MAX_TRBS {
             waiting.push_back(event);
         }
-        self.flush_events(s, target);
+        self.flush_events(s, target, quiet);
     }
 
-    fn flush_events(&self, s: &mut State, target: usize) {
+    fn flush_events(&self, s: &mut State, target: usize, quiet: bool) {
         let mut posted = false;
         let i = &mut s.interrupters[target];
         while let Some(&(param, status, control)) = i.waiting.front() {
@@ -336,7 +417,7 @@ impl Controller {
             i.waiting.pop_front();
             posted = true;
         }
-        if posted {
+        if posted && !quiet {
             self.raise(s, target);
         }
     }
@@ -374,7 +455,7 @@ impl Controller {
     // ---- registers ---------------------------------------------------------------------------------------------------
 
     fn read(&self, offset: u64) -> u32 {
-        let s = self.lock();
+        let mut s = self.lock();
         match offset {
             0x00 => 0x0100 << 16 | OPERATIONAL as u32,
             0x04 => (PORT_COUNT as u32) << 24 | (INTERRUPTERS as u32) << 8 | MAX_SLOTS as u32,
@@ -395,7 +476,11 @@ impl Controller {
             0x504 | 0x514 => u32::from_le_bytes(*b"USB "),
             0x508 => 1 << 8 | 1,
             0x518 => 1 << 8 | 2,
-            RUNTIME => (self.start.elapsed().as_micros() / 125) as u32 & 0x3FFF,
+            RUNTIME => {
+                let eighths = (self.start.elapsed().as_micros() / 125) as u64;
+                self.count_turns(&mut s, eighths / 8);
+                eighths as u32 & 0x3FFF
+            }
             _ if (PORTS..PORTS + 16 * PORT_COUNT as u64).contains(&offset) && offset % 16 == 0 => {
                 s.ports[((offset - PORTS) / 16) as usize]
             }
@@ -426,11 +511,15 @@ impl Controller {
                 if v & CMD_RESET != 0 {
                     let msi = std::mem::take(&mut s.msi);
                     let keyboard = s.tablet.keyboard.as_ref().map(|_| Keyboard::default());
-                    *s = State { msi, tablet: Tablet { keyboard, ..Tablet::default() }, ..State::new() };
+                    let mut sound = s.tablet.sound.take();
+                    if let Some(x) = &mut sound {
+                        x.reset();
+                    }
+                    *s = State { msi, tablet: Tablet { keyboard, sound, ..Tablet::default() }, ..State::new() };
                     return;
                 }
                 let started = s.cmd & CMD_RUN == 0 && v & CMD_RUN != 0;
-                s.cmd = v & (CMD_RUN | CMD_INTE | 1 << 3 | 1 << 10);
+                s.cmd = v & (CMD_RUN | CMD_INTE | 1 << 3 | CMD_EWE);
                 if started {
                     for port in 0..PORT_COUNT {
                         if s.ports[port] & PORT_CHANGES != 0 {
@@ -469,6 +558,9 @@ impl Controller {
                         (0, _) => self.run_commands(s),
                         (slot, DCI_CONTROL) => self.run_control(s, slot as usize),
                         (_, dci @ (DCI_REPORTS | DCI_KEYS)) => self.send_reports(s, dci),
+                        (slot, DCI_SOUND) => {
+                            self.ready(s, slot as usize, DCI_SOUND);
+                        }
                         _ => {}
                     }
                 }
@@ -507,7 +599,7 @@ impl Controller {
         if s.cmd & CMD_RUN == 0 {
             return;
         }
-        self.flush_events(s, index);
+        self.flush_events(s, index, false);
         let i = &s.interrupters[index];
         if i.erdp & ERDP_EHB == 0 && self.enqueue_address(i).is_some_and(|a| a != i.erdp & !0xF) {
             self.raise(s, index);
@@ -560,7 +652,8 @@ impl Controller {
                     }
                     None => CC_NO_SLOTS,
                 },
-                23 => CC_SUCCESS,
+                // Nothing to do; macOS sends the second one (latency tolerance) when sound starts and stops.
+                23 | 20 => CC_SUCCESS,
                 10..=17 if !(1..=MAX_SLOTS).contains(&slot) || !s.slots[slot].enabled => CC_SLOT_NOT_ENABLED,
                 kind @ 10..=17 => self.slot_command(s, kind, slot, param, status, control).unwrap_or(CC_PARAMETER),
                 other => {
@@ -700,10 +793,13 @@ impl Controller {
         matches!(e.state, EP_RUNNING | EP_STOPPED).then_some(e.ring)
     }
 
+
     fn run_control(&self, s: &mut State, slot: usize) {
         let Some(mut ring) = self.ready(s, slot, DCI_CONTROL) else { return };
         // The answer to the last setup packet; `None` = the device refuses it.
         let mut answer: Option<Vec<u8>> = Some(Vec::new());
+        // The request that brings data, and what it brought.
+        let (mut setup, mut received) = ([0u8; 8], Vec::new());
         let (mut sent, mut event_length) = (0usize, 0u32);
         let (mut short, mut reported) = (false, false);
         for _ in 0..MAX_TRBS {
@@ -713,12 +809,13 @@ impl Controller {
             let mut left = 0;
             match trb_type(control) {
                 TRB_SETUP => {
-                    answer = s.tablet.control(param.to_le_bytes());
+                    setup = param.to_le_bytes();
+                    received.clear();
+                    answer = s.tablet.control(setup);
                     (sent, event_length, short, reported) = (0, 0, false, false);
                 }
                 TRB_DATA | TRB_NORMAL if answer.is_some() => {
                     let data = answer.as_deref().unwrap_or_default();
-                    // Data to the device (HID output reports) is accepted and ignored.
                     let to_host = trb_type(control) == TRB_NORMAL || control & 1 << 16 != 0;
                     let n = if to_host { (data.len() - sent).min(length as usize) } else { length as usize };
                     if to_host {
@@ -726,12 +823,22 @@ impl Controller {
                             log::warn!("xhci: transfer outside guest memory");
                         }
                         sent += n;
+                    } else {
+                        // No request needs more; the rest is accepted and ignored.
+                        let mut data = [0; 8];
+                        let kept = n.min(8);
+                        if received.is_empty() && self.mem.read_bytes(param, &mut data[..kept]).is_ok() {
+                            received.extend_from_slice(&data[..kept]);
+                        }
                     }
                     left = length - n as u32;
                     event_length += n as u32;
                     short |= left != 0;
                 }
-                TRB_STATUS => (short, reported) = (false, false),
+                TRB_STATUS => {
+                    s.tablet.received(setup, &received);
+                    (short, reported) = (false, false);
+                }
                 _ => {}
             }
             if answer.is_none() && matches!(trb_type(control), TRB_DATA | TRB_NORMAL | TRB_STATUS) {
@@ -796,7 +903,64 @@ impl Controller {
             s.tablet.report_taken(dci);
         }
     }
+
+    /// Plays the packets due up to the frame `now`.
+    fn take_sound(&self, s: &mut State, now: u64) {
+        let slot = (1..=MAX_SLOTS).find(|&i| s.slots[i].endpoints[DCI_SOUND].state == EP_RUNNING);
+        let Some(slot) = slot.filter(|_| s.cmd & CMD_RUN != 0) else {
+            s.frame = now;
+            return;
+        };
+        if s.frame + MAX_LAG < now {
+            s.frame = now;
+        }
+        while s.frame <= now {
+            let mut ring = s.slots[slot].endpoints[DCI_SOUND].ring;
+            let mut packet = Vec::new();
+            let mut first = true;
+            // Bounded, as in `send_reports`.
+            for _ in 0..MAX_TRBS {
+                let Some((at, (param, status, control))) = self.next_trb(&mut ring) else {
+                    // Nothing queued: the next packet starts whenever it comes.
+                    s.frame = now + 1;
+                    return;
+                };
+                if std::mem::take(&mut first) && trb_type(control) == TRB_ISOCH && control & TRB_SIA == 0 {
+                    // Meant for a later frame? A frame more than half a turn ahead is one that passed.
+                    let ahead = (u64::from(control >> 20) & (FRAMES - 1)).wrapping_sub(s.frame) & (FRAMES - 1);
+                    if (1..FRAMES / 2).contains(&ahead) {
+                        s.frame += ahead;
+                        break;
+                    }
+                }
+                if matches!(trb_type(control), TRB_ISOCH | TRB_NORMAL) {
+                    let (at, n) = (packet.len(), (status & 0x1_FFFF) as usize);
+                    packet.resize((at + n).min(usb_sound::MAX_PACKET), 0);
+                    if self.mem.read_bytes(param, &mut packet[at..]).is_err() {
+                        log::warn!("xhci: transfer outside guest memory");
+                    }
+                }
+                if control & TRB_IOC != 0 {
+                    let event = if trb_type(control) == TRB_EVENT_DATA {
+                        (param, CC_SUCCESS << 24 | packet.len() as u32, transfer_control(slot, DCI_SOUND) | 1 << 2)
+                    } else {
+                        (at, CC_SUCCESS << 24, transfer_control(slot, DCI_SOUND))
+                    };
+                    self.quiet_event(s, target(status), event, control & TRB_BIT9 != 0);
+                }
+                if control & TRB_CHAIN == 0 {
+                    s.slots[slot].endpoints[DCI_SOUND].ring = ring;
+                    s.frame += 1;
+                    if let Some(sound) = &mut s.tablet.sound {
+                        sound.packet(&packet);
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
+
 
 /// Which interrupter a register belongs to, and its offset there.
 fn interrupter_register(offset: u64) -> Option<(usize, u64)> {
@@ -848,6 +1012,7 @@ struct Tablet {
     idle: u8,
     protocol: u8,
     keyboard: Option<Keyboard>,
+    sound: Option<Sound>,
 }
 
 /// Three buttons, X and Y in 0..=32767, wheel.
@@ -867,10 +1032,15 @@ const DEVICE_DESCRIPTOR: [u8; 18] = [18, 1, 0x10, 0x01, 0, 0, 0, 64, 0x09, 0x12,
 
 const HID_DESCRIPTOR: [u8; 9] = [9, 0x21, 0x11, 0x01, 0, 1, 0x22, REPORT_DESCRIPTOR.len() as u8, 0];
 
-const KEYBOARD_HID_DESCRIPTOR: [u8; 9] = [9, 0x21, 0x11, 0x01, 0, 1, 0x22, usb_keyboard::REPORT_DESCRIPTOR.len() as u8, 0];
+/// Country 33, the layout of the United States: without one, macOS asks every new user to identify the keyboard.
+const KEYBOARD_HID_DESCRIPTOR: [u8; 9] = [9, 0x21, 0x11, 0x01, 33, 1, 0x22, usb_keyboard::REPORT_DESCRIPTOR.len() as u8, 0];
 
-fn configuration_descriptor(keyboard: bool) -> Vec<u8> {
-    let (length, interfaces) = if keyboard { (59, 2) } else { (34, 1) };
+fn configuration_descriptor(keyboard: bool, sound: bool) -> Vec<u8> {
+    let (length, interfaces) = match (keyboard, sound) {
+        (false, _) => (34, 1),
+        (true, false) => (59, 2),
+        (true, true) => (59 + usb_sound::DESCRIPTORS.len() as u8, 4),
+    };
     let mut d = vec![9, 2, length, 0, interfaces, 1, 0, 0xC0, 0]; // self powered
     d.extend([9, 4, 0, 0, 1, 3, 0, 0, 0]); // HID, no boot protocol
     d.extend(HID_DESCRIPTOR);
@@ -879,6 +1049,9 @@ fn configuration_descriptor(keyboard: bool) -> Vec<u8> {
         d.extend([9, 4, 1, 0, 1, 3, 1, 1, 0]); // HID, boot protocol, keyboard
         d.extend(KEYBOARD_HID_DESCRIPTOR);
         d.extend([7, 5, 0x82, 3, 8, 0, 4]);
+        if sound {
+            d.extend(usb_sound::DESCRIPTORS);
+        }
     }
     d
 }
@@ -949,19 +1122,29 @@ impl Tablet {
         }
     }
 
+    /// What a request brought in its data stage. Reports for the keyboard's lights are ignored.
+    fn received(&mut self, setup: [u8; 8], data: &[u8]) {
+        if let ([0x21, 1, _, control, usb_sound::CONTROL_INTERFACE, unit, ..], Some(sound)) = (setup, &mut self.sound) {
+            sound.set(control, unit, data);
+        }
+    }
+
     /// Answers a request on the control endpoint; `None` = stall.
     fn control(&mut self, setup: [u8; 8]) -> Option<Vec<u8>> {
-        let [kind, request, value_low, value_high, index, _, length_low, length_high] = setup;
+        let [kind, request, value_low, value_high, index, unit, length_low, length_high] = setup;
         // The keyboard, if the request is for its interface.
         let keyboard = self.keyboard.as_ref().filter(|_| index == 1);
         let mut data = match (kind, request) {
             (0x80, 6) => match value_high {
                 1 => {
                     let mut d = DEVICE_DESCRIPTOR;
-                    d[10] = if self.keyboard.is_some() { 2 } else { 1 }; // another product
+                    // Another product.
+                    d[10] = 1 + u8::from(self.keyboard.is_some()) + u8::from(self.sound.is_some());
                     d.to_vec()
                 }
-                2 if value_low == 0 => configuration_descriptor(self.keyboard.is_some()),
+                2 if value_low == 0 => configuration_descriptor(self.keyboard.is_some(), self.sound.is_some()),
+                // With sound, its name is also that of the loudspeakers.
+                3 if value_low == 2 && self.sound.is_some() => string_descriptor(1)?,
                 3 => string_descriptor(value_low)?,
                 _ => return None,
             },
@@ -978,7 +1161,7 @@ impl Tablet {
             (0x80, 0) => vec![1, 0], // self powered
             (0x81 | 0x82, 0) => vec![0, 0],
             (0x80, 8) => vec![self.configuration],
-            (0x81, 10) => vec![0],
+            (0x81, 10) => vec![u8::from(index == usb_sound::STREAM_INTERFACE && self.sound.as_ref().is_some_and(|x| x.on))],
             (0x00, 9) => {
                 self.configuration = value_low;
                 self.reports.clear(); // whatever happened before the driver came up is stale
@@ -987,8 +1170,17 @@ impl Tablet {
                 }
                 vec![]
             }
-            // Set address and interface, clear and set feature: nothing to do.
-            (0x00, 5) | (0x01, 11) | (0x00..=0x02, 1 | 3) => vec![],
+            (0x01, 11) => {
+                if let Some(sound) = self.sound.as_mut().filter(|_| index == usb_sound::STREAM_INTERFACE) {
+                    sound.on = value_low != 0;
+                }
+                vec![]
+            }
+            (0xA1, 0x81..=0x84) if index == usb_sound::CONTROL_INTERFACE => self.sound.as_ref()?.get(request, value_high, unit)?,
+            // The new value comes in the data stage, see `received`.
+            (0x21, 1) if index == usb_sound::CONTROL_INTERFACE => vec![],
+            // Set address, clear and set feature: nothing to do.
+            (0x00, 5) | (0x00..=0x02, 1 | 3) => vec![],
             (0xA1, 1) => keyboard.map_or(self.now.bytes().to_vec(), |k| k.now.to_vec()),
             (0xA1, 2) => vec![self.idle],
             (0xA1, 3) => vec![self.protocol],
@@ -1290,8 +1482,8 @@ mod tests {
     fn the_keyboard_is_a_second_interface() {
         const KEYS: u64 = 0x6800;
         let mut r = Rig::new();
-        assert_eq!(configuration_descriptor(false).len(), 34);
-        let configuration = configuration_descriptor(true);
+        assert_eq!(configuration_descriptor(false, false).len(), 34);
+        let configuration = configuration_descriptor(true, false);
         assert_eq!((configuration.len(), configuration[2]), (59, 59));
         let keyboard = UsbKeyboard(r.dev.0.clone());
         r.dev.0.lock().tablet.keyboard = Some(Keyboard::default());
@@ -1314,6 +1506,45 @@ mod tests {
         assert_eq!(report, [0, 0, 4, 0, 0, 0, 0, 0]);
         r.w(0x40, CMD_RESET);
         assert!(r.dev.0.lock().tablet.keyboard.is_some());
+    }
+
+    #[test]
+    fn sound_is_taken_a_packet_per_frame() {
+        const SOUND: u64 = 0x6800;
+        let mut r = Rig::new();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let h = heard.clone();
+        r.dev.0.lock().tablet.keyboard = Some(Keyboard::default());
+        r.dev.0.lock().tablet.sound = Some(Sound::new(Box::new(move |x| h.lock().unwrap().push(x.to_vec()))));
+        r.enumerate();
+        let configuration = configuration_descriptor(true, true);
+        assert_eq!((configuration.len(), configuration[2], configuration[4]), (160, 160, 4));
+        assert_eq!(r.get([0xA1, 0x82, 0, 2, 2, 2, 2, 0]), (CC_SUCCESS, vec![0x00, 0xC4])); // -60 dB
+        r.configure();
+        r.mem.write_u32(INPUT + 4, 0b100_0001).unwrap();
+        r.mem.write_u32(INPUT + 0x20, 6 << 27 | 1 << 20).unwrap();
+        r.mem.write_u32(INPUT + 0xE4, 196 << 16 | 1 << 3).unwrap();
+        r.mem.write_bytes(INPUT + 0xE8, &(SOUND | 1).to_le_bytes()).unwrap();
+        assert_eq!(r.command(12, INPUT, 1 << 24), (CC_SUCCESS, 1));
+        r.mem.write_bytes(DATA, &[1, 0, 2, 0, 3, 0, 4, 0]).unwrap();
+        // One for any frame, one in two pieces for frame 2050, and nothing else.
+        r.put(SOUND, DATA, 8, TRB_ISOCH << 10 | TRB_SIA | TRB_IOC | 1);
+        r.put(SOUND + 16, DATA, 4, TRB_ISOCH << 10 | 2 << 20 | TRB_CHAIN | 1);
+        r.put(SOUND + 32, DATA + 4, 4, TRB_NORMAL << 10 | TRB_IOC | TRB_BIT9 | 1);
+        let c = r.dev.0.clone();
+        c.lock().frame = 2047;
+        c.take_sound(&mut c.lock(), 2047);
+        assert_eq!(*heard.lock().unwrap(), [[[1, 2], [3, 4]]]);
+        assert_eq!(r.event().unwrap(), (EV_TRANSFER, CC_SUCCESS, 0, SOUND, 1));
+        c.take_sound(&mut c.lock(), 2049);
+        assert_eq!(heard.lock().unwrap().len(), 1);
+        let before = *r.msis.0.lock().unwrap();
+        c.take_sound(&mut c.lock(), 2055);
+        assert_eq!(heard.lock().unwrap()[1], [[1, 2], [3, 4]]);
+        assert_eq!(*r.msis.0.lock().unwrap(), before, "asked for no interrupt");
+        assert_eq!(r.event().unwrap(), (EV_TRANSFER, CC_SUCCESS, 0, SOUND + 32, 1));
+        c.take_sound(&mut c.lock(), 2060);
+        assert_eq!(heard.lock().unwrap().len(), 2);
     }
 
     #[test]
