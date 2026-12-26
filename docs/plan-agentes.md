@@ -59,7 +59,7 @@ Ya existen servidores MCP para VirtualBox, Hyper-V, QEMU y Parallels, así que t
 
 ## Riesgos
 
-1. **RAM (etapa 6):** hay que guardar el estado exacto de vCPUs, relojes, interrupciones y dispositivos. Por eso se prueba en la etapa 1.
+1. **RAM (etapa 6):** hay que guardar el estado exacto de vCPUs, relojes, interrupciones y dispositivos. Por eso se prueba en la etapa 1. Resultado: es viable con Linux y con Windows 11; falta guardar el estado de los dispositivos ([detalle](ram-state.md)).
 2. **3D en Windows (etapa 8):** viogpu3d es experimental y las versiones encontradas son para ARM64. Para distribuirlo hace falta la firma de Microsoft, que pide un certificado EV. Si no sale, el usuario elige entre esperar o publicar sin eso.
 3. **RAM de la PC de desarrollo:** unos 15 GB. Si Linux y Windows no entran a la vez, la demo los prueba de a uno.
 

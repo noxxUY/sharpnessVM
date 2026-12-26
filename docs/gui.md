@@ -1,14 +1,16 @@
 # SharpnessVM GUI
 
-`cargo build -p gui --release` produces `target/release/sharpnessvm-gui.exe` (release builds need `fxc.exe`
+`cargo build --release -p gui -p engine` produces `target/release/sharpnessvm-gui.exe` and the engine it needs next to it (release builds need `fxc.exe`
 from the Windows SDK; set `GPUI_FXC_PATH` if it is not found).
 
 VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `SHARPNESSVM_HOME`).
 
+Machines run in their own processes, not in the app: see [engine.md](engine.md).
+
 ## Windows and themes
 
 - The **main window** (`ui.rs`) only manages: toolbar, list of machines, *Detalles* (with a live thumbnail) and *Snapshots*, and a notice while Windows Hypervisor Platform is off. Closing it with
-  machines on asks first, stops them and ends the program. In the list, up/down select and Enter starts the machine or shows its window.
+  machines on asks whether to leave them on or to stop them. Opened again, the app finds the ones that are on. In the list, up/down select and Enter starts the machine or shows its window.
 - Every machine that is on has **its own window** (`vm_window.rs`): the screen or the serial console under a thin bar (pause, reset, stop, snapshot,
   key combinations, save a picture, console, full screen). Closing it asks whether to leave the machine on (or does what the preferences say); *Mostrar* or the thumbnail opens it again. It closes by itself when the
   machine stops. In full screen the bar hides while the guest has the keyboard; right Ctrl brings it back.
@@ -33,12 +35,12 @@ VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `
 Debug flags: `--fb-demo [--fb-seconds N]` framebuffer benchmark, `--selftest <vm>` start/type/stop check on the serial console,
 `--selftest-screen <vm>` the same through the screen and the PS/2 keyboard (see below), `--selftest-menu <vm>` the firmware boot
 menu through the PS/2 keyboard, `--selftest-snapshot <vm>` pause/resume + live snapshot + restore (see below),
-`--autostart <vm>`, `--open-dialog`, `--pretend-no-hypervisor` (shows the notice).
+`--autostart <vm>`, `--show <vm>` (only the window of that VM), `--open-dialog`, `--pretend-no-hypervisor` (shows the notice).
 
 ## Aceleración 3D
 
 "Aceleración 3D" (`gpu = true` in `vm.toml`) gives the VM a virtio-gpu with OpenGL on the host's GPU (`docs/gpu.md`). It is on by default for
-Alpine VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). `--autostart <vm>` opens the program with that VM already running. Screenshot: `docs/screenshots/gui-3d-desktop.png`.
+Alpine VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). `--autostart <vm>` opens the program and turns that VM on. Screenshot: `docs/screenshots/gui-3d-desktop.png`.
 
 ## Pausar y snapshots
 
@@ -114,6 +116,6 @@ Release build, 65 s, 144 Hz display: see `docs/fb-demo-measurements.log`.
 - 8 s run: 242 unique frames shown ≈ 30 fps (the guest's own scroll rate with a software framebuffer console; the
   GUI polls at 60 Hz and showed every change it saw). Static prompt: 0 frames built, the timer only does a compare.
 - GUI cost per new frame: compare + copy + build ≈ 0.6 ms, `paint_image` ≈ 0.18 ms.
-- Whole process CPU ≈ 80 % of one core during the loop, which is dominated by the busy vCPU threads (the VM runs in-process).
+- Whole process CPU ≈ 80 % of one core during the loop, which is dominated by the busy vCPU threads (measured when the VM still ran inside the app).
 - Disk check (guest `dd iflag=direct`, 4 vCPU): 4 parallel 4K readers ≈ 12.3k IOPS and 1 GiB sequential 1 MiB reads ≈ 0.6 s,
   identical with and without the display (`--no-display`).

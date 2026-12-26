@@ -59,7 +59,8 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 Para usar la app con ventana:
 
 ```powershell
-cargo run --release -p gui
+cargo build --release -p gui -p engine
+target\release\sharpnessvm-gui.exe
 ```
 
 Si algo no arranca, `cargo run --release -p sharpnessvm -- check` te dice si Windows Hypervisor Platform está habilitado.
@@ -112,6 +113,7 @@ Los invitados probados son Alpine Linux y Windows 11.
 | `crates/disk` | Imágenes de disco y descarga de Alpine |
 | `crates/net` | Red virtio con NAT en modo usuario |
 | `crates/library` | Definiciones de las VMs (`vm.toml`) |
+| `crates/engine` | El motor: un proceso por VM, que sigue aunque cierres la app |
 | `crates/gui` | La app, con GPUI |
 | `crates/cli` | El comando `sharpnessvm` |
 
@@ -121,6 +123,7 @@ Los invitados probados son Alpine Linux y Windows 11.
 | --- | --- |
 | Entender la máquina virtual por dentro | [docs/platform.md](docs/platform.md) |
 | Saber cómo funciona la app | [docs/gui.md](docs/gui.md) |
+| Saber cómo corren las VMs en segundo plano | [docs/engine.md](docs/engine.md) |
 | Instalar Windows 11 | [docs/windows.md](docs/windows.md) |
 | Saber cómo funciona la aceleración 3D | [docs/gpu.md](docs/gpu.md) |
 | Repetir el benchmark | [bench/README.md](bench/README.md) |

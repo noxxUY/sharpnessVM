@@ -1,5 +1,5 @@
 //! Drives a VM through its engine, for tests and measurements:
-//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | text | wait:<ms> | shot:<file.bmp> | frames:<ms> | pause | resume | reset | stop]...`
+//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | text | wait:<ms> | shot:<file.bmp> | type:<text> | chord:<scancodes in hex, e0 first if extended, joined by +> | click:<x>,<y in thousandths> | frames:<ms> | pause | resume | reset | stop]...`
 //! It starts the VM if it is off and leaves it as it is at the end.
 
 use std::path::Path;
@@ -14,10 +14,12 @@ fn main() {
     let serial = session.serial_rx.take().unwrap();
     let mut text = String::new();
     let (mut control, mut input, mut display) = (None, None, None);
+    let mut hands = None;
     let mut poll = |text: &mut String| {
         for e in session.events.try_iter() {
             match e {
-                Event::Ready { control: c, input: i, display: d, .. } => {
+                Event::Ready { control: c, input: i, display: d, ps2, pointer } => {
+                    hands = Some((ps2, pointer));
                     println!("{:>7.2?} ready", t0.elapsed());
                     (control, input, display) = (Some(c), Some(i), d);
                 }
@@ -29,14 +31,15 @@ fn main() {
             }
         }
         serial.try_iter().for_each(|b| text.push_str(&String::from_utf8_lossy(&b)));
-        (control.clone(), input.clone(), display.clone())
+        (control.clone(), input.clone(), display.clone(), hands.clone())
     };
     while poll(&mut text).0.is_none() {
         std::thread::sleep(Duration::from_millis(2));
     }
     for step in &args[1..] {
         let (what, arg) = step.split_once(':').unwrap_or((step, ""));
-        let (control, input, display) = poll(&mut text);
+        let (control, input, display, hands) = poll(&mut text);
+        let (keyboard, pointer) = hands.unwrap();
         let (control, display) = (control.unwrap(), display.unwrap());
         match what {
             "until" => {
@@ -94,7 +97,63 @@ fn main() {
                 std::fs::write(arg, out).unwrap();
                 println!("{:>7.2?} {arg}", t0.elapsed());
             }
+            "type" => {
+                for c in arg.chars() {
+                    let (code, shift) = scancode(c).unwrap_or_else(|| panic!("no key for {c:?}"));
+                    if shift {
+                        keyboard.key(0x2A, false, true);
+                    }
+                    press(&keyboard, &[(code, false)]);
+                    if shift {
+                        keyboard.key(0x2A, false, false);
+                    }
+                }
+            }
+            "chord" => {
+                let key = |k: &str| u16::from_str_radix(k, 16).map(|v| (v as u8, v >> 8 == 0xE0)).unwrap();
+                press(&keyboard, &arg.split('+').map(key).collect::<Vec<_>>());
+            }
+            "click" => {
+                let (x, y) = arg.split_once(',').unwrap();
+                let at = |v: &str| v.parse::<u32>().unwrap() * 32767 / 1000;
+                let pointer = pointer.expect("no pointer");
+                pointer.abs(at(x), at(y));
+                std::thread::sleep(Duration::from_millis(100));
+                pointer.buttons(1);
+                std::thread::sleep(Duration::from_millis(60));
+                pointer.buttons(0);
+            }
             _ => panic!("what is {step:?}?"),
         }
     }
+}
+
+fn press(keyboard: &client::Keyboard, keys: &[(u8, bool)]) {
+    for (code, extended) in keys {
+        keyboard.key(*code, *extended, true);
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    for (code, extended) in keys.iter().rev() {
+        keyboard.key(*code, *extended, false);
+    }
+    std::thread::sleep(Duration::from_millis(30));
+}
+
+/// Set 1 scancode of a character on a US keyboard, and whether it needs Shift.
+fn scancode(c: char) -> Option<(u8, bool)> {
+    const ROWS: [(u8, &str, &str); 4] = [
+        (0x02, "1234567890-=", "!@#$%^&*()_+"),
+        (0x10, "qwertyuiop[]", "QWERTYUIOP{}"),
+        (0x1E, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+        (0x2B, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
+    ];
+    match c {
+        ' ' => return Some((0x39, false)),
+        '\n' => return Some((0x1C, false)),
+        _ => {}
+    }
+    ROWS.iter().find_map(|(first, plain, shifted)| {
+        let find = |row: &str| row.chars().position(|x| x == c).map(|i| first + i as u8);
+        find(plain).map(|k| (k, false)).or_else(|| find(shifted).map(|k| (k, true)))
+    })
 }
