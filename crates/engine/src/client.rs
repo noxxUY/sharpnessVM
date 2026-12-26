@@ -120,6 +120,15 @@ impl Control {
         self.0.send(ToEngine::Agent { owner });
     }
 
+    /// Keeps the console for this client, see [`ToEngine::TakeSerial`]. False if another one has it.
+    pub fn take_serial(&self) -> bool {
+        self.0.ask(|id| ToEngine::TakeSerial { id })
+    }
+
+    pub fn free_serial(&self) {
+        self.0.send(ToEngine::FreeSerial);
+    }
+
     /// Whether the user has this VM in front, and so wants to hear it.
     pub fn listen(&self, on: bool) {
         self.0.send(ToEngine::Listen(on));

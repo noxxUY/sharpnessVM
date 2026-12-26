@@ -4,7 +4,7 @@
 use devices::StopReason;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToEngine {
@@ -15,6 +15,10 @@ pub enum ToEngine {
     PointerButtons(u8),
     PointerWheel(i32),
     Serial(Vec<u8>),
+    /// The console is only for this client until it gives it back or leaves: the others can neither type nor see. Answered with
+    /// `Done`: whether nobody else has it.
+    TakeSerial { id: u32 },
+    FreeSerial,
     /// Answered with `Done` of the same `id`.
     Pause { id: u32 },
     /// Asks the operating system to shut down. Answered with `Done`: whether it listens to the button.

@@ -13,6 +13,8 @@ use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 pub const ENGINE: &str = "sharpnessvm-engine.exe";
 pub const APP: &str = "sharpnessvm-gui.exe";
+/// Runs inside the VMs of the lab (`crates/guest-helper`).
+pub const HELPER: &str = "sharpnessvm-helper.exe";
 
 pub struct Process(HANDLE);
 

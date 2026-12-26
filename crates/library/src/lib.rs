@@ -3,6 +3,7 @@
 use i18n::{app::tr, trf};
 use std::path::{Path, PathBuf};
 
+pub mod lab;
 pub mod language;
 pub mod setup;
 pub mod snapshot;
@@ -11,6 +12,7 @@ pub mod windows;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+pub use lab::LabConfig;
 use snapshot::copy_sparse;
 
 pub const VM_FILE: &str = "vm.toml";
@@ -88,6 +90,9 @@ pub struct VmConfig {
     pub clock: ClockConfig,
     #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
     pub agents: AgentConfig,
+    /// Only in VMs of the malware analysis lab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lab: Option<LabConfig>,
 }
 
 /// What AI agents (`sharpnessvm-mcp`) may do with the VM. Only the user changes this, except in VMs an agent creates.
@@ -240,7 +245,7 @@ impl VmConfig {
     }
 
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, language: None, virtualization: false, serial: true, net: NetConfig::default(), boot: BootConfig::default(), secure_boot: SecureBootConfig::default(), clock: ClockConfig::default(), agents: AgentConfig::default() }
+        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, language: None, virtualization: false, serial: true, net: NetConfig::default(), boot: BootConfig::default(), secure_boot: SecureBootConfig::default(), clock: ClockConfig::default(), agents: AgentConfig::default(), lab: None }
     }
 }
 
@@ -406,6 +411,9 @@ fn validate(c: &VmConfig) -> Result<()> {
     ensure!(c.memory_mib >= 16, tr("la memoria mínima es 16 MiB"));
     ensure!((1..=64).contains(&c.cpus), tr("la cantidad de CPUs tiene que estar entre 1 y 64"));
     c.resolution()?;
+    if let Some(lab) = &c.lab {
+        lab.check()?;
+    }
     for (i, f) in c.net.forwards.iter().enumerate() {
         ensure!(f.host != 0 && f.guest != 0, tr("los puertos van de 1 a 65535"));
         ensure!(!c.net.forwards[..i].iter().any(|g| g.host == f.host), "{}", trf!("el puerto {} de esta PC está repetido", f.host));
@@ -631,9 +639,22 @@ impl Library {
     /// Copies `vm` (which must be off) under a new name. Its own disks are copied, wherever they are; DVDs and
     /// read-only disks outside its directory are shared. Snapshots and the permission for agents stay with the original.
     pub fn duplicate(&self, vm: &Vm, name: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<Vm> {
+        self.copy(vm, name, AgentConfig::default(), progress)
+    }
+
+    /// The copy of the lab VM `vm` for one analysis, to be deleted after it: only its hard disks, and it is no template.
+    pub fn lab_copy(&self, vm: &Vm, name: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<Vm> {
+        let mut source = vm.clone();
+        source.config.lab.as_mut().context("this is not a VM of the lab")?.template = false;
+        source.config.disks.retain(|d| d.connected && d.bus != DiskBus::Cdrom);
+        source.renumber_boot_order(&vm.config.disks);
+        self.copy(&source, name, AgentConfig { access: AgentAccess::Created, disposable: true }, progress)
+    }
+
+    fn copy(&self, vm: &Vm, name: &str, agents: AgentConfig, progress: &mut dyn FnMut(u64, u64)) -> Result<Vm> {
         validate_name(name)?;
         self.build(name, |dir| {
-            let mut config = VmConfig { name: name.to_string(), agents: AgentConfig::default(), ..vm.config.clone() };
+            let mut config = VmConfig { name: name.to_string(), agents, ..vm.config.clone() };
             let mut copies = Vec::new();
             for (i, d) in vm.config.disks.iter().enumerate() {
                 let src = vm.resolve_disk(d);
