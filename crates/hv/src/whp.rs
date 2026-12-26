@@ -228,8 +228,8 @@ impl Vm for WhpVm {
             // WHP has no deassert; the line state lives in our IOAPIC model.
             return Ok(());
         }
-        // Bitfield: Type:8 (0 = fixed), DestinationMode:4, TriggerMode:4.
-        let bitfield = (irq.logical_destination as u64) << 8 | (irq.level_triggered as u64) << 12;
+        // Bitfield: Type:8 (0 = fixed, 1 = lowest priority), DestinationMode:4, TriggerMode:4.
+        let bitfield = irq.lowest_priority as u64 | (irq.logical_destination as u64) << 8 | (irq.level_triggered as u64) << 12;
         let ctl = WHV_INTERRUPT_CONTROL { _bitfield: bitfield, Destination: irq.destination, Vector: irq.vector as u32 };
         api("WHvRequestInterrupt", unsafe {
             WHvRequestInterrupt(self.partition.0, &ctl, size_of::<WHV_INTERRUPT_CONTROL>() as u32)
@@ -685,6 +685,7 @@ const WANTED_SYNTHETIC_FEATURES: &[u32] = &[
     7,  // AccessHypercallRegs
     8,  // AccessVpIndex
     9,  // AccessPartitionReferenceTsc
+    10, // AccessGuestIdleReg
     11, // AccessFrequencyRegs
     18, // FastHypercallOutput
     22, // DirectSyntheticTimers

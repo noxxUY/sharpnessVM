@@ -237,6 +237,7 @@ pub struct Machine<H: Hypervisor> {
     control: Arc<VmControl>,
     serial_input: SerialInput,
     ps2: devices::i8042::Ps2Input,
+    power_button: devices::pm::PowerButton,
     display: Option<Arc<dyn devices::display::Display>>,
     pointer: Option<devices::virtio::input::PointerInput>,
     pit: Arc<Mutex<devices::pit::Pit>>,
@@ -310,6 +311,7 @@ impl<H: Hypervisor> Machine<H> {
                 vector: m.vector,
                 destination: m.destination,
                 logical_destination: m.logical,
+                lowest_priority: m.lowest_priority,
                 level_triggered: m.level,
                 asserted: true,
             };
@@ -343,7 +345,10 @@ impl<H: Hypervisor> Machine<H> {
             pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(Box::new(output::AsyncWriter::new(debugcon_out)))));
         }
         pio.insert(0x501, 1, shared(devices::debug::DebugExit::new(control.clone())));
-        pio.insert(PM_BASE as u64, 0x80, shared(devices::pm::AcpiPm::new(control.clone())));
+        let sci = irq.clone();
+        let pm = devices::pm::AcpiPm::new(control.clone(), Box::new(move |level| sci.set_gsi(9, level)));
+        let power_button = pm.power_button();
+        pio.insert(PM_BASE as u64, 0x80, shared(pm));
         pio.insert(0xCF9, 1, shared(devices::pm::ResetPort::new(control.clone())));
         mmio.insert(IOAPIC_BASE, 0x1000, ioapic.clone());
         let pit = Arc::new(Mutex::new(devices::pit::Pit::new()));
@@ -495,6 +500,7 @@ impl<H: Hypervisor> Machine<H> {
             control,
             serial_input,
             ps2,
+            power_button,
             display,
             pointer,
             pit,
@@ -507,6 +513,10 @@ impl<H: Hypervisor> Machine<H> {
 
     pub fn serial_input(&self) -> SerialInput {
         self.serial_input.clone()
+    }
+
+    pub fn power_button(&self) -> devices::pm::PowerButton {
+        self.power_button.clone()
     }
 
     /// Host side of the PS/2 keyboard and mouse.

@@ -120,5 +120,6 @@ pub fn dump(index: usize, r: &Regs, mem: &GuestMemory) {
             }
         }
     }
-    eprint!("{}", out.replace('\n', "\r\n"));
+    // To the log, because the engine of the app has no terminal.
+    log::warn!("{out}");
 }

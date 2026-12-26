@@ -48,7 +48,7 @@ MCP servers already exist for VirtualBox, Hyper-V, QEMU and Parallels, so having
 |---|---|---|
 | 0. Stable base | Stable Windows and pending changes saved | Windows starts, is used and shuts down without blue screens, and Linux still works |
 | 1. Separate engine | VMs in the background and a tray icon. Small trial of saving and restoring RAM | The window is closed, the VM goes on, and it reopens where it was. We know whether stage 6 is viable |
-| 2. Basic MCP | Create, turn on, look, click and type, with permissions and a safe network | Claude Code opens a program on Linux and on Windows using only the screen |
+| 2. Basic MCP ([done](mcp.md)) | Create, turn on, look, click and type, with permissions and a safe network | Claude Code opens a program on Linux and on Windows using only the screen |
 | 3. Templates and helper | Fast clones, commands and authorized folders | The agent clones a VM, installs an app and returns a file |
 | 4. Map for agents | Numbered elements and a notice of what changed | It completes the same tasks with fewer mistakes than with the picture alone |
 | 5. Live view | The agent's cursor, taking control, and the timeline | The user touches the mouse, the agent stops, and it continues when control is given back |

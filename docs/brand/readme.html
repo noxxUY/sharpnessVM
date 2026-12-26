@@ -32,11 +32,11 @@ thead:not(:has(th:not(:empty))){display:none}
 <main>
 <h1 style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">SharpnessVM</h1>
 <p align="center">
-  <img src="svg/fetch.svg" alt="SharpnessVM in the style of fastfetch: the saw logo drawn with characters, next to the project's facts: virtual machines for Windows 11, 58,000 lines of Rust, its own UEFI firmware, Alpine Linux and Windows 11 guests, boot in 1.84 seconds">
+  <img src="svg/fetch.svg" alt="SharpnessVM in the style of fastfetch: the saw logo drawn with characters, next to the project's facts: virtual machines for Windows 11, 60,000 lines of Rust, its own UEFI firmware, Alpine Linux and Windows 11 guests, boot in 1.84 seconds">
 </p>
 
 <p>SharpnessVM runs virtual machines on Windows 11, each in its own window. The goal is to support every major system: Linux, Windows and macOS. The monitor, the UEFI firmware, the devices and the app are our own Rust code, on top of Windows Hypervisor Platform.</p>
-<p>It is also made for AI agents. Through a local MCP server, an agent can create a machine, turn it on, look at the screen, click and type on its own.</p>
+<p>It is also made for AI agents. Through a <span class="lnk">local MCP server</span>, an agent can create a machine, turn it on, look at the screen, click and type on its own.</p>
 <div class="t"><table>
 <thead>
 <tr>
@@ -59,11 +59,11 @@ thead:not(:has(th:not(:empty))){display:none}
 </tr>
 <tr>
 <td><strong>MCP server</strong></td>
-<td>In progress: works in development</td>
+<td>Works, for Claude Code, Codex and Cursor</td>
 </tr>
 </tbody>
 </table></div>
-<p>macOS support and the MCP server are not in this branch yet.</p>
+<p>macOS support is not in this branch yet.</p>
 <p align="center">
   <img width="49%" src="../screenshots/app-dark.png" alt="The main window: the list of machines on the left, and the details and live preview of the selected one on the right">
   <img width="49%" src="../screenshots/bios-setup.png" alt="BIOS setup, Advanced page: cores, virtualization, memory, resolution, devices and disks, with help for each option on the right">
@@ -78,12 +78,12 @@ thead:not(:has(th:not(:empty))){display:none}
 <h2 id="quick-start">Quick start</h2>
 <p>You need Windows 11 with <strong>Windows Hypervisor Platform</strong> on, stable Rust (MSVC), the <code>x86_64-unknown-none</code> target and the Windows SDK.</p>
 <pre><code class="language-powershell">cd crates\firmware; cargo xtask; cd ..\..      # UEFI firmware, only once
-cargo build --release -p gui -p engine
+cargo build --release -p gui -p engine -p mcp
 target\release\sharpnessvm-gui.exe
 </code></pre>
 <p>Prefer the terminal? See <span class="lnk">running without the app</span>.</p>
 <h2 id="documentation">Documentation</h2>
-<p><span class="lnk">Features</span> · <span class="lnk">Performance</span> · <span class="lnk">Virtual machine</span> · <span class="lnk">App</span> · <span class="lnk">Engine</span> · <span class="lnk">3D</span> · <span class="lnk">Windows 11 guests</span> · <span class="lnk">Plan</span></p>
+<p><span class="lnk">Features</span> · <span class="lnk">Performance</span> · <span class="lnk">Virtual machine</span> · <span class="lnk">App</span> · <span class="lnk">Engine</span> · <span class="lnk">AI agents</span> · <span class="lnk">3D</span> · <span class="lnk">Windows 11 guests</span> · <span class="lnk">Plan</span></p>
 </main>
 <script>
 const b=document.getElementById('t'),r=document.documentElement

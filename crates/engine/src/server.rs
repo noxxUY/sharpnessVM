@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -28,6 +28,10 @@ const POLL: Duration = Duration::from_millis(3);
 /// Pictures a client may hold at a time: the one it shows, one it is copying and the next.
 const MAX_HOLDS: usize = 3;
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a VM waits for its agent to come back (a restarted program reconnects) before it is asked to shut down.
+const AGENT_BACK: Duration = Duration::from_secs(60);
+/// How long the guest may take to shut down after that.
+const SHUTDOWN: Duration = Duration::from_secs(180);
 
 struct Slot {
     id: u64,
@@ -45,6 +49,10 @@ struct State {
     /// Asked to stop, maybe before there was a machine.
     stop: bool,
     exit: Option<Exit>,
+    /// Clients that act for an AI agent.
+    agents: u32,
+    /// An agent turned the VM on, and since the last one left the user has not touched it.
+    agent_owned: bool,
 }
 
 impl State {
@@ -63,12 +71,14 @@ impl State {
 struct Hub {
     hello: FromEngine,
     state: Mutex<State>,
+    /// How many clients want to hear the VM.
+    listeners: Arc<AtomicU32>,
 }
 
 impl Hub {
     fn new(name: &str, dir: &Path) -> Self {
         let hello = FromEngine::Hello { version: VERSION, name: name.into(), dir: dir.to_string_lossy().into_owned() };
-        Self { hello, state: Mutex::default() }
+        Self { hello, state: Mutex::default(), listeners: Arc::default() }
     }
 
     fn serial(&self, bytes: &[u8]) {
@@ -124,13 +134,56 @@ impl Hub {
         self.state.lock().unwrap().machine.clone()
     }
 
+    fn agent_came(&self, owner: bool) {
+        let mut s = self.state.lock().unwrap();
+        s.agents += 1;
+        s.agent_owned |= owner;
+    }
+
+    /// Turns the VM off if it was on only for an agent and none comes back.
+    fn agent_left(&self) {
+        self.state.lock().unwrap().agents -= 1;
+        let alone = |for_: Duration| {
+            let since = Instant::now();
+            while since.elapsed() < for_ {
+                thread::sleep(for_.min(Duration::from_millis(200)));
+                let s = self.state.lock().unwrap();
+                if s.agents > 0 || !s.agent_owned || s.exit.is_some() {
+                    return false;
+                }
+            }
+            true
+        };
+        if !alone(AGENT_BACK) {
+            return;
+        }
+        let Some((_, h)) = self.machine() else { return };
+        // Paused by the user, who will want to find it there.
+        if h.control.is_paused() {
+            return;
+        }
+        let listens = h.power_button.press();
+        log::info!("the agent is gone: turning the VM off (the guest listens to the power button: {listens})");
+        if !listens || alone(SHUTDOWN) {
+            self.handle(ToEngine::Stop, &sync_channel(1).0);
+        }
+    }
+
+    /// The user's hands on the VM: it is theirs now, whoever turned it on.
+    fn user_took_over(&self) {
+        let mut s = self.state.lock().unwrap();
+        if s.agents == 0 {
+            s.agent_owned = false;
+        }
+    }
+
     fn handle(&self, m: ToEngine, reply: &SyncSender<FromEngine>) {
         if m == ToEngine::Stop {
             self.state.lock().unwrap().stop = true;
         }
         let Some((_, h)) = self.machine() else {
-            if let ToEngine::Pause { id } = m {
-                let _ = reply.try_send(FromEngine::PauseDone { id, ok: false });
+            if let ToEngine::Pause { id } | ToEngine::PowerButton { id } = m {
+                let _ = reply.try_send(FromEngine::Done { id, ok: false });
             }
             return;
         };
@@ -147,7 +200,11 @@ impl Hub {
                     h.control.resume();
                 }
                 self.state.lock().unwrap().broadcast(&FromEngine::Paused(h.control.is_paused()));
-                let _ = reply.try_send(FromEngine::PauseDone { id, ok });
+                let _ = reply.try_send(FromEngine::Done { id, ok });
+            }
+            ToEngine::PowerButton { id } => {
+                let ok = !h.control.is_paused() && h.power_button.press();
+                let _ = reply.try_send(FromEngine::Done { id, ok });
             }
             ToEngine::Resume => {
                 h.control.resume();
@@ -155,7 +212,7 @@ impl Hub {
             }
             ToEngine::Stop => h.control.request_stop(StopReason::HostRequest),
             ToEngine::Reset => h.control.request_stop(StopReason::Reset),
-            ToEngine::Hello { .. } | ToEngine::ScreenDone { .. } => {}
+            ToEngine::Hello { .. } | ToEngine::Agent { .. } | ToEngine::Listen(_) | ToEngine::ScreenDone { .. } => {}
         }
     }
 }
@@ -214,7 +271,7 @@ pub fn run(dir: &Path) -> Result<()> {
     let root = dir.parent().context("the VM directory has no parent")?;
     let result = library::Library::new(root)
         .load(&name)
-        .and_then(|vm| machine::run(&vm, || Box::new(SerialSink(hub.clone())), |h| hub.ready(h)));
+        .and_then(|vm| machine::run(&vm, &hub.listeners, || Box::new(SerialSink(hub.clone())), |h| hub.ready(h)));
     log::info!("the VM ended: {result:?}");
     hub.exited(result.map_err(|e| format!("{e:#}")).into());
     // Clients leave when they hear it. One that never came (a very fast failure) gets some time to do so.
@@ -249,14 +306,37 @@ fn serve(hub: &Arc<Hub>, pipe: Arc<Pipe>) {
             let (hub, tx, gone, holds) = (hub.clone(), tx.clone(), gone.clone(), holds.clone());
             move || watch_screen(&hub, &tx, &gone, &holds)
         });
+        let (mut agent, mut listens) = (false, false);
         while let Ok(m) = pipe.receive::<ToEngine>(None) {
             match m {
+                ToEngine::Agent { owner } => {
+                    if !std::mem::replace(&mut agent, true) {
+                        hub.agent_came(owner);
+                    }
+                }
+                ToEngine::Listen(on) => match (std::mem::replace(&mut listens, on), on) {
+                    (false, true) => drop(hub.listeners.fetch_add(1, Ordering::Relaxed)),
+                    (true, false) => drop(hub.listeners.fetch_sub(1, Ordering::Relaxed)),
+                    _ => {}
+                },
                 ToEngine::ScreenDone { hold } => drop(holds.lock().unwrap().remove(&hold)),
-                m => hub.handle(m, &tx),
+                m => {
+                    if !agent && matches!(m, ToEngine::Key { .. } | ToEngine::PointerButtons(_) | ToEngine::Serial(_)) {
+                        hub.user_took_over();
+                    }
+                    hub.handle(m, &tx)
+                }
             }
+        }
+        if listens {
+            hub.listeners.fetch_sub(1, Ordering::Relaxed);
         }
         gone.store(true, Ordering::SeqCst);
         let _ = screen.join();
+        if agent {
+            let hub = hub.clone();
+            thread::spawn(move || hub.agent_left());
+        }
     }
     hub.detach(id);
     drop(tx);
@@ -358,12 +438,31 @@ mod tests {
         hub.serial(b"despues");
         assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::Serial(b"despues".to_vec()));
         c.send(&ToEngine::Pause { id: 7 }).unwrap();
-        assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::PauseDone { id: 7, ok: false }, "there is no machine to pause");
+        assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::Done { id: 7, ok: false }, "there is no machine to pause");
         hub.exited(Exit::PowerOff);
         assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::Exited(Exit::PowerOff));
         drop(c);
         t.join().unwrap();
         assert!(hub.state.lock().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn who_listens_is_counted_once_and_until_it_leaves() {
+        let (hub, c, t) = test_hub("listen");
+        c.send(&ToEngine::Hello { version: VERSION }).unwrap();
+        let mut id = 0;
+        // The answer to a question tells that what was sent before has been handled.
+        let mut after = |m: ToEngine| {
+            id += 1;
+            c.send(&m).unwrap();
+            c.send(&ToEngine::Pause { id }).unwrap();
+            while !matches!(c.receive::<FromEngine>(None).unwrap(), FromEngine::Done { .. }) {}
+            hub.listeners.load(Ordering::Relaxed)
+        };
+        assert_eq!([true, true, false, false, true].map(|on| after(ToEngine::Listen(on))), [1, 1, 0, 0, 1]);
+        drop(c);
+        t.join().unwrap();
+        assert_eq!(hub.listeners.load(Ordering::Relaxed), 0);
     }
 
     #[test]

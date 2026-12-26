@@ -4,7 +4,7 @@
 use devices::StopReason;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToEngine {
@@ -15,8 +15,14 @@ pub enum ToEngine {
     PointerButtons(u8),
     PointerWheel(i32),
     Serial(Vec<u8>),
-    /// Answered with `PauseDone` of the same `id`.
+    /// Answered with `Done` of the same `id`.
     Pause { id: u32 },
+    /// Asks the operating system to shut down. Answered with `Done`: whether it listens to the button.
+    PowerButton { id: u32 },
+    /// This client acts for an AI agent. `owner`: the agent turned the VM on, so it goes off some time after the agent left.
+    Agent { owner: bool },
+    /// Whether this client wants the VM to be heard on this PC. Without any that does, it is silent.
+    Listen(bool),
     Resume,
     Stop,
     Reset,
@@ -31,7 +37,7 @@ pub enum FromEngine {
     /// A machine was built: the first one, or the one after a guest reset. Input goes to it from now on.
     Ready { epoch: u32, display: bool, pointer: bool },
     Paused(bool),
-    PauseDone { id: u32, ok: bool },
+    Done { id: u32, ok: bool },
     Serial(Vec<u8>),
     Screen { epoch: u32, generation: u64, frame: Option<u64>, picture: Option<Picture> },
     Cursor { epoch: u32, cursor: Option<Cursor> },

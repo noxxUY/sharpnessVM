@@ -1,6 +1,6 @@
 # SharpnessVM GUI
 
-`cargo build --release -p gui -p engine` produces `target/release/sharpnessvm-gui.exe` and the engine it needs next to it (release builds need `fxc.exe`
+`cargo build --release -p gui -p engine -p mcp` produces `target/release/sharpnessvm-gui.exe` and the engine it needs next to it (release builds need `fxc.exe`
 from the Windows SDK; set `GPUI_FXC_PATH` if it is not found).
 
 VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `SHARPNESSVM_HOME`).
@@ -50,7 +50,7 @@ Alpine VMs created in the dialog, and can be switched while the VM is off. VMs c
 
 ## Sound and virtualization
 
-"Hear the machine on this PC" (`sound`, on by default) and "Allow virtual machines inside this one" (`virtualization`, off by default; `nested` is its
+"Hear the machine on this PC" (`sound`, on by default; heard while the window of the VM is open) and "Allow virtual machines inside this one" (`virtualization`, off by default; `nested` is its
 old name) are in the settings, under System, and in the firmware's setup. A PC that cannot nest starts the VM without it.
 
 ## Pause and snapshots

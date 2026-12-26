@@ -12,7 +12,7 @@ SAW = [(0, 0), (4, 10), (8, 0), (10, 5), (12, 0), (16, 10), (16, 16), (12, 6), (
 
 INFO = [
     ("Kind", "Virtual machines for Windows 11"),
-    ("Code", "58,000 lines of Rust"),
+    ("Code", "60,000 lines of Rust"),
     ("Hypervisor", "Windows Hypervisor Platform"),
     ("Firmware", "Our own UEFI, with BIOS setup"),
     ("Secure Boot", "Yes, with Microsoft's keys"),
@@ -26,6 +26,7 @@ INFO = [
     ("Disk reads", "68,143 IOPS (VirtualBox: 4,063)"),
     ("Memory", "66 MB with no machines on"),
     ("App", "One window per machine, light or dark"),
+    ("AI agents", "Claude Code, Codex, Cursor, over MCP"),
     ("Terminal", "sharpnessvm run --disk alpine.img"),
     ("Languages", "English and five more"),
 ]

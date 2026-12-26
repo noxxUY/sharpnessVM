@@ -86,6 +86,36 @@ pub struct VmConfig {
     pub secure_boot: SecureBootConfig,
     #[serde(default, skip_serializing_if = "ClockConfig::is_default")]
     pub clock: ClockConfig,
+    #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
+    pub agents: AgentConfig,
+}
+
+/// What AI agents (`sharpnessvm-mcp`) may do with the VM. Only the user changes this, except in VMs an agent creates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    pub access: AgentAccess,
+    /// The agent that created it wants it deleted once it is off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disposable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentAccess {
+    /// They cannot use it.
+    #[default]
+    No,
+    /// The user lets them.
+    Allowed,
+    /// An agent created it.
+    Created,
+}
+
+impl AgentConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// What happens between turning on and starting an operating system. Set in the firmware's setup utility too.
@@ -170,13 +200,16 @@ pub struct NetConfig {
     /// Whether the VM may connect to the programs of this PC.
     #[serde(default = "yes")]
     pub host_access: bool,
+    /// Whether the VM may connect to the other devices of the networks this PC is in.
+    #[serde(default = "yes")]
+    pub lan_access: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<PortForward>,
 }
 
 impl Default for NetConfig {
     fn default() -> Self {
-        Self { enabled: true, host_access: true, forwards: vec![] }
+        Self { enabled: true, host_access: true, lan_access: true, forwards: vec![] }
     }
 }
 
@@ -207,7 +240,7 @@ impl VmConfig {
     }
 
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, language: None, virtualization: false, serial: true, net: NetConfig::default(), boot: BootConfig::default(), secure_boot: SecureBootConfig::default(), clock: ClockConfig::default() }
+        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, language: None, virtualization: false, serial: true, net: NetConfig::default(), boot: BootConfig::default(), secure_boot: SecureBootConfig::default(), clock: ClockConfig::default(), agents: AgentConfig::default() }
     }
 }
 
@@ -304,14 +337,27 @@ pub(crate) fn is_leftover(name: &str) -> bool {
     name.starts_with(NEW) || name.starts_with(TRASH)
 }
 
-/// An empty directory `.new-<name>` in `root`; one of an earlier attempt that died is replaced.
-pub(crate) fn staging_dir(root: &Path, name: &str) -> Result<PathBuf> {
+/// Says that a program is filling a staging directory. It is open as long as that lasts, and Windows deletes it when it is
+/// closed, also if the program dies.
+const BUSY: &str = ".busy";
+
+/// An empty directory `.new-<name>` in `root`; one of an earlier attempt that died is replaced. Drop the file before
+/// giving the directory its real name.
+pub(crate) fn staging_dir(root: &Path, name: &str) -> Result<(PathBuf, std::fs::File)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x1_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
     let dir = root.join(format!("{NEW}{name}"));
     if dir.exists() {
+        ensure!(!dir.join(BUSY).exists(), "{}", trf!("{} está en uso", dir.display()));
         std::fs::remove_dir_all(&dir).with_context(|| trf!("borrando {}", dir.display()))?;
     }
     std::fs::create_dir_all(&dir).with_context(|| trf!("creando {}", dir.display()))?;
-    Ok(dir)
+    let mut busy = std::fs::OpenOptions::new();
+    busy.access_mode(GENERIC_WRITE | DELETE).share_mode(0).custom_flags(DELETE_ON_CLOSE).create(true).write(true);
+    let busy = busy.open(dir.join(BUSY)).with_context(|| trf!("creando {}", dir.display()))?;
+    Ok((dir, busy))
 }
 
 /// Deletes the directory `root/name`: all of it or, if anything in it is open, nothing.
@@ -471,12 +517,11 @@ impl Library {
         entries.filter(|e| !is_leftover(&e.file_name().to_string_lossy())).map(|e| e.path()).filter(|d| d.join(VM_FILE).is_file())
     }
 
-    /// Deletes what an operation that died halfway left behind. Only for the one program that manages the library, and
-    /// before it starts any operation.
+    /// Deletes what operations that died halfway left behind, not what a program is still working on.
     pub fn remove_leftovers(&self) {
         let clean = |dir: &Path| {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if is_leftover(&e.file_name().to_string_lossy()) {
+                if is_leftover(&e.file_name().to_string_lossy()) && !e.path().join(BUSY).exists() {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }
@@ -550,10 +595,11 @@ impl Library {
     fn build(&self, name: &str, fill: impl FnOnce(&Path) -> Result<VmConfig>) -> Result<Vm> {
         let dir = self.vm_dir(name);
         ensure!(!dir.exists(), "{}", trf!("ya existe una VM llamada «{}»", name));
-        let staging = staging_dir(&self.root, name)?;
+        let (staging, busy) = staging_dir(&self.root, name)?;
         let result = fill(&staging).and_then(|config| {
             let mut vm = Vm { dir: staging.clone(), config };
             vm.save()?;
+            drop(busy);
             move_patiently(&staging, &dir).with_context(|| trf!("creando {}", dir.display()))?;
             vm.dir = dir;
             Ok(vm)
@@ -583,11 +629,11 @@ impl Library {
     }
 
     /// Copies `vm` (which must be off) under a new name. Its own disks are copied, wherever they are; DVDs and
-    /// read-only disks outside its directory are shared. Snapshots stay with the original.
+    /// read-only disks outside its directory are shared. Snapshots and the permission for agents stay with the original.
     pub fn duplicate(&self, vm: &Vm, name: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<Vm> {
         validate_name(name)?;
         self.build(name, |dir| {
-            let mut config = VmConfig { name: name.to_string(), ..vm.config.clone() };
+            let mut config = VmConfig { name: name.to_string(), agents: AgentConfig::default(), ..vm.config.clone() };
             let mut copies = Vec::new();
             for (i, d) in vm.config.disks.iter().enumerate() {
                 let src = vm.resolve_disk(d);
@@ -673,6 +719,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let lib = Library::new(tmp.path());
         let a = lib.create(opts("a"), &mut |_| {}).unwrap();
+        let (busy_dir, busy) = staging_dir(tmp.path(), "d").unwrap();
         for name in [".new-b", ".trash-c"] {
             std::fs::create_dir(tmp.path().join(name)).unwrap();
             std::fs::copy(a.dir.join(VM_FILE), tmp.path().join(name).join(VM_FILE)).unwrap();
@@ -680,6 +727,10 @@ mod tests {
         assert_eq!(lib.list().len(), 1);
         assert!(lib.broken().is_empty());
         lib.create(opts("b"), &mut |_| {}).unwrap();
+        assert!(staging_dir(tmp.path(), "d").is_err());
+        lib.remove_leftovers();
+        assert!(busy_dir.is_dir(), "a program is still filling it");
+        drop(busy);
         lib.remove_leftovers();
         let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["a", "b"]);

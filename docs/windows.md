@@ -46,5 +46,7 @@ bus = "sata"
 
 - "hal.dll" missing, 0xC0000098 or 0xC000000F: check the ISO first. Partly downloaded ISOs have the right size and holes full of zeros;
   `wimlib-imagex verify sources/boot.wim` tells.
-- `SHARPNESSVM_DUMP=<secs>` prints where each vCPU is, `SHARPNESSVM_PEEK=<rva,...>` values of the guest kernel (`KiBugCheckData`).
+- Windows rests by reading the MSR `GUEST_IDLE`. The partition must offer it (`AccessGuestIdleReg`): without it the read returns at once, and a Windows that does
+  nothing used 3.7 processors of the PC instead of 0.05 (4 vCPUs, 2026-12-26).
+- `SHARPNESSVM_DUMP=<secs>` writes to the log where each vCPU is, `SHARPNESSVM_PEEK=<rva,...>` values of the guest kernel (`KiBugCheckData`).
 - "unsupported MMIO instruction": a driver used an instruction `hv::mmio` does not know. It knows `mov`, `movzx`, `movsx`, `movs`, `stos`.

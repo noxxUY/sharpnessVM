@@ -355,6 +355,7 @@ impl Manager {
         let mut net = vec![row(tr("Internet"), if c.net.enabled { tr("Conectada, por NAT") } else { tr("Desconectada") }.into()).into_any_element()];
         if c.net.enabled {
             net.push(row(tr("Acceso a esta PC"), if c.net.host_access { tr("Permitido") } else { tr("Bloqueado") }.into()).into_any_element());
+            net.push(row(tr("Acceso a tu red"), if c.net.lan_access { tr("Permitido") } else { tr("Bloqueado") }.into()).into_any_element());
         }
         if c.net.enabled && !c.net.forwards.is_empty() {
             let ports: Vec<_> = c.net.forwards.iter().map(|f| format!("{} → {}", f.host, f.guest)).collect();

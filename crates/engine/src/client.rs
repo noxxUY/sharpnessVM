@@ -19,7 +19,7 @@ use crate::proto::{FromEngine, Picture, ToEngine, VERSION};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A little more than the engine's own limit.
-const PAUSE_TIMEOUT: Duration = Duration::from_secs(12);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub enum Event {
     /// A machine is built and about to run (again after every guest reset), or was already running.
@@ -78,14 +78,26 @@ impl Link {
 struct Connection {
     tx: Sender<ToEngine>,
     paused: AtomicBool,
-    pauses: Mutex<HashMap<u32, Sender<bool>>>,
-    next_pause: AtomicU32,
+    /// Questions the engine has not answered yet.
+    asked: Mutex<HashMap<u32, Sender<bool>>>,
+    next_id: AtomicU32,
 }
 
 impl Connection {
     /// Never blocks. After the engine is gone it does nothing.
     fn send(&self, m: ToEngine) {
         let _ = self.tx.send(m);
+    }
+
+    /// Sends what `question` makes of an id and waits for the answer; no answer is a no.
+    fn ask(&self, question: impl Fn(u32) -> ToEngine) -> bool {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = channel();
+        self.asked.lock().unwrap().insert(id, tx);
+        self.send(question(id));
+        let ok = rx.recv_timeout(ANSWER_TIMEOUT).unwrap_or(false);
+        self.asked.lock().unwrap().remove(&id);
+        ok
     }
 }
 
@@ -95,13 +107,22 @@ pub struct Control(Arc<Connection>);
 impl Control {
     /// Parks the vCPUs. False if that did not work, and then the VM keeps running.
     pub fn pause(&self) -> bool {
-        let id = self.0.next_pause.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = channel();
-        self.0.pauses.lock().unwrap().insert(id, tx);
-        self.0.send(ToEngine::Pause { id });
-        let ok = rx.recv_timeout(PAUSE_TIMEOUT).unwrap_or(false);
-        self.0.pauses.lock().unwrap().remove(&id);
-        ok
+        self.0.ask(|id| ToEngine::Pause { id })
+    }
+
+    /// Presses the power button, which asks the guest to shut down. False if it does not listen to it.
+    pub fn power_button(&self) -> bool {
+        self.0.ask(|id| ToEngine::PowerButton { id })
+    }
+
+    /// Says that an AI agent is behind this client, see [`ToEngine::Agent`].
+    pub fn announce_agent(&self, owner: bool) {
+        self.0.send(ToEngine::Agent { owner });
+    }
+
+    /// Whether the user has this VM in front, and so wants to hear it.
+    pub fn listen(&self, on: bool) {
+        self.0.send(ToEngine::Listen(on));
     }
 
     pub fn resume(&self) {
@@ -335,7 +356,7 @@ fn follow(pipe: &Arc<Pipe>, events: &Sender<Event>, serial: &Sender<Vec<u8>>) ->
             }
         }
     });
-    let conn = Arc::new(Connection { tx, paused: AtomicBool::new(false), pauses: Mutex::default(), next_pause: AtomicU32::new(0) });
+    let conn = Arc::new(Connection { tx, paused: AtomicBool::new(false), asked: Mutex::default(), next_id: AtomicU32::new(0) });
     let mut current: Option<(u32, Arc<RemoteDisplay>)> = None;
     let mut sections = Sections::default();
     loop {
@@ -358,8 +379,8 @@ fn follow(pipe: &Arc<Pipe>, events: &Sender<Event>, serial: &Sender<Vec<u8>>) ->
                 conn.paused.store(p, Ordering::SeqCst);
                 let _ = events.send(Event::Paused(p));
             }
-            FromEngine::PauseDone { id, ok } => {
-                if let Some(tx) = conn.pauses.lock().unwrap().remove(&id) {
+            FromEngine::Done { id, ok } => {
+                if let Some(tx) = conn.asked.lock().unwrap().remove(&id) {
                     let _ = tx.send(ok);
                 }
             }

@@ -2,13 +2,14 @@
 
 | | |
 | --- | --- |
-| **Windows 11** | Installs by itself from a Spanish ISO, without a TPM. With sound. It draws with the CPU: DirectX works out of the box and OpenGL with [a script](windows/graphics.ps1). |
+| **Windows 11** | Installs by itself from a Spanish ISO, without a TPM. With sound, heard while its window is open. It draws with the CPU: DirectX works out of the box and OpenGL with [a script](windows/graphics.ps1). |
 | **Screen and keyboard** | One window per machine, from 640×480 to 2560×1440, or full screen. The mouse works without capture; the captured keyboard includes Alt+Tab and the Windows key. Right Ctrl releases it. |
 | **3D acceleration** | OpenGL for Linux on the PC's graphics card, with virtio-gpu and Mesa. No Vulkan. Tested only on NVIDIA. |
+| **AI agents** | Claude Code, Codex and Cursor can create machines and use their desktop, through [an MCP server](mcp.md). Your own machines only with your permission. |
 | **Snapshots** | Named copies of the disks, even with the VM on. They save the disks, not the memory. Restore them with the VM off. |
 | **Pause and resume** | Freezes the CPUs and the guest's clock: the guest does not see the pause as lost time. |
 | **Disks** | Virtio, SATA and DVD, in raw images that take only the space that is written. |
-| **Network** | Internet access through NAT, with no drivers to install in Windows, and ports from the PC to the machine. |
+| **Network** | Internet access through NAT, with no drivers to install in Windows, and ports from the PC to the machine. Access to the PC and to the local network can be turned off. |
 | **BIOS** | Memory, cores, nested virtualization, devices, disks, clock, boot order and password. F12 opens the boot menu. It has no TPM. |
 | **Secure Boot** | Blocks anything not signed with Microsoft's keys, and you can allow a system by hand. |
 | **Languages** | Spanish, English, Portuguese, French, German and Italian, in the app and in the BIOS. It uses the language of Windows, or the one you choose. |

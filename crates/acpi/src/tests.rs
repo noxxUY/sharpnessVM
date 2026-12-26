@@ -100,14 +100,14 @@ fn madt_has_one_lapic_per_cpu() {
                 ioapics += 1;
             }
             2 => {
-                assert_eq!((madt[o + 3], u32at(&madt, o + 4)), (0, 2));
+                assert_eq!((madt[o + 3], u32at(&madt, o + 4), madt[o + 8]), [(0, 2, 0), (9, 9, 0xD)][overrides]);
                 overrides += 1;
             }
             _ => {}
         }
         o += len;
     }
-    assert_eq!((lapics, ioapics, overrides), (4, 1, 1));
+    assert_eq!((lapics, ioapics, overrides), (4, 1, 2));
     assert_eq!(o, madt.len());
 }
 

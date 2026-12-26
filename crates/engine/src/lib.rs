@@ -2,8 +2,11 @@
 //! window and a crash takes down one VM only. Programs that show or drive a VM (the app, the tray icon) are
 //! clients: they talk to it over a named pipe and see its screen through shared memory.
 
+pub mod agent;
 pub mod app;
 pub mod client;
+pub mod host;
+pub mod keys;
 pub mod launch;
 mod machine;
 pub mod pipe;

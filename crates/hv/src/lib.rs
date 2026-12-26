@@ -59,6 +59,8 @@ pub struct Interrupt {
     /// APIC ID (physical mode) or logical destination mask (logical mode).
     pub destination: u32,
     pub logical_destination: bool,
+    /// Delivered to one of the destinations, instead of all.
+    pub lowest_priority: bool,
     pub level_triggered: bool,
     /// Only meaningful for level-triggered interrupts: assert (true) or deassert.
     pub asserted: bool,

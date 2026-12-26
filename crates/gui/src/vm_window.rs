@@ -63,6 +63,7 @@ impl VmWindow {
         let (screen, terminal) = manager.update(cx, |m, _| {
             let rt = m.runtimes.get_mut(&name).expect("a VM without a runtime has no window");
             rt.window = Some(handle);
+            rt.listen();
             (rt.screen.clone(), rt.terminal.clone())
         });
         screen.update(cx, |s, _| s.set_visible(true));
@@ -89,6 +90,7 @@ impl VmWindow {
             this.manager.update(cx, |m, cx| {
                 if let Some(rt) = m.runtimes.get_mut(&this.name).filter(|rt| rt.screen == screen) {
                     rt.window = None;
+                    rt.listen();
                 }
                 cx.notify();
             });

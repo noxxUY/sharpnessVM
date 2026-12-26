@@ -22,6 +22,7 @@ CLI: `--net user` (default), `--no-net`, `--hostfwd tcp:127.0.0.1:2222-:22` (rep
 | ICMP | Echo to `10.0.2.2`/`10.0.2.3` is answered locally. Echo to other hosts uses `IcmpSendEcho` (no admin). |
 | Port forward | `HostFwd { host, guest_port }`: the host listens, each accepted connection is opened by smoltcp from `10.0.2.2` to `10.0.2.15:guest_port`. |
 | Host access | The guest reaches the host's loopback services through `10.0.2.2` (like QEMU). With `host_access: false` neither that, nor `127.0.0.0/8`, nor the addresses of the PC's own adapters can be reached; port forwards and DNS still work, and so does the rest of the LAN. |
+| LAN access | With `lan_access: false` the guest cannot reach private addresses (RFC 1918, link-local, CGNAT) nor anything this PC reaches without a router. DNS still works: the names are asked by this PC. With both off only the internet is left, which is what the VMs of AI agents get. |
 
 The worker thread blocks in `mio` (IOCP/AFD) on host sockets and a waker that the virtio TX path
 fires, with a timeout from `smoltcp::Interface::poll_delay`; idle CPU is ~0.

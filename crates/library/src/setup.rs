@@ -10,7 +10,7 @@ use fwcore::{password, setup::MEMORY_MIN};
 
 pub use fwcore::settings::{ENTER_SETUP, FILE, Host, SAVE_FILE};
 
-use crate::{DiskBus, Vm};
+use crate::{AgentAccess, DiskBus, Vm};
 
 /// Longest wait for the logo and longest list of boot entries or trusted programs.
 const MAX_LOGO_MS: u32 = 60_000;
@@ -79,6 +79,10 @@ pub fn save(vm: &Vm, host: &Host, text: &[u8]) -> Result<()> {
     ensure!(new.clock_offset.abs() <= MAX_CLOCK_OFFSET, tr("La fecha no es válida."));
     ensure!(new.password.is_empty() || password::is_valid(&new.password), tr("La contraseña no es válida."));
     ensure!([new.boot_order.len(), new.boot_disabled.len(), new.trusted.len()].iter().all(|n| *n <= MAX_LIST), tr("Hay demasiados sistemas en la lista."));
+
+    // An agent can reach this utility like any person at the keyboard, and it may not give itself more than it was given.
+    let agents = vm.config.agents.access != AgentAccess::No;
+    ensure!(!agents || !new.net || old.net, tr("Un agente de IA puede usar esta máquina: la red se conecta desde la aplicación."));
 
     let c = &mut vm.config;
     c.language = new.language.map(|l| l.code().into());
@@ -161,6 +165,16 @@ mod tests {
         }
         assert!(save(&vm, &host, b"\xff\xfe").is_err());
         assert_eq!(std::fs::read(dir.join("vm.toml")).unwrap(), kept);
+
+        vm.config.net.enabled = false;
+        vm.config.agents.access = AgentAccess::Allowed;
+        vm.save().unwrap();
+        let on = encode(&vm, &host).unwrap().replace("\nnet=0", "\nnet=1");
+        assert!(save(&vm, &host, on.as_bytes()).is_err(), "an agent connected its VM");
+        vm.config.agents.access = AgentAccess::No;
+        vm.save().unwrap();
+        save(&vm, &host, on.as_bytes()).unwrap();
+        assert!(vm.reload().unwrap().config.net.enabled);
 
         save(&vm, &host, ENTER_SETUP.as_bytes()).unwrap();
         assert!(vm.reload().unwrap().config.boot.enter_setup);

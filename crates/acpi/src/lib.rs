@@ -90,8 +90,8 @@ pub fn build_fadt(cfg: &Config, facs: u64, dsdt: u64) -> Vec<u8> {
     let pm = cfg.pm_base as u32;
     put(&mut t, 36, &(facs as u32).to_le_bytes());
     put(&mut t, 40, &(dsdt as u32).to_le_bytes());
-    t[45] = 0; // preferred PM profile: unspecified
-    put(&mut t, 46, &9u16.to_le_bytes()); // SCI_INT (not wired; no SMI command, ACPI always enabled)
+    t[45] = 1; // preferred PM profile: desktop, so Windows shuts down with the power button
+    put(&mut t, 46, &9u16.to_le_bytes()); // SCI_INT (no SMI command, ACPI always enabled)
     put(&mut t, 56, &pm.to_le_bytes()); // PM1a_EVT_BLK
     put(&mut t, 64, &(pm + 4).to_le_bytes()); // PM1a_CNT_BLK
     put(&mut t, 76, &(pm + 8).to_le_bytes()); // PM_TMR_BLK
@@ -104,8 +104,8 @@ pub fn build_fadt(cfg: &Config, facs: u64, dsdt: u64) -> Vec<u8> {
     // IAPC_BOOT_ARCH: 8042 present (bit 1), no legacy VGA (bit 2: the display is a PCI device
     // with no VGA ports/memory), no ASPM control (bit 4). CMOS RTC present.
     put(&mut t, 109, &0x0016u16.to_le_bytes());
-    // Flags: WBINVD(0), no power button(4), no sleep button(5), RESET_REG_SUP(10)
-    let flags: u32 = 1 | 1 << 4 | 1 << 5 | 1 << 10;
+    // Flags: WBINVD(0), no sleep button(5), RESET_REG_SUP(10). Bit 4 off: the power button is in the PM1 registers.
+    let flags: u32 = 1 | 1 << 5 | 1 << 10;
     put(&mut t, 112, &flags.to_le_bytes());
     put(&mut t, 116, &gas(1, 8, 1, 0xCF9)); // RESET_REG
     t[128] = 0x06; // RESET_VALUE
@@ -135,6 +135,10 @@ pub fn build_madt(cfg: &Config) -> Vec<u8> {
     t.extend_from_slice(&[2, 10, 0, 0]);
     t.extend_from_slice(&2u32.to_le_bytes());
     t.extend_from_slice(&0u16.to_le_bytes());
+    // The SCI (IRQ9 -> GSI 9) is level-triggered and active high, unlike the other ISA interrupts.
+    t.extend_from_slice(&[2, 10, 0, 9]);
+    t.extend_from_slice(&9u32.to_le_bytes());
+    t.extend_from_slice(&0x000Du16.to_le_bytes());
     // Local APIC NMI on LINT1 for all processors: type 4, len 6, 0xFF, flags, LINT#
     t.extend_from_slice(&[4, 6, 0xFF, 0, 0, 1]);
     seal(t)

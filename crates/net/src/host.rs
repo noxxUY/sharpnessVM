@@ -3,8 +3,8 @@
 use std::net::Ipv4Addr;
 
 use windows::Win32::NetworkManagement::IpHelper::{
-    FIXED_INFO_W2KSP1, GetNetworkParams, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IcmpCloseHandle,
-    IcmpCreateFile, IcmpSendEcho,
+    FIXED_INFO_W2KSP1, GetBestRoute, GetNetworkParams, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IcmpCloseHandle,
+    IcmpCreateFile, IcmpSendEcho, MIB_IPFORWARDROW,
 };
 
 /// Fallback resolver when the host has none configured.
@@ -50,6 +50,27 @@ pub fn is_this_pc(ip: Ipv4Addr) -> bool {
         s.local_addr()
     };
     ip.is_loopback() || ip.octets()[0] == 0 || source().map_or(true, |a| a.ip() == ip || a.ip().is_loopback())
+}
+
+/// Whether `ip` belongs to a private network rather than the internet: the ranges reserved for that, and whatever this PC
+/// reaches without a router. When in doubt, yes.
+pub fn is_local_network(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    let shared = a == 100 && b & 0xC0 == 64; // between a provider and its customers, and some VPNs
+    let testing = a == 198 && b & 0xFE == 18;
+    if ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared || testing || a == 0 || a >= 224 {
+        return true;
+    }
+    let mut route = MIB_IPFORWARDROW::default();
+    // SAFETY: `route` outlives the call. Addresses are the in_addr bytes as stored in memory.
+    if unsafe { GetBestRoute(u32::from_ne_bytes(ip.octets()), None, &mut route) } != 0 {
+        // No route at all: there is nothing to reach.
+        return false;
+    }
+    // A default route without a router is a VPN or a modem, not a network of neighbors.
+    const DIRECT: u32 = 3;
+    // SAFETY: both members of the union are plain numbers.
+    route.dwForwardMask != 0 && unsafe { route.Anonymous1.dwForwardType } == DIRECT
 }
 
 /// Result of a host ICMP echo.

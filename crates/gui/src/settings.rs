@@ -10,7 +10,7 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
-use library::{BootConfig, DiskBus, DiskEntry, PortForward, SecureBootConfig, Vm, VmConfig};
+use library::{AgentAccess, AgentConfig, BootConfig, DiskBus, DiskEntry, PortForward, SecureBootConfig, Vm, VmConfig};
 
 use i18n::Lang;
 use crate::form::{Hardware, help, note, pick_file, reject, row, sections};
@@ -25,18 +25,20 @@ pub enum Section {
     Display,
     Storage,
     Network,
+    Agents,
     Advanced,
 }
 
-const SECTIONS: [Section; 7] = [Section::General, Section::System, Section::Boot, Section::Display, Section::Storage, Section::Network, Section::Advanced];
+const SECTIONS: [Section; 8] = [Section::General, Section::System, Section::Boot, Section::Display, Section::Storage, Section::Network, Section::Agents, Section::Advanced];
 
-const TITLES: [(&str, &str); 7] = [
+const TITLES: [(&str, &str); 8] = [
     ("General", "icons/settings-2.svg"),
     ("Sistema", "icons/cpu.svg"),
     ("Arranque", "icons/power.svg"),
     ("Pantalla", "icons/monitor.svg"),
     ("Almacenamiento", "icons/hard-drive.svg"),
     ("Red", "icons/network.svg"),
+    ("Agentes", "icons/bot.svg"),
     ("Avanzado", "icons/wrench.svg"),
 ];
 
@@ -65,6 +67,8 @@ struct SettingsForm {
     new_disk_gb: Entity<InputState>,
     net: bool,
     host_access: bool,
+    lan_access: bool,
+    agents: AgentConfig,
     forwards: Vec<(Entity<InputState>, Entity<InputState>)>,
     firmware: Option<PathBuf>,
     enlightenments: bool,
@@ -106,6 +110,8 @@ impl SettingsForm {
             new_disk_gb: cx.new(|cx| InputState::new(window, cx).default_value("20")),
             net: c.net.enabled,
             host_access: c.net.host_access,
+            lan_access: c.net.lan_access,
+            agents: c.agents,
             forwards: c.net.forwards.iter().map(|f| (port_input(Some(f.host), tr("Puerto"), window, cx), port_input(Some(f.guest), tr("Puerto"), window, cx))).collect(),
             firmware: c.firmware.clone(),
             enlightenments: c.enlightenments,
@@ -148,6 +154,8 @@ impl SettingsForm {
         c.disks = self.disks.iter().map(|d| d.entry.clone()).collect();
         c.net.enabled = self.net;
         c.net.host_access = self.host_access;
+        c.net.lan_access = self.lan_access;
+        c.agents = self.agents;
         let port = |i: &Entity<InputState>| match i.read(cx).value().trim().parse::<u16>() {
             Ok(p) if p > 0 => Ok(p),
             _ => Err(tr("Los puertos son números de 1 a 65535").to_string()),
@@ -289,7 +297,12 @@ impl SettingsForm {
                 this.host_access = *on;
                 cx.notify();
             })))
-            .child(note(tr("Sin marcar, no puede conectarse a nada que corra en esta PC. Internet y los demás equipos de tu red siguen a su alcance."), cx));
+            .child(note(tr("Sin marcar, no puede conectarse a nada que corra en esta PC."), cx))
+            .child(Checkbox::new("lan-access").label(tr("Dejar que la máquina llegue a los demás equipos de tu red")).checked(self.lan_access).on_click(cx.listener(|this, on: &bool, _w, cx| {
+                this.lan_access = *on;
+                cx.notify();
+            })))
+            .child(note(tr("El router, impresoras, otras computadoras. Sin marcar ninguna de las dos, solo le queda internet."), cx));
         body = body.child(div().pt_2().border_t_1().border_color(theme.border).text_sm().child(tr("Puertos abiertos solo para esta PC")));
         if !self.forwards.is_empty() {
             body = body.child(
@@ -319,6 +332,30 @@ impl SettingsForm {
         }))))
         .child(note(tr("Por ejemplo, 2222 hacia 22 permite entrar por SSH con «ssh -p 2222 usuario@127.0.0.1»."), cx))
         .into_any_element()
+    }
+
+    fn agents(&self, cx: &mut Context<Self>) -> AnyElement {
+        let allowed = self.agents.access != AgentAccess::No;
+        v_flex()
+            .gap_3()
+            .child(Checkbox::new("agents").label(tr("Dejar que los agentes de IA usen esta máquina")).checked(allowed).on_click(cx.listener(|this, on: &bool, _w, cx| {
+                this.agents.access = match (*on, this.vm.config.agents.access) {
+                    (false, _) => AgentAccess::No,
+                    (true, AgentAccess::Created) => AgentAccess::Created,
+                    (true, _) => AgentAccess::Allowed,
+                };
+                cx.notify();
+            })))
+            .child(note(tr("Un agente con permiso la enciende y la apaga, ve su pantalla y usa su teclado y su mouse, y puede copiarla. No puede cambiar estos ajustes."), cx))
+            .children((self.agents.access == AgentAccess::Created).then(|| note(tr("Esta máquina la creó un agente."), cx)))
+            .children(self.agents.disposable.then(|| {
+                Checkbox::new("disposable").label(tr("Borrarla cuando se apague")).checked(true).on_click(cx.listener(|this, _: &bool, _w, cx| {
+                    this.agents.disposable = false;
+                    cx.notify();
+                }))
+            }))
+            .child(note(tr("Los agentes se conectan desde Preferencias."), cx))
+            .into_any_element()
     }
 
     /// A row with only a box to tick.
@@ -412,6 +449,7 @@ impl SettingsForm {
                 .child(help(tr("Solo para Linux, con el driver virtio-gpu y Mesa. En Windows tiene que estar desactivada."), cx)),
             Section::Storage => return self.storage(cx),
             Section::Network => return self.network(cx),
+            Section::Agents => return self.agents(cx),
             Section::Advanced => {
                 let firmware = self.firmware.as_ref().map_or(tr("El que viene con SharpnessVM").into(), |p| p.display().to_string());
                 col.child(row(

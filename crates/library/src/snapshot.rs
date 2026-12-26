@@ -108,7 +108,7 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
         .map(|id| (id.clone(), root.join(&id)))
         .find(|(_, d)| !d.exists())
         .unwrap();
-    let staging = staging_dir(&root, &id)?;
+    let (staging, busy) = staging_dir(&root, &id)?;
     let result = (|| -> Result<Snapshot> {
         let sources: Vec<PathBuf> = disks.iter().map(|d| vm.resolve_disk(d)).collect();
         let mut total = 0;
@@ -131,6 +131,7 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
             disks: saved,
         };
         write_atomic(&staging.join(INFO_FILE), toml::to_string_pretty(&snap)?.as_bytes())?;
+        drop(busy);
         move_patiently(&staging, &dir).with_context(|| trf!("creando {}", dir.display()))?;
         Ok(snap)
     })();

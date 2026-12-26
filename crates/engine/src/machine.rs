@@ -2,6 +2,7 @@
 
 use i18n::{app::tr, trf};
 use std::io::Write;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
@@ -24,6 +25,7 @@ pub struct Handles {
     pub display: Option<Arc<dyn devices::display::Display>>,
     pub ps2: devices::i8042::Ps2Input,
     pub pointer: Option<devices::virtio::input::PointerInput>,
+    pub power_button: devices::pm::PowerButton,
 }
 
 /// What the process may use on top of the guest's RAM; most of it is for the graphics driver.
@@ -88,7 +90,7 @@ fn open_disks(vm: &Vm) -> Result<Disks> {
         .collect()
 }
 
-fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn Write + Send>) -> Result<Machine<Whp>> {
+fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Arc<AtomicU32>, serial: Box<dyn Write + Send>) -> Result<Machine<Whp>> {
     let cfg = &vm.config;
     let fw_path = vm.firmware_path();
     let firmware = std::fs::read(&fw_path)
@@ -129,11 +131,11 @@ fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn 
                 .collect(),
             doorbells: false,
             enlightenments: cfg.enlightenments,
-            net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd, host_access: cfg.net.host_access, ..Default::default() }),
+            net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd, host_access: cfg.net.host_access, lan_access: cfg.net.lan_access, ..Default::default() }),
             display: true,
             resolution: Some(resolution),
             gpu: cfg.gpu,
-            sound: cfg.sound.then_some(vmm::SoundTarget::Speakers),
+            sound: cfg.sound.then(|| vmm::SoundTarget::SpeakersFor(listeners.clone())),
             setup: SetupConfig {
                 nested: cfg.virtualization && host.can_virtualize,
                 serial: cfg.serial,
@@ -145,8 +147,8 @@ fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn 
 }
 
 /// Runs `vm` until it stops for good. `serial` makes the sink for COM1, and `ready` gets the handles of every machine
-/// that is built (a guest reset builds a new one, with the settings as they are then).
-pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
+/// that is built (a guest reset builds a new one, with the settings as they are then). It is heard while `listeners` is not 0.
+pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
     library::snapshot::check_whole(vm)?;
     let mut vm = vm.clone();
     let whp = Whp::new().context(tr("Windows Hypervisor Platform no está disponible"))?;
@@ -173,7 +175,7 @@ pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(H
             if disks.is_none() {
                 disks = Some((vm.config.cpus, open_disks(&vm)?));
             }
-            build(&whp, &vm, &host, &disks.as_ref().unwrap().1, serial())
+            build(&whp, &vm, &host, &disks.as_ref().unwrap().1, listeners, serial())
         })();
         let machine = match (built, good.take()) {
             (Ok(m), _) => m,
@@ -194,6 +196,7 @@ pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(H
             display: machine.display(),
             ps2: machine.ps2_input(),
             pointer: machine.pointer_input(),
+            power_button: machine.power_button(),
         });
         match machine.run() {
             StopReason::Reset => {}

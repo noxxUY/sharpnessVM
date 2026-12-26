@@ -121,7 +121,7 @@ chown -R 1000:1000 "$ROOT/home/sharp"
 in_root "$ROOT" sh -ec '
     for s in devfs dmesg udev udev-trigger udev-settle; do rc-update -q add $s sysinit; done
     for s in modules sysctl hostname bootmisc hwclock syslog networking seedrng; do rc-update -q add $s boot; done
-    for s in dbus seatd sharp-runtime; do rc-update -q add $s default; done
+    for s in acpid dbus seatd sharp-runtime; do rc-update -q add $s default; done
     for s in mount-ro killprocs savecache; do rc-update -q add $s shutdown; done
     fc-cache -s'
 

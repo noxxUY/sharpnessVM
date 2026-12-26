@@ -1,33 +1,12 @@
 //! Drives a VM through its engine, for tests and measurements:
-//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | keys:<names with commas> | text | wait:<ms> | shot:<file.bmp> | type:<text> | chord:<scancodes in hex, e0 first if extended, joined by +> | click:<x>,<y in thousandths> | frames:<ms> | pause | resume | reset | stop]...`
+//! `sharpnessvm-probe <VM directory> [until:<console text> | send:<line> | keys:<names with commas> | text | wait:<ms> | shot:<file.bmp> | type:<text> | chord:<scancodes in hex, e0 first if extended, joined by +> | click:<x>,<y in thousandths> | frames:<ms> | pause | resume | reset | power | stop]...`
 //! It starts the VM if it is off and leaves it as it is at the end.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use engine::client::{self, Event};
-
-/// Scancode (set 1) of a key, and whether it has the `E0` prefix.
-fn named_key(name: &str) -> Option<(u8, bool)> {
-    const ROWS: [(&str, u8); 4] = [("1234567890", 0x02), ("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C)];
-    Some(match name {
-        "esc" => (0x01, false),
-        "backspace" => (0x0E, false),
-        "enter" => (0x1C, false),
-        "f2" => (0x3C, false),
-        "f9" => (0x43, false),
-        "f10" => (0x44, false),
-        "f12" => (0x58, false),
-        "home" => (0x47, true),
-        "up" => (0x48, true),
-        "left" => (0x4B, true),
-        "right" => (0x4D, true),
-        "end" => (0x4F, true),
-        "down" => (0x50, true),
-        "del" => (0x53, true),
-        _ => ROWS.iter().find_map(|(row, first)| Some((first + row.find(name)? as u8, false)))?,
-    })
-}
+use engine::keys;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -81,7 +60,7 @@ fn main() {
             "send" => input.unwrap().push(format!("{arg}\r").as_bytes()),
             "keys" => {
                 for name in arg.split(',') {
-                    let (code, extended) = named_key(name).unwrap_or_else(|| panic!("what key is {name:?}?"));
+                    let (code, extended) = keys::named(name).unwrap_or_else(|| panic!("what key is {name:?}?"));
                     keyboard.key(code, extended, true);
                     keyboard.key(code, extended, false);
                     std::thread::sleep(Duration::from_millis(40));
@@ -92,6 +71,7 @@ fn main() {
             "pause" => println!("{:>7.2?} pause: {}", t0.elapsed(), control.pause()),
             "resume" => control.resume(),
             "reset" => control.reset(),
+            "power" => println!("{:>7.2?} power button: {}", t0.elapsed(), control.power_button()),
             "stop" => {
                 control.stop();
                 loop {
@@ -128,20 +108,12 @@ fn main() {
                 println!("{:>7.2?} {arg}", t0.elapsed());
             }
             "type" => {
-                for c in arg.chars() {
-                    let (code, shift) = scancode(c).unwrap_or_else(|| panic!("no key for {c:?}"));
-                    if shift {
-                        keyboard.key(0x2A, false, true);
-                    }
-                    press(&keyboard, &[(code, false)]);
-                    if shift {
-                        keyboard.key(0x2A, false, false);
-                    }
-                }
+                assert!(arg.chars().all(|c| keys::character(c).is_some()), "no key for part of {arg:?}");
+                keys::type_text(&keyboard, arg, || std::thread::sleep(Duration::from_millis(300)));
             }
             "chord" => {
                 let key = |k: &str| u16::from_str_radix(k, 16).map(|v| (v as u8, v >> 8 == 0xE0)).unwrap();
-                press(&keyboard, &arg.split('+').map(key).collect::<Vec<_>>());
+                keys::press(&keyboard, &arg.split('+').map(key).collect::<Vec<_>>(), Duration::from_millis(30));
             }
             "click" => {
                 let (x, y) = arg.split_once(',').unwrap();
@@ -156,34 +128,4 @@ fn main() {
             _ => panic!("what is {step:?}?"),
         }
     }
-}
-
-fn press(keyboard: &client::Keyboard, keys: &[(u8, bool)]) {
-    for (code, extended) in keys {
-        keyboard.key(*code, *extended, true);
-    }
-    std::thread::sleep(Duration::from_millis(30));
-    for (code, extended) in keys.iter().rev() {
-        keyboard.key(*code, *extended, false);
-    }
-    std::thread::sleep(Duration::from_millis(30));
-}
-
-/// Set 1 scancode of a character on a US keyboard, and whether it needs Shift.
-fn scancode(c: char) -> Option<(u8, bool)> {
-    const ROWS: [(u8, &str, &str); 4] = [
-        (0x02, "1234567890-=", "!@#$%^&*()_+"),
-        (0x10, "qwertyuiop[]", "QWERTYUIOP{}"),
-        (0x1E, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
-        (0x2B, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
-    ];
-    match c {
-        ' ' => return Some((0x39, false)),
-        '\n' => return Some((0x1C, false)),
-        _ => {}
-    }
-    ROWS.iter().find_map(|(first, plain, shifted)| {
-        let find = |row: &str| row.chars().position(|x| x == c).map(|i| first + i as u8);
-        find(plain).map(|k| (k, false)).or_else(|| find(shifted).map(|k| (k, true)))
-    })
 }

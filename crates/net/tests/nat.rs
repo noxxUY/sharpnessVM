@@ -549,3 +549,35 @@ fn without_host_access_forwards_and_the_internet_still_work() {
     let _client = TcpStream::connect(("127.0.0.1", host_port)).unwrap();
     g.run_until("the forward", |g| g.sockets.get::<tcp::Socket>(h).state() == tcp::State::Established);
 }
+
+#[test]
+fn without_lan_access_only_the_internet_is_left() {
+    let local = net::host::is_local_network;
+    for ip in ["10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.0.1", "169.254.169.254", "100.64.0.1", "198.18.0.1", "127.0.0.1", "0.1.2.3", "240.0.0.1"] {
+        assert!(local(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1"] {
+        assert!(!local(ip.parse().unwrap()), "{ip}");
+    }
+    // Refused at once, without a packet leaving this PC.
+    for host_access in [true, false] {
+        let mut g = Guest::new(UserNetConfig { host_access, lan_access: false, ..Default::default() }, true);
+        for (i, ip) in [Ipv4Addr::new(192, 168, 77, 1), Ipv4Addr::new(10, 77, 0, 1), Ipv4Addr::new(169, 254, 169, 254)].into_iter().enumerate() {
+            let h = g.tcp_socket();
+            let cx = g.iface.context();
+            g.sockets.get_mut::<tcp::Socket>(h).connect(cx, ep(ip, 80), 41000 + i as u16).unwrap();
+            g.run_until("the refusal", |g| g.sockets.get::<tcp::Socket>(h).state() == tcp::State::Closed);
+            for f in frames::udp_frames(&guest_to(&UserNetConfig::default(), ip), 5000, 9, b"hi", 1) {
+                g.net.receive(f);
+            }
+            assert_eq!(g.net.udp_flows(), 0, "UDP to {ip}");
+        }
+    }
+    // The other way around: the programs of this PC stay within reach.
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut g = Guest::new(UserNetConfig { lan_access: false, ..Default::default() }, true);
+    let h = g.tcp_socket();
+    let cx = g.iface.context();
+    g.sockets.get_mut::<tcp::Socket>(h).connect(cx, ep(GW, server.local_addr().unwrap().port()), 42000).unwrap();
+    g.run_until("the connection", |g| g.sockets.get::<tcp::Socket>(h).state() == tcp::State::Established);
+}

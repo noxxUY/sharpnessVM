@@ -1,4 +1,4 @@
-//! The "Preferencias" dialog: look, windows, this PC, keyboard, about.
+//! The "Preferencias" dialog: look, windows, this PC, agents, keyboard, about.
 
 use i18n::Lang;
 use i18n::{app::tr, trf};
@@ -8,21 +8,24 @@ use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::kbd::Kbd;
 use gpui_component::radio::Radio;
-use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+
+use mcp::connect::Program;
 
 use crate::brand::{self, ThemeChoice};
 use crate::form::{help, note, row, sections};
 use crate::manager::Manager;
 use crate::prefs::{self, OnClose};
 
-const TITLES: [(&str, &str); 5] = [
+const TITLES: [(&str, &str); 6] = [
     ("Apariencia", "icons/palette.svg"),
     ("Ventanas", "icons/app-window.svg"),
     ("Esta PC", "icons/server.svg"),
+    ("Agentes", "icons/bot.svg"),
     ("Teclado", "icons/keyboard.svg"),
     ("Acerca de", "icons/info.svg"),
 ];
-pub const ABOUT: usize = 4;
+pub const ABOUT: usize = 5;
 
 /// Keys and what they do; the second list is for the window of a machine.
 const LIST_KEYS: [(&[&str], &str); 6] = [
@@ -41,6 +44,16 @@ const VM_KEYS: [(&[&str], &str); 2] = [
 struct PrefsView {
     manager: Entity<Manager>,
     section: usize,
+    /// Each program for agents, whether it is on this PC and whether it knows SharpnessVM.
+    programs: Vec<(Program, bool, bool)>,
+    /// The one being connected.
+    connecting: Option<Program>,
+    /// How the last connection went, and whether it failed.
+    said: Option<(String, bool)>,
+}
+
+fn programs() -> Vec<(Program, bool, bool)> {
+    Program::ALL.map(|p| (p, p.is_installed(), p.is_connected())).to_vec()
 }
 
 impl PrefsView {
@@ -146,6 +159,60 @@ impl PrefsView {
             .into_any_element()
     }
 
+    fn agents(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows = self.programs.iter().map(|&(p, installed, connected)| {
+            let state = match (installed, connected) {
+                (false, _) => tr("No está en esta PC"),
+                (true, true) => tr("Conectado"),
+                (true, false) => tr("Sin conectar"),
+            };
+            row(
+                p.name(),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().when(!installed, |d| d.text_color(theme.muted_foreground)).child(state))
+                    .child(
+                        Button::new(p.name())
+                            .label(if connected { tr("Conectar de nuevo") } else { tr("Conectar") })
+                            .accessibility_label(trf!("Conectar {}", p.name()))
+                            .small()
+                            .loading(self.connecting == Some(p))
+                            .disabled(!installed || self.connecting.is_some())
+                            .on_click(cx.listener(move |this, _, _w, cx| this.connect(p, cx))),
+                    ),
+            )
+        });
+        v_flex()
+            .gap_3()
+            .child(note(tr("Un agente de IA conectado puede crear máquinas y usar su escritorio como una persona. Todo pasa en esta PC."), cx))
+            .children(rows)
+            .children(self.said.clone().map(|(text, failed)| div().text_xs().when(failed, |d| d.text_color(theme.danger)).child(text)))
+            .child(help(tr("Usa libremente las máquinas que crea, que llegan a internet pero no a esta PC ni a tu red. Para las demás necesita tu permiso, en la configuración de cada una."), cx))
+            .into_any_element()
+    }
+
+    fn connect(&mut self, p: Program, cx: &mut Context<Self>) {
+        (self.connecting, self.said) = (Some(p), None);
+        cx.notify();
+        let vms = self.manager.read(cx).lib.root().to_path_buf();
+        let task = cx.background_spawn(async move { p.connect(&vms) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.connecting = None;
+                this.programs = programs();
+                this.said = Some(match result {
+                    Ok(()) => (trf!("Listo. {} lo ve en la próxima sesión que abras.", p.name()), false),
+                    Err(e) => (trf!("No se pudo conectar: {}", format!("{e:#}")), true),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn keys(&self, cx: &mut Context<Self>) -> AnyElement {
         let list = |keys: &[(&'static [&'static str], &'static str)]| {
             v_flex().gap_2().children(keys.iter().map(|(keys, what)| {
@@ -184,7 +251,8 @@ impl Render for PrefsView {
             0 => self.themes(cx),
             1 => self.windows(cx),
             2 => self.host(cx),
-            3 => self.keys(cx),
+            3 => self.agents(cx),
+            4 => self.keys(cx),
             _ => self.about(cx),
         };
         sections(&TITLES, self.section, body, |this: &mut Self, i| this.section = i, cx)
@@ -206,7 +274,7 @@ impl Tile for Button {
 impl Manager {
     pub fn open_prefs(&mut self, section: usize, window: &mut Window, cx: &mut Context<Self>) {
         let manager = cx.entity();
-        let view = cx.new(|_| PrefsView { manager, section });
+        let view = cx.new(|_| PrefsView { manager, section, programs: programs(), connecting: None, said: None });
         window.open_dialog(cx, move |dialog, _w, _cx| dialog.title(tr("Preferencias")).w(px(640.0)).margin_top(px(16.0)).child(view.clone()));
     }
 }

@@ -13,6 +13,8 @@ pub struct ApicMessage {
     pub vector: u8,
     pub destination: u32,
     pub logical: bool,
+    /// Only one of the processors in `destination` gets it, instead of all.
+    pub lowest_priority: bool,
     pub level: bool,
 }
 
@@ -30,6 +32,7 @@ impl ApicMessage {
             vector: data as u8,
             destination: ((address >> 12) & 0xFF) as u32,
             logical: (address >> 2) & 1 != 0,
+            lowest_priority: mode == 1,
             level: (data >> 15) & 1 != 0,
         })
     }
@@ -69,7 +72,7 @@ impl IoApic {
             }
             self.redirection[pin] |= REMOTE_IRR;
         }
-        (self.deliver)(ApicMessage { vector: e as u8, destination: (e >> 56) as u32, logical: (e >> 11) & 1 != 0, level });
+        (self.deliver)(ApicMessage { vector: e as u8, destination: (e >> 56) as u32, logical: (e >> 11) & 1 != 0, lowest_priority: mode == 1, level });
     }
 
     /// Sets the level of input `pin`. Edge-triggered pins fire on the rising edge;
@@ -171,12 +174,13 @@ mod tests {
         io.set_irq(4, false);
         io.set_irq(4, true);
         io.set_irq(4, true);
-        assert_eq!(got.lock().unwrap().as_slice(), &[ApicMessage { vector: 0x24, destination: 0, logical: false, level: false }]);
+        assert_eq!(got.lock().unwrap().as_slice(), &[ApicMessage { vector: 0x24, destination: 0, logical: false, lowest_priority: false, level: false }]);
     }
 
     #[test]
     fn msi_decode() {
         let m = ApicMessage::from_msi(0xFEE0_1000, 0x4041).unwrap();
-        assert_eq!(m, ApicMessage { vector: 0x41, destination: 1, logical: false, level: false });
+        assert_eq!(ApicMessage::from_msi(0xFEE0_F00C, 0x0141).unwrap(), ApicMessage { vector: 0x41, destination: 0x0F, logical: true, lowest_priority: true, level: false });
+        assert_eq!(m, ApicMessage { vector: 0x41, destination: 1, logical: false, lowest_priority: false, level: false });
     }
 }

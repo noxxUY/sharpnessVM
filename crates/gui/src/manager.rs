@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use devices::StopReason;
 use engine::app::Request;
@@ -70,6 +70,15 @@ pub(crate) struct Runtime {
     stopped_at: Option<Instant>,
 }
 
+impl Runtime {
+    /// The VM is heard while its window is open.
+    pub(crate) fn listen(&self) {
+        if let Some(c) = &self.control {
+            c.listen(self.window.is_some());
+        }
+    }
+}
+
 pub struct Manager {
     /// The main window, while it is open.
     pub(crate) window: Option<AnyWindowHandle>,
@@ -78,6 +87,8 @@ pub struct Manager {
     /// What programs started later ask of this one.
     requests: Option<Receiver<Request>>,
     looked: Instant,
+    /// When the folder of the VMs last changed: another program, such as an agent's, creates and deletes them too.
+    folder_changed: Option<SystemTime>,
     pub(crate) lib: Arc<Library>,
     pub(crate) vms: Vec<Vm>,
     pub(crate) selected: Option<String>,
@@ -173,7 +184,7 @@ impl Manager {
         })
         .detach();
         let snapshot_test = selftest_snapshot_vm.is_some();
-        let mut this = Self { window: None, hidden: true, requests, looked: Instant::now(), lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
+        let mut this = Self { window: None, hidden: true, requests, looked: Instant::now(), folder_changed: None, lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
             snap_busy: Arc::new(Mutex::new(None)),
             copying: Vec::new(),
             snapshots: Vec::new(),
@@ -291,6 +302,11 @@ impl Manager {
     /// Drains VM events; runs every 100 ms.
     fn poll(&mut self, cx: &mut Context<Self>) {
         if self.looked.elapsed() > Duration::from_secs(1) {
+            let changed = std::fs::metadata(self.lib.root()).and_then(|m| m.modified()).ok();
+            if std::mem::replace(&mut self.folder_changed, changed) != changed {
+                self.refresh();
+                cx.notify();
+            }
             self.adopt(cx);
         }
         while let Some(r) = self.requests.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -313,6 +329,7 @@ impl Manager {
                             rt.state = RunState::Running;
                         }
                         rt.control = Some(control);
+                        rt.listen();
                         ready = true; // the firmware may have changed the settings before this start
                         changed = true;
                     }
@@ -1338,7 +1355,7 @@ fn hypervisor_problem() -> Option<String> {
 
 pub(crate) fn human_bytes(b: u64) -> String {
     match b {
-        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64).replace(".0 ", " ").replace('.', ","),
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64).replace(".0 ", " ").replace('.', i18n::current().decimal().encode_utf8(&mut [0; 4])),
         b if b >= 1 << 20 => format!("{} MB", b >> 20),
         b => format!("{} KB", b.div_ceil(1024)),
     }

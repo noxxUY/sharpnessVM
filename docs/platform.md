@@ -32,7 +32,7 @@ The vCPU starts in the architectural reset state: real mode, `CS.base = 0xFFFF_0
 | `0x402` | Optional debug console (QEMU "debugcon" compatible); absent ports read as `0xFF` |
 | `0x501` | Debug exit (QEMU `isa-debug-exit` compatible): writing value v stops the VM with exit code `(v << 1) | 1` |
 | `0x510` (u16 write) / `0x511` (u8 read) | **fw_cfg**, QEMU-compatible legacy I/O interface (see below) |
-| `0x600–0x67F` | ACPI PM block (ICH9 layout): `0x600` PM1a_EVT (4 bytes), `0x604` PM1a_CNT (2 bytes; SLP_EN with SLP_TYP=5 → power off), `0x608` PM timer (24-bit, 3.579545 MHz) |
+| `0x600–0x67F` | ACPI PM block (ICH9 layout): `0x600` PM1a_EVT (4 bytes; only the power button, bit 8, which raises IRQ 9), `0x604` PM1a_CNT (2 bytes; SLP_EN with SLP_TYP=5 → power off), `0x608` PM timer (24-bit, 3.579545 MHz) |
 | `0xCF8` / `0xCFC–0xCFF` | PCI config mechanism #1 |
 | `0xCF9` | Reset control: write `0x06` or `0x0E` → reset VM |
 
@@ -196,7 +196,9 @@ installs them as an EFI configuration table: RSDP (rev 2) → XSDT → FADT (+ D
 (one LAPIC entry per CPU, with a processor device `\_SB.Cxxx` in the DSDT, IOAPIC with GSI base 0, ISA IRQ0→GSI2 override), MCFG (ECAM). DSDT contains
 `\_SB.PCI0` (`PNP0A08`/`PNP0A03`, `_CRS` with the windows above), and inside it, because its I/O window covers their ports, `COM1` (`PNP0501`),
 `KBD` (`PNP0303`, I/O `0x60` and `0x64`, IRQ 1) and `MOU` (`PNP0F13`, IRQ 12); ISA IRQs map 1:1 to
-GSIs (only IRQ 0 → GSI 2 is overridden). FADT `IAPC_BOOT_ARCH` = `0x0016`: 8042 present, no legacy VGA, no ASPM control.
+GSIs (only IRQ 0 → GSI 2 is overridden, and IRQ 9, the SCI, is level-triggered and active high). An interrupt with lowest-priority delivery goes to
+one processor: sent to all of its destinations, Windows with several processors held back the keyboard until the typing stopped, and lost keys.
+The FADT says the PC is a desktop, so the power button shuts Windows down instead of turning off its screen. `IAPC_BOOT_ARCH` = `0x0016`: 8042 present, no legacy VGA, no ASPM control.
 FADT: hardware-reduced = no; PM1a_EVT/CNT and PM_TMR at the ports above; reset register = 0xCF9. Every register
 address carries its access size: Windows stops with 0x5C (`HAL_INITIALIZATION_FAILED`) when it is 0.
 

@@ -189,7 +189,7 @@ impl Render for NewVmForm {
                     if self.unattended {
                         tr("Para una ISO en español. Acepta la licencia de Windows por vos y crea el usuario «Usuario», administrador y sin contraseña. Windows queda sin activar.")
                     } else {
-                        tr("El instalador te pregunta todo. Solo se saltean los requisitos de TPM y arranque seguro, que esta máquina no tiene.")
+                        tr("El instalador te pregunta todo. Solo se saltean los requisitos de TPM y arranque seguro.")
                     },
                     cx,
                 )),

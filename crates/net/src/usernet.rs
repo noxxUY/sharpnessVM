@@ -80,6 +80,8 @@ pub struct UserNetConfig {
     pub hostfwd: Vec<HostFwd>,
     /// Whether the guest may connect to the programs of this PC. Port forwards and DNS work either way.
     pub host_access: bool,
+    /// Whether the guest may connect to the other devices of the networks this PC is in. DNS works either way.
+    pub lan_access: bool,
     /// Use this upstream resolver instead of the host's (tests, overrides).
     pub dns_upstream: Option<SocketAddr>,
 }
@@ -94,6 +96,7 @@ impl Default for UserNetConfig {
             dns: Ipv4Addr::new(10, 0, 2, 3),
             hostfwd: Vec::new(),
             host_access: true,
+            lan_access: true,
             dns_upstream: None,
         }
     }
@@ -518,7 +521,7 @@ impl UserNet {
         if !self.routable(dst) {
             return;
         }
-        if !self.config.host_access && host::is_this_pc(dst) {
+        if !self.allowed(dst) {
             return;
         }
         if self.pings.fetch_add(1, Ordering::AcqRel) >= MAX_PINGS {
@@ -561,16 +564,26 @@ impl UserNet {
         a
     }
 
+    /// Whether the settings let the guest reach `dst`, an address outside its own network.
+    fn allowed(&self, dst: Ipv4Addr) -> bool {
+        match (self.config.host_access, self.config.lan_access) {
+            (true, true) => true,
+            (false, true) => !host::is_this_pc(dst),
+            (true, false) => !host::is_local_network(dst) || host::is_this_pc(dst),
+            (false, false) => !host::is_local_network(dst) && !host::is_this_pc(dst),
+        }
+    }
+
     /// Real destination for a guest-visible one, or None when it must be dropped.
     fn upstream(&mut self, dst: Ipv4Addr, dport: u16) -> Option<SocketAddr> {
         if dst == self.config.dns {
             return (dport == 53).then(|| self.resolver());
         }
-        if !self.config.host_access && (dst == self.config.gateway || host::is_this_pc(dst)) {
-            return None;
-        }
         if dst == self.config.gateway {
-            return Some(SocketAddr::from((Ipv4Addr::LOCALHOST, dport)));
+            return self.config.host_access.then(|| SocketAddr::from((Ipv4Addr::LOCALHOST, dport)));
+        }
+        if !self.allowed(dst) {
+            return None;
         }
         Some(SocketAddr::from((dst, dport)))
     }

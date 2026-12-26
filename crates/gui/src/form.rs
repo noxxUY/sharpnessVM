@@ -18,20 +18,6 @@ use crate::manager::human_bytes;
 const RESOLUTIONS: [&str; 7] = ["800x600", "1024x768", "1280x720", "1280x1024", "1600x900", "1920x1080", "2560x1440"];
 const MEMORY_STEP: u64 = 128;
 
-/// Total and free memory of this PC in MiB.
-fn host_memory_mib() -> (u64, u64) {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        // SAFETY: `m` is a valid MEMORYSTATUSEX with its length set.
-        if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() {
-            return (m.ullTotalPhys >> 20, m.ullAvailPhys >> 20);
-        }
-    }
-    (8192, 4096)
-}
-
 pub fn host_cpus() -> u32 {
     std::thread::available_parallelism().map_or(4, |n| n.get() as u32)
 }
@@ -123,7 +109,7 @@ pub struct Hardware {
 impl Hardware {
     pub fn new<T: 'static>(c: &VmConfig, window: &mut Window, cx: &mut Context<T>) -> Self {
         // Leave memory for Windows, but never cut what the VM already has.
-        let max_mem = (host_memory_mib().0 * 3 / 4 / MEMORY_STEP * MEMORY_STEP).max(c.memory_mib).max(1024);
+        let max_mem = (engine::host::memory_mib().0 * 3 / 4 / MEMORY_STEP * MEMORY_STEP).max(c.memory_mib).max(1024);
         let slider = |min: u64, max: u64, v: u64| SliderState::new().min(min as f32).max(max as f32).step(min as f32).default_value(v as f32);
         let memory = cx.new(|_| slider(MEMORY_STEP, max_mem, c.memory_mib));
         let cpus = cx.new(|_| slider(1, host_cpus().max(c.cpus).max(2) as u64, c.cpus as u64));
@@ -183,7 +169,7 @@ impl Hardware {
     pub fn power_rows(&self, cx: &App) -> Div {
         let mem = self.memory.read(cx).value().end().round() as u64;
         let cpus = self.cpus.read(cx).value().end().round() as u64;
-        let free = host_memory_mib().1;
+        let free = engine::host::memory_mib().1;
         let memory = if mem > free {
             trf!("Ahora hay {} libres en esta PC: con esta memoria puede no arrancar.", human_bytes(free << 20))
         } else {
