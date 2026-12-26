@@ -80,26 +80,6 @@
      "whp::inject_interrupt",
      "Signals the VM",
      256.5
-    ],
-    [
-     "gpu::Worker::run",
-     "Serves graphics requests",
-     249.3
-    ],
-    [
-     "whp::map_memory",
-     "Gives the VM its RAM",
-     236.0
-    ],
-    [
-     "disk::RawImage::flush",
-     "Makes sure data is on the SSD",
-     232.7
-    ],
-    [
-     "virgl::Wgl::make_current",
-     "Turns OpenGL on in a thread",
-     202.7
     ]
    ],
    "nota": "Not shown: WhpVcpu::run, with 45 s. That is where the guest system runs."
@@ -149,26 +129,6 @@
      "disk::CachedRange::load",
      "The block in use in a new disk",
      4198912
-    ],
-    [
-     "cli::real_main",
-     "The firmware, in the terminal",
-     4196216
-    ],
-    [
-     "display::Scanout::copy_packed",
-     "The copy for a screenshot",
-     3686400
-    ],
-    [
-     "virgl::Scratch::get",
-     "Textures on their way to the card",
-     3145728
-    ],
-    [
-     "snapshot::copy_sparse",
-     "One block of the disk being copied",
-     1048700
     ]
    ]
   },
