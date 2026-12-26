@@ -264,3 +264,19 @@ pub(crate) fn process_cpu() -> Duration {
     let ft = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
     Duration::from_nanos((ft(k) + ft(u)) * 100)
 }
+
+/// Resident memory, and the part of it that is only of this process.
+#[cfg(unix)]
+pub(crate) fn process_memory() -> (usize, usize) {
+    let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kib = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<usize>().ok());
+    (kib("VmRSS:").unwrap_or(0) << 10, kib("RssAnon:").unwrap_or(0) << 10)
+}
+
+#[cfg(unix)]
+pub(crate) fn process_cpu() -> Duration {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `t` outlives the call.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}

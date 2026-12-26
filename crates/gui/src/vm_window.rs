@@ -170,7 +170,7 @@ impl VmWindow {
             window.push_notification(Notification::error(tr("Todavía no hay imagen en la pantalla")), cx);
             return;
         };
-        let dir = std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Pictures")).filter(|p| p.is_dir()).unwrap_or_default();
+        let dir = library::home_dir().map(|p| p.join("Pictures")).filter(|p| p.is_dir()).unwrap_or_default();
         let name = format!("{} {}.png", self.name, chrono::Local::now().format("%Y-%m-%d %H.%M.%S"));
         let chosen = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |_, cx| {

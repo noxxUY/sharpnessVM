@@ -16,7 +16,7 @@ i18n = { path = "../i18n" }
 raw-window-handle = "0.6"
 anyhow = "1"
 gpui = "=0.3.0"
-gpui_platform = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 gpui-component = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
 alacritty_terminal = "0.25"
@@ -34,6 +34,9 @@ smallvec = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_Xps", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 embed-resource = "3"
