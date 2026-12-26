@@ -3,9 +3,9 @@ target = "x86_64-unknown-none"
 
 [alias]
 # Builds the firmware ELF and converts it to the flat ROM: target/sharpnessvm-fw.bin
-xtask = "run --manifest-path xtask/Cargo.toml --target x86_64-pc-windows-msvc --release --"
+xtask = "run --manifest-path xtask/Cargo.toml --target host-tuple --release --"
 # Unit tests of the pure-logic crate run on the host.
-host-test = "test -p fwcore --target x86_64-pc-windows-msvc"
+host-test = "test -p fwcore --target host-tuple"
 
 [target.x86_64-unknown-none]
 rustflags = ["-C", "relocation-model=pic", "-C", "link-arg=-no-pie", "-C", "link-arg=--no-dynamic-linker"]

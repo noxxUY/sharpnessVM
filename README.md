@@ -2,7 +2,7 @@
   <img src="docs/brand/svg/fetch.svg" alt="SharpnessVM in the style of fastfetch: the saw logo drawn with characters, next to the project's facts: virtual machines for Windows 11, 60,000 lines of Rust, its own UEFI firmware, Alpine Linux and Windows 11 guests, boot in 1.84 seconds">
 </p>
 
-SharpnessVM runs virtual machines on Windows 11, each in its own window. The goal is to support every major system: Linux, Windows and macOS. The monitor, the UEFI firmware, the devices and the app are our own Rust code, on top of Windows Hypervisor Platform.
+SharpnessVM runs virtual machines on Windows 11 and Linux, each in its own window. The goal is to support every major system: Linux, Windows and macOS. The monitor, the UEFI firmware, the devices and the app are our own Rust code, on top of Windows Hypervisor Platform or KVM.
 
 It is also made for AI agents. Through a [local MCP server](docs/mcp.md), an agent can create a machine, turn it on, look at the screen, click and type on its own.
 
@@ -42,8 +42,10 @@ cargo build --release -p gui -p engine -p mcp
 target\release\sharpnessvm-gui.exe
 ```
 
+On Linux, `sh packaging/linux/install.sh` builds and installs it: [requirements and what has been tested](docs/linux.md).
+
 Prefer the terminal? See [running without the app](docs/features.md#terminal).
 
 ## Documentation
 
-[Features](docs/features.md) · [Performance](docs/performance.md) · [Virtual machine](docs/platform.md) · [App](docs/gui.md) · [Engine](docs/engine.md) · [AI agents](docs/mcp.md) · [3D](docs/gpu.md) · [Windows 11 guests](docs/windows.md) · [Plan](PLAN.md)
+[Features](docs/features.md) · [Performance](docs/performance.md) · [Virtual machine](docs/platform.md) · [App](docs/gui.md) · [Linux](docs/linux.md) · [Engine](docs/engine.md) · [AI agents](docs/mcp.md) · [3D](docs/gpu.md) · [Windows 11 guests](docs/windows.md) · [Plan](PLAN.md)

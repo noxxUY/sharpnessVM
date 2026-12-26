@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=SharpnessVM
+Comment=Virtual machines
+Comment[es]=Máquinas virtuales
+Comment[pt]=Máquinas virtuais
+Comment[fr]=Machines virtuelles
+Comment[de]=Virtuelle Maschinen
+Comment[it]=Macchine virtuali
+Exec=sharpnessvm-gui
+Icon=sharpnessvm
+Terminal=false
+Categories=System;Emulator;
+StartupWMClass=sharpnessvm
