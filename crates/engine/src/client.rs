@@ -1,0 +1,416 @@
+//! The other side: starts engines, connects to them and offers the VM as if it ran in this process.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use devices::StopReason;
+use devices::display::{self, Display, DisplayMode, FbMemory, Mapping, PixelFormat, Scanout};
+
+use crate::launch;
+use crate::pipe::{self, Pipe};
+use crate::proto::{FromEngine, Picture, ToEngine, VERSION};
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+/// A little more than the engine's own limit.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(12);
+
+pub enum Event {
+    /// A machine is built and about to run (again after every guest reset), or was already running.
+    Ready {
+        control: Control,
+        input: SerialInput,
+        /// The guest screen (None if the machine was built without a display).
+        display: Option<Arc<dyn Display>>,
+        /// Keyboard of the guest.
+        ps2: Keyboard,
+        /// Absolute pointer of the guest (present with the display).
+        pointer: Option<Pointer>,
+    },
+    Paused(bool),
+    /// The machine stopped (or never started).
+    Exited(Result<StopReason, String>),
+}
+
+/// The connection to a VM. Dropping it closes the connection, the VM goes on.
+pub struct Session {
+    pub events: Receiver<Event>,
+    /// COM1 output from the guest, beginning with the last part of what it wrote before.
+    pub serial_rx: Option<Receiver<Vec<u8>>>,
+    link: Arc<Link>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.link.close();
+    }
+}
+
+/// The pipe of a session, once there is one.
+#[derive(Default)]
+struct Link {
+    pipe: Mutex<Option<Arc<Pipe>>>,
+    closed: AtomicBool,
+}
+
+impl Link {
+    fn set(&self, pipe: Arc<Pipe>) {
+        *self.pipe.lock().unwrap() = Some(pipe);
+        if self.closed.load(Ordering::SeqCst) {
+            self.close();
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        if let Some(p) = self.pipe.lock().unwrap().as_ref() {
+            p.shutdown();
+        }
+    }
+}
+
+struct Connection {
+    tx: Sender<ToEngine>,
+    paused: AtomicBool,
+    pauses: Mutex<HashMap<u32, Sender<bool>>>,
+    next_pause: AtomicU32,
+}
+
+impl Connection {
+    /// Never blocks. After the engine is gone it does nothing.
+    fn send(&self, m: ToEngine) {
+        let _ = self.tx.send(m);
+    }
+}
+
+#[derive(Clone)]
+pub struct Control(Arc<Connection>);
+
+impl Control {
+    /// Parks the vCPUs. False if that did not work, and then the VM keeps running.
+    pub fn pause(&self) -> bool {
+        let id = self.0.next_pause.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = channel();
+        self.0.pauses.lock().unwrap().insert(id, tx);
+        self.0.send(ToEngine::Pause { id });
+        let ok = rx.recv_timeout(PAUSE_TIMEOUT).unwrap_or(false);
+        self.0.pauses.lock().unwrap().remove(&id);
+        ok
+    }
+
+    pub fn resume(&self) {
+        self.0.send(ToEngine::Resume);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.0.paused.load(Ordering::SeqCst)
+    }
+
+    /// Cuts the power.
+    pub fn stop(&self) {
+        self.0.send(ToEngine::Stop);
+    }
+
+    /// Presses the reset button.
+    pub fn reset(&self) {
+        self.0.send(ToEngine::Reset);
+    }
+}
+
+/// Types into the guest's serial port.
+#[derive(Clone)]
+pub struct SerialInput(Arc<Connection>);
+
+impl SerialInput {
+    pub fn push(&self, bytes: &[u8]) {
+        self.0.send(ToEngine::Serial(bytes.to_vec()));
+    }
+}
+
+/// See [`devices::i8042::Ps2Input`].
+#[derive(Clone)]
+pub struct Keyboard(Arc<Connection>);
+
+impl Keyboard {
+    pub fn key(&self, code: u8, extended: bool, down: bool) {
+        self.0.send(ToEngine::Key { code, extended, down });
+    }
+}
+
+/// See [`devices::virtio::input::PointerInput`].
+#[derive(Clone)]
+pub struct Pointer(Arc<Connection>);
+
+impl Pointer {
+    pub fn abs(&self, x: u32, y: u32) {
+        self.0.send(ToEngine::PointerAbs { x, y });
+    }
+    pub fn buttons(&self, mask: u8) {
+        self.0.send(ToEngine::PointerButtons(mask));
+    }
+    pub fn wheel(&self, delta: i32) {
+        self.0.send(ToEngine::PointerWheel(delta));
+    }
+}
+
+/// The screen of a machine in another process.
+#[derive(Default)]
+struct RemoteDisplay(Mutex<Shown>);
+
+#[derive(Default)]
+struct Shown {
+    generation: u64,
+    frame: Option<u64>,
+    scanout: Option<Scanout>,
+    cursor: Option<display::Cursor>,
+    accelerator: Option<String>,
+}
+
+impl Display for RemoteDisplay {
+    fn generation(&self) -> u64 {
+        self.0.lock().unwrap().generation
+    }
+    fn scanout(&self) -> Option<Scanout> {
+        self.0.lock().unwrap().scanout.clone()
+    }
+    fn frame(&self) -> Option<u64> {
+        self.0.lock().unwrap().frame
+    }
+    fn cursor(&self) -> Option<display::Cursor> {
+        self.0.lock().unwrap().cursor.clone()
+    }
+    fn accelerator(&self) -> Option<String> {
+        self.0.lock().unwrap().accelerator.clone()
+    }
+}
+
+/// Sections of the engine that are mapped here. It uses a handful in turns, so they stay mapped.
+#[derive(Default)]
+struct Sections(Vec<Arc<Mapping>>);
+
+impl Sections {
+    const KEEP: usize = 6;
+
+    fn get(&mut self, p: &Picture) -> Option<Arc<Mapping>> {
+        let map = match self.0.iter().position(|m| m.name() == p.section && m.size() as u64 == p.size) {
+            Some(i) => self.0.remove(i),
+            None => match Mapping::open(&p.section, p.size as usize) {
+                Ok(m) => Arc::new(m),
+                Err(e) => {
+                    log::warn!("the screen of the VM cannot be read: {e}");
+                    return None;
+                }
+            },
+        };
+        self.0.insert(0, map.clone());
+        self.0.truncate(Self::KEEP);
+        Some(map)
+    }
+}
+
+/// Who answers at the other end.
+#[derive(Debug, Clone)]
+pub struct Info {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// Connects to an engine and checks that it speaks the same language.
+fn connect(pipe: &str) -> Result<(Arc<Pipe>, Info)> {
+    let p = Pipe::connect(pipe)?;
+    p.send(&ToEngine::Hello { version: VERSION })?;
+    match p.receive(Some(HELLO_TIMEOUT)).context("la máquina no contesta")? {
+        FromEngine::Hello { version: VERSION, name, dir } => Ok((Arc::new(p), Info { name, dir: dir.into() })),
+        _ => bail!("la máquina corre con otra versión de SharpnessVM: apagala desde adentro y volvé a encenderla"),
+    }
+}
+
+/// The VMs that are on, whatever program started them. `known` ones (by pipe name) are not asked again.
+pub fn running(known: &mut HashMap<String, Info>) {
+    let names = pipe::names();
+    known.retain(|n, _| names.contains(n));
+    for n in names.into_iter().filter(|n| n.starts_with(crate::VM_PREFIX)) {
+        if !known.contains_key(&n)
+            && let Ok((_, info)) = connect(&n)
+        {
+            known.insert(n, info);
+        }
+    }
+}
+
+/// Cuts the power of the VM in `dir`.
+pub fn stop(dir: &Path) -> Result<()> {
+    let (pipe, _) = connect(&crate::vm_pipe(dir))?;
+    pipe.send(&ToEngine::Stop)?;
+    // Leaving right away could lose the message.
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until && !matches!(pipe.receive::<FromEngine>(Some(Duration::from_secs(5)))?, FromEngine::Exited(_)) {}
+    Ok(())
+}
+
+/// Starts the VM in `dir`, or connects to it if it is on already.
+pub fn start(dir: &Path) -> Session {
+    open(dir, true)
+}
+
+/// Connects to the VM in `dir`, which is on.
+pub fn attach(dir: &Path) -> Session {
+    open(dir, false)
+}
+
+fn open(dir: &Path, may_start: bool) -> Session {
+    let (events, ev_rx) = channel();
+    let (serial, ser_rx) = channel();
+    let link = Arc::new(Link::default());
+    let session = Session { events: ev_rx, serial_rx: Some(ser_rx), link: link.clone() };
+    let dir = dir.to_path_buf();
+    thread::Builder::new()
+        .name("vm-client".into())
+        .spawn(move || {
+            let end = reach(&dir, may_start).map_err(|e| format!("{e:#}")).and_then(|pipe| {
+                link.set(pipe.clone());
+                follow(&pipe, &events, &serial)
+            });
+            let _ = events.send(Event::Exited(end));
+        })
+        .expect("spawn the VM client thread");
+    session
+}
+
+/// The pipe of the VM in `dir`, starting its engine if needed.
+fn reach(dir: &Path, may_start: bool) -> Result<Arc<Pipe>> {
+    let name = crate::vm_pipe(dir);
+    if !may_start {
+        return Ok(connect(&name)?.0);
+    }
+    // An engine whose VM just ended is still there for a moment. One whose VM runs is what we want.
+    let until = Instant::now() + Duration::from_secs(5);
+    while pipe::names().contains(&name) {
+        match just_ended(&name).and_then(|ended| if ended { Ok(None) } else { connect(&name).map(Some) }) {
+            Ok(Some((pipe, _))) => return Ok(pipe),
+            Err(e) if pipe::names().contains(&name) => return Err(e),
+            _ => {} // on its way out, or gone since the last look
+        }
+        if Instant::now() > until {
+            bail!("la máquina anterior no termina de cerrarse");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let starter = launch::detached(&launch::sibling(launch::ENGINE)?, &["start", &dir.to_string_lossy()]).context("no se pudo iniciar el motor")?;
+    if starter.wait(Duration::from_secs(25)) != Some(0) {
+        bail!("el motor se cerró al empezar (ver {})", dir.join(crate::server::LOG_FILE).display());
+    }
+    Ok(connect(&name)?.0)
+}
+
+/// True if the engine only waits for its clients to leave.
+fn just_ended(name: &str) -> Result<bool> {
+    let (pipe, _) = connect(name)?;
+    loop {
+        match pipe.receive(Some(Duration::from_millis(200))) {
+            // Sent last to a new client, right after the console log.
+            Ok(FromEngine::Exited(_)) => return Ok(true),
+            Ok(FromEngine::Ready { .. }) | Err(_) => return Ok(false),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// Turns the engine's messages into events until the VM ends.
+fn follow(pipe: &Arc<Pipe>, events: &Sender<Event>, serial: &Sender<Vec<u8>>) -> Result<StopReason, String> {
+    let (tx, rx) = channel::<ToEngine>();
+    thread::spawn({
+        let pipe = pipe.clone();
+        move || {
+            for m in rx {
+                if pipe.send(&m).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let conn = Arc::new(Connection { tx, paused: AtomicBool::new(false), pauses: Mutex::default(), next_pause: AtomicU32::new(0) });
+    let mut current: Option<(u32, Arc<RemoteDisplay>)> = None;
+    let mut sections = Sections::default();
+    loop {
+        let message = pipe.receive::<FromEngine>(None).map_err(|e| format!("el motor de la máquina se cerró de golpe ({e})"));
+        let of = |epoch| current.as_ref().filter(|(e, _)| *e == epoch).map(|(_, d)| d.0.lock().unwrap());
+        match message? {
+            FromEngine::Ready { epoch, display, pointer } => {
+                let screen = Arc::new(RemoteDisplay::default());
+                current = Some((epoch, screen.clone()));
+                conn.paused.store(false, Ordering::SeqCst);
+                let _ = events.send(Event::Ready {
+                    control: Control(conn.clone()),
+                    input: SerialInput(conn.clone()),
+                    display: display.then_some(screen as Arc<dyn Display>),
+                    ps2: Keyboard(conn.clone()),
+                    pointer: pointer.then(|| Pointer(conn.clone())),
+                });
+            }
+            FromEngine::Paused(p) => {
+                conn.paused.store(p, Ordering::SeqCst);
+                let _ = events.send(Event::Paused(p));
+            }
+            FromEngine::PauseDone { id, ok } => {
+                if let Some(tx) = conn.pauses.lock().unwrap().remove(&id) {
+                    let _ = tx.send(ok);
+                }
+            }
+            FromEngine::Serial(b) => {
+                let _ = serial.send(b);
+            }
+            FromEngine::Screen { epoch, generation, frame, picture } => {
+                let scanout = picture.and_then(|p| {
+                    let (tx, hold) = (conn.tx.clone(), p.hold);
+                    let done = move || drop(tx.send(ToEngine::ScreenDone { hold }));
+                    let Some(map) = sections.get(&p) else {
+                        done();
+                        return None;
+                    };
+                    let mode = DisplayMode { width: p.width, height: p.height, stride: p.stride, format: PixelFormat::Bgrx8888 };
+                    Some(Scanout::new(mode, generation, Arc::new(FbMemory::view(map, done)), p.offset as usize))
+                });
+                if let Some(mut s) = of(epoch) {
+                    (s.generation, s.frame, s.scanout) = (generation, frame, scanout);
+                }
+            }
+            FromEngine::Cursor { epoch, cursor } => {
+                if let Some(mut s) = of(epoch) {
+                    s.cursor = cursor.map(|c| display::Cursor {
+                        generation: c.generation,
+                        width: c.width,
+                        height: c.height,
+                        hot_x: c.hot_x,
+                        hot_y: c.hot_y,
+                        x: c.x,
+                        y: c.y,
+                        pixels: Arc::new(c.pixels),
+                    });
+                }
+            }
+            FromEngine::CursorMoved { epoch, x, y } => {
+                if let Some(mut s) = of(epoch)
+                    && let Some(c) = &mut s.cursor
+                {
+                    (c.x, c.y) = (x, y);
+                }
+            }
+            FromEngine::Accelerator { epoch, name } => {
+                if let Some(mut s) = of(epoch) {
+                    s.accelerator = name;
+                }
+            }
+            FromEngine::Exited(e) => {
+                pipe.shutdown();
+                return e.into();
+            }
+            FromEngine::Hello { .. } => {}
+        }
+    }
+}

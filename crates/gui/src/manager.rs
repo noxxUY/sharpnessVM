@@ -1,35 +1,35 @@
-//! Main window: VM list on the left, details + serial console on the right.
+//! State of the main window: the VMs, what runs, snapshots and the self-tests. Drawn by `ui.rs`.
 
 use std::collections::HashMap;
-use std::sync::mpsc::TryRecvError;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use devices::{StopReason, VmControl};
+use devices::StopReason;
+use engine::app::Request;
+use engine::client::{self, Control, Event, Session};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
+use gpui::{AnyWindowHandle, App, Context, Entity, FocusHandle, Styled, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_component::input::{Input, InputState};
-use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{Sizable, WindowExt, h_flex, v_flex};
 use library::snapshot::{self, Snapshot};
-use library::{Library, NewVm, Vm};
+use library::{Library, NewVm, Vm, VmConfig};
 
-use crate::runner::{self, Event, Session};
-use crate::screen::ScreenView;
+use crate::screen::{ScreenPreview, ScreenView};
 use crate::terminal::{SharedInput, TerminalView};
 
-/// The two views of a running VM.
+/// What the right side shows for a VM.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Screen,
-    Console,
+pub(crate) enum Page {
+    Details,
+    Snapshots,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RunState {
+pub(crate) enum RunState {
     Starting,
     Running,
     /// Running, but the vCPUs are parked (Pausar).
@@ -39,7 +39,7 @@ enum RunState {
 }
 
 impl RunState {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             RunState::Starting => "Iniciando…",
             RunState::Running => "En ejecución",
@@ -48,36 +48,68 @@ impl RunState {
             RunState::Stopped => "Detenida",
         }
     }
-    fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         self != RunState::Stopped
     }
 }
 
-struct Runtime {
-    state: RunState,
-    control: Option<Arc<VmControl>>,
+pub(crate) struct Runtime {
+    pub(crate) state: RunState,
+    pub(crate) control: Option<Control>,
     session: Session,
     input: SharedInput,
-    terminal: Entity<TerminalView>,
-    screen: Entity<ScreenView>,
-    tab: Tab,
-    note: Option<String>,
+    pub(crate) terminal: Entity<TerminalView>,
+    pub(crate) screen: Entity<ScreenView>,
+    pub(crate) preview: Entity<ScreenPreview>,
+    pub(crate) note: Option<String>,
+    /// `note` is an error.
+    pub(crate) failed: bool,
+    /// The window with the screen and the console, while it is open.
+    pub(crate) window: Option<AnyWindowHandle>,
+    stopped_at: Option<Instant>,
 }
 
 pub struct Manager {
-    lib: Arc<Library>,
-    vms: Vec<Vm>,
-    selected: Option<String>,
-    runtimes: HashMap<String, Runtime>,
+    /// The main window, while it is open.
+    pub(crate) window: Option<AnyWindowHandle>,
+    /// What programs started later ask of this one.
+    requests: Option<Receiver<Request>>,
+    looked: Instant,
+    pub(crate) lib: Arc<Library>,
+    pub(crate) vms: Vec<Vm>,
+    pub(crate) selected: Option<String>,
+    pub(crate) runtimes: HashMap<String, Runtime>,
     /// Progress line of a VM being created in the background.
-    creating: Arc<Mutex<Option<String>>>,
-    flash: Option<String>,
+    pub(crate) creating: Arc<Mutex<Option<String>>>,
+    pub(crate) flash: Option<String>,
     selftest: Option<SelfTest>,
     /// Progress line of a snapshot being taken or restored in the background.
-    snap_busy: Arc<Mutex<Option<String>>>,
+    pub(crate) snap_busy: Arc<Mutex<Option<String>>>,
     /// Snapshots of the selected VM (with the disk space each uses), and which VM they belong to.
-    snapshots: Vec<(Snapshot, u64)>,
-    snapshots_of: Option<String>,
+    pub(crate) snapshots: Vec<(Snapshot, u64)>,
+    pub(crate) snapshots_of: Option<String>,
+    /// Size and space used on this PC by each disk of the selected VM (read together with its snapshots).
+    pub(crate) disk_sizes: Vec<Option<(u64, u64)>>,
+    /// Why Windows Hypervisor Platform cannot be used, if it cannot.
+    pub(crate) no_hypervisor: Option<String>,
+    /// Page last chosen for each VM.
+    pages: HashMap<String, Page>,
+    /// The message in `flash` and since when it shows; it goes away by itself.
+    flash_shown: Option<(String, Instant)>,
+    pub(crate) list_focus: FocusHandle,
+    /// Leaving: the program ends once every VM has stopped, or at this time.
+    quit_by: Option<Instant>,
+}
+
+/// How long a message stays in the status bar.
+const FLASH: Duration = Duration::from_secs(15);
+
+fn close_window(window: Option<AnyWindowHandle>, cx: &mut App) {
+    if let Some(w) = window {
+        cx.defer(move |cx| {
+            let _ = w.update(cx, |_, window, _| window.remove_window());
+        });
+    }
 }
 
 /// `--selftest <vm>`: start the VM, type into the console, check the echo, stop, exit.
@@ -100,70 +132,17 @@ struct SelfTest {
 }
 
 
-fn footer(ok_label: &'static str, danger: bool) -> DialogFooter {
-    let ok = Button::new("dialog-ok").label(ok_label);
+pub(crate) fn footer(ok_label: &'static str, danger: bool) -> DialogFooter {
+    let ok = Button::new("dialog-ok").label(ok_label).small();
     let ok = if danger { ok.danger() } else { ok.primary() };
-    DialogFooter::new()
-        .child(DialogClose::new().trigger(|b| b.label("Cancelar")))
-        .child(DialogAction::new().child(ok))
-}
-
-/// Contents of the "Nueva VM" dialog.
-struct NewVmForm {
-    name: Entity<InputState>,
-    memory: Entity<InputState>,
-    cpus: Entity<InputState>,
-    resolution: Entity<InputState>,
-    alpine: bool,
-    gpu: bool,
-}
-
-impl Render for NewVmForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = |t: &'static str| div().w(px(120.0)).text_color(cx.theme().muted_foreground).child(t);
-        v_flex()
-            .gap_3()
-            .child(h_flex().items_center().child(label("Nombre")).child(div().flex_1().child(Input::new(&self.name))))
-            .child(h_flex().items_center().child(label("Memoria (MiB)")).child(div().flex_1().child(Input::new(&self.memory))))
-            .child(h_flex().items_center().child(label("CPUs")).child(div().flex_1().child(Input::new(&self.cpus))))
-            .child(h_flex().items_center().child(label("Resolución")).child(div().flex_1().child(Input::new(&self.resolution))))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Tamaño de la pantalla, por ejemplo 800x600, 1280x720, 1280x1024 o 1920x1080."),
-            )
-            .child(
-                Checkbox::new("alpine")
-                    .label("Crear disco con Alpine Linux")
-                    .checked(self.alpine)
-                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
-                        this.alpine = *checked;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Con el disco Alpine se descarga el sistema la primera vez (puede tardar un rato)."),
-            )
-            .child(
-                Checkbox::new("gpu")
-                    .label("Aceleración 3D")
-                    .checked(self.gpu)
-                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
-                        this.gpu = *checked;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("La VM usa la placa de video de esta PC. El Linux de adentro necesita el driver virtio-gpu y Mesa."),
-            )
-    }
+    DialogFooter::new().child(
+        h_flex()
+            .w_full()
+            .justify_end()
+            .gap_2()
+            .child(div().flex_none().child(DialogClose::new().trigger(|b| b.label("Cancelar").small())))
+            .child(div().flex_none().child(DialogAction::new().child(ok))),
+    )
 }
 
 impl Manager {
@@ -172,6 +151,7 @@ impl Manager {
         selftest_screen_vm: Option<String>,
         selftest_menu_vm: Option<String>,
         selftest_snapshot_vm: Option<String>,
+        requests: Option<Receiver<Request>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let lib = Arc::new(Library::default_location());
@@ -188,10 +168,16 @@ impl Manager {
         })
         .detach();
         let snapshot_test = selftest_snapshot_vm.is_some();
-        Self { lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
+        let mut this = Self { window: None, requests, looked: Instant::now(), lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
             snap_busy: Arc::new(Mutex::new(None)),
             snapshots: Vec::new(),
             snapshots_of: None,
+            disk_sizes: Vec::new(),
+            no_hypervisor: hypervisor_problem(),
+            pages: HashMap::new(),
+            flash_shown: None,
+            list_focus: cx.focus_handle().tab_stop(true),
+            quit_by: None,
             selftest: selftest_menu_vm
                 .map(|vm| (vm, true, true))
                 .or(selftest_screen_vm.map(|vm| (vm, true, false)))
@@ -207,7 +193,54 @@ impl Manager {
                 frames_mark: 0,
                 snapshot: snapshot_test,
                 snapshot_id: None,
-            }) }
+            }) };
+        this.adopt(cx);
+        this
+    }
+
+    /// Connects to the VMs that are on without this program having started them.
+    fn adopt(&mut self, cx: &mut Context<Self>) {
+        self.looked = Instant::now();
+        // The engine of a VM that just stopped stays a moment.
+        let settling = |r: &Runtime| r.state.active() || r.stopped_at.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        let on: Vec<Vm> = self
+            .vms
+            .iter()
+            .filter(|v| !self.runtimes.get(&v.config.name).is_some_and(settling) && engine::is_running(&v.dir))
+            .cloned()
+            .collect();
+        for vm in on {
+            self.follow(&vm, client::attach(&vm.dir), cx);
+        }
+    }
+
+    /// Does what a program started later, or the tray icon, asks for.
+    pub(crate) fn serve(&mut self, request: Request, cx: &mut Context<Self>) {
+        match request {
+            Request::Open => crate::show_main(cx.entity(), cx),
+            Request::Show(name) | Request::Start(name) if !self.vms.iter().any(|v| v.config.name == name) => {
+                self.flash = Some(format!("No hay una máquina llamada «{name}»"));
+                crate::show_main(cx.entity(), cx);
+            }
+            Request::Show(name) => {
+                self.adopt(cx);
+                self.selected = Some(name.clone());
+                if self.state_of(&name).active() {
+                    self.show_window(&name, cx);
+                } else {
+                    crate::show_main(cx.entity(), cx);
+                }
+            }
+            Request::Start(name) => {
+                self.adopt(cx);
+                if self.state_of(&name).active() {
+                    self.show_window(&name, cx);
+                } else {
+                    self.autostart(&name, cx); // opens the window too
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn refresh(&mut self) {
@@ -218,46 +251,65 @@ impl Manager {
         }
     }
 
-    fn selected_vm(&self) -> Option<&Vm> {
+    pub(crate) fn selected_vm(&self) -> Option<&Vm> {
         let s = self.selected.as_ref()?;
         self.vms.iter().find(|v| &v.config.name == s)
     }
 
-    fn state_of(&self, name: &str) -> RunState {
+    pub(crate) fn state_of(&self, name: &str) -> RunState {
         self.runtimes.get(name).map_or(RunState::Stopped, |r| r.state)
     }
 
     /// Drains VM events; runs every 100 ms.
     fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.looked.elapsed() > Duration::from_secs(1) {
+            self.adopt(cx);
+        }
+        while let Some(r) = self.requests.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.serve(r, cx);
+        }
         let mut changed = self.creating.lock().unwrap().is_some() || self.snap_busy.lock().unwrap().is_some();
+        let shown = self.selected.clone().map(|n| (n, self.page()));
         for (name, rt) in self.runtimes.iter_mut() {
-            let visible = rt.tab == Tab::Screen && self.selected.as_ref() == Some(name);
-            rt.screen.update(cx, |s, _| s.set_visible(visible));
+            let details = shown.as_ref().is_some_and(|(n, p)| n == name && *p == Page::Details);
+            rt.screen.update(cx, |s, _| s.set_preview(details));
             loop {
                 match rt.session.events.try_recv() {
                     Ok(Event::Ready { control, input, display, ps2, pointer }) => {
                         *rt.input.lock().unwrap() = Some(input);
                         rt.screen.update(cx, |s, cx| s.attach(display, ps2, pointer, cx));
                         if rt.state == RunState::Stopping {
-                            control.request_stop(StopReason::HostRequest);
+                            control.stop();
                         } else {
                             rt.state = RunState::Running;
                         }
                         rt.control = Some(control);
                         changed = true;
                     }
+                    Ok(Event::Paused(p)) => {
+                        match (p, rt.state) {
+                            (true, RunState::Running) => rt.state = RunState::Paused,
+                            (false, RunState::Paused) => rt.state = RunState::Running,
+                            _ => {}
+                        }
+                        changed = true;
+                    }
                     Ok(Event::Exited(r)) => {
-                        rt.note = Some(runner::describe(&r));
+                        rt.stopped_at = Some(Instant::now());
+                        rt.note = Some(describe(&r)).filter(|_| !matches!(r, Ok(StopReason::HostRequest)));
+                        rt.failed = matches!(r, Err(_) | Ok(StopReason::Error(_)));
                         rt.state = RunState::Stopped;
                         rt.control = None;
                         *rt.input.lock().unwrap() = None;
                         rt.screen.update(cx, |s, cx| s.detach(cx));
+                        close_window(rt.window.take(), cx);
                         changed = true;
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         if rt.state != RunState::Stopped {
                             rt.state = RunState::Stopped;
+                            close_window(rt.window.take(), cx);
                             changed = true;
                         }
                         break;
@@ -265,8 +317,21 @@ impl Manager {
                 }
             }
         }
+        match (&self.flash, &self.flash_shown) {
+            (Some(f), Some((shown, since))) if f == shown => {
+                if since.elapsed() > FLASH {
+                    (self.flash, self.flash_shown) = (None, None);
+                    changed = true;
+                }
+            }
+            (Some(f), _) => self.flash_shown = Some((f.clone(), Instant::now())),
+            (None, _) => self.flash_shown = None,
+        }
         if changed {
             cx.notify();
+        }
+        if self.quit_by.is_some_and(|by| self.running() == 0 || Instant::now() >= by) {
+            cx.quit();
         }
         self.step_selftest(cx);
     }
@@ -285,7 +350,7 @@ impl Manager {
         match st.stage {
             0 => {
                 self.selected = Some(st.vm.clone());
-                self.start_inner(cx);
+                self.start(&st.vm, cx);
                 println!("selftest: started {}", st.vm);
                 st.stage = if st.menu { 30 } else { 1 };
             }
@@ -327,7 +392,7 @@ impl Manager {
                             st.stage = 50;
                             st.since = std::time::Instant::now();
                         } else {
-                            self.stop(cx);
+                            self.stop(&st.vm, cx);
                             st.stage = 3;
                         }
                     }
@@ -338,7 +403,7 @@ impl Manager {
                     if let Some(rt) = rt {
                         let s = rt.screen.read(cx);
                         if elapsed.as_secs() % 5 == 0 && elapsed.subsec_millis() < 110 {
-                            println!("selftest: waiting for pixels: display={} mode={:?} frames={} tab_screen={}", s.has_display(), s.mode(), s.frames, rt.tab == Tab::Screen);
+                            println!("selftest: waiting for pixels: display={} mode={:?} frames={}", s.has_display(), s.mode(), s.frames);
                         }
                         match s.lit_pixels() {
                             Some((w, h, lit)) if lit > 300 => {
@@ -444,7 +509,7 @@ impl Manager {
                         };
                         println!("selftest: after login screen has {lit:?} (w, h, lit pixels)");
                         let dir = std::path::Path::new("docs/screenshots");
-                        match crate::capture::save_own_window_png(&dir.join("gui-pantalla.png")) {
+                        match crate::capture::save_own_window_png(&dir.join("gui-pantalla.png"), &st.vm) {
                             Ok(()) => println!("selftest: saved docs/screenshots/gui-pantalla.png (own window)"),
                             Err(e) => println!("selftest: window screenshot failed: {e:#}"),
                         }
@@ -474,12 +539,12 @@ impl Manager {
                         let s = rt.screen.read(cx);
                         let frames = s.frames - st.frames_mark;
                         println!(
-                            "selftest: scrolling guest for {wall:.1}s: {frames} unique frames shown = {:.1} fps; process CPU {:.0}% of one core (includes the vCPU threads); GUI cost per new frame: {}",
+                            "selftest: scrolling guest for {wall:.1}s: {frames} unique frames shown = {:.1} fps; CPU of the app {:.0}% of one core (the VM is another process); GUI cost per new frame: {}",
                             frames as f64 / wall,
                             cpu / wall * 100.0,
                             s.cost_summary(),
                         );
-                        self.stop(cx);
+                        self.stop(&st.vm, cx);
                         st.stage = 3;
                     }
                 }
@@ -543,13 +608,13 @@ impl Manager {
                     match (st.menu_mode, s.lit_pixels()) {
                         (Some(before), _) if before == (1024, 768) => {
                             println!("selftest: the menu was already 1024x768, nothing to switch");
-                            self.stop(cx);
+                            self.stop(&st.vm, cx);
                             st.stage = 3;
                         }
                         (Some(before), Some((w, h, lit))) if (w, h) == (1024, 768) && lit > 300 => {
                             println!("selftest: MODE_SWITCH_OK the screen followed the guest from {}x{} to {w}x{h} ({lit} lit pixels, {} images built)", before.0, before.1, s.frames);
                             self.save_screenshots(cx, &st.vm, "mode-switch");
-                            self.stop(cx);
+                            self.stop(&st.vm, cx);
                             st.stage = 3;
                         }
                         _ if elapsed > Duration::from_secs(30) => fail(&format!("the screen did not follow the guest's mode switch (mode {:?}, lit {:?})", s.mode(), s.lit_pixels()), cx),
@@ -571,26 +636,36 @@ impl Manager {
             }
             51 => {
                 if rt.is_some_and(|r| r.terminal.read(cx).screen_text().contains("WROTE_A")) {
-                    self.toggle_pause(cx);
-                    let rt = self.runtimes.get(&st.vm).unwrap();
-                    let paused = rt.state == RunState::Paused && rt.control.as_ref().is_some_and(|c| c.is_paused());
-                    if !paused {
-                        fail("Pausar did not pause the VM", cx);
-                    }
+                    self.toggle_pause(&st.vm, cx);
+                    st.stage = 57;
+                    st.since = std::time::Instant::now();
+                }
+            }
+            57 => {
+                if rt.is_some_and(|r| r.state == RunState::Paused && r.control.as_ref().is_some_and(|c| c.is_paused())) {
                     println!("selftest: PAUSE_OK the VM is paused");
-                    self.toggle_pause(cx);
-                    let rt = self.runtimes.get(&st.vm).unwrap();
-                    if rt.state != RunState::Running || rt.control.as_ref().is_some_and(|c| c.is_paused()) {
-                        fail("Reanudar did not resume the VM", cx);
-                    }
+                    self.toggle_pause(&st.vm, cx);
+                    st.stage = 58;
+                    st.since = std::time::Instant::now();
+                } else if elapsed > Duration::from_secs(6) {
+                    fail("Pausar did not pause the VM", cx);
+                }
+            }
+            58 => {
+                if elapsed > Duration::from_secs(6) {
+                    fail("Reanudar did not resume the VM", cx);
+                }
+                if rt.is_some_and(|r| r.state == RunState::Running && r.control.as_ref().is_some_and(|c| !c.is_paused())) {
                     println!("selftest: RESUME_OK; taking a snapshot while the VM runs");
-                    self.take_snapshot("selftest A".into(), cx);
+                    self.take_snapshot(&st.vm, "selftest A".into(), cx);
                     st.stage = 52;
                     st.since = std::time::Instant::now();
                 }
             }
             52 => {
-                if self.snap_busy.lock().unwrap().is_none() {
+                // The news that it runs again may come just after the end of the copy.
+                let settled = self.state_of(&st.vm) != RunState::Paused || elapsed > Duration::from_secs(20);
+                if self.snap_busy.lock().unwrap().is_none() && settled {
                     let vm = self.vms.iter().find(|v| v.config.name == st.vm).cloned().expect("vm");
                     let Some(snap) = snapshot::list(&vm).into_iter().rev().find(|s| s.name == "selftest A") else {
                         fail(&format!("the snapshot was not created: {:?}", self.flash), cx);
@@ -610,7 +685,7 @@ impl Manager {
             53 => {
                 if rt.is_some_and(|r| r.terminal.read(cx).screen_text().contains("WROTE_B")) {
                     println!("selftest: wrote SNAP_MARK_B after the snapshot; stopping the VM");
-                    self.stop(cx);
+                    self.stop(&st.vm, cx);
                     st.stage = 54;
                     st.since = std::time::Instant::now();
                 }
@@ -632,6 +707,7 @@ impl Manager {
                     match read_disk_head(&vm, 1, 11) {
                         Some(b) if b == b"SNAP_MARK_A" => {
                             println!("selftest: RESTORE_OK the data disk holds SNAP_MARK_A again ({:?})", self.flash);
+                            self.show(Page::Snapshots, cx);
                             st.stage = 56;
                             st.since = std::time::Instant::now();
                         }
@@ -662,7 +738,8 @@ impl Manager {
     /// Self-test helper: this window (via `PrintWindow`) and the guest framebuffer as PNGs.
     fn save_screenshots(&self, cx: &mut Context<Self>, vm: &str, name: &str) {
         let dir = std::path::Path::new("docs/screenshots");
-        match crate::capture::save_own_window_png(&dir.join(format!("gui-{name}.png"))) {
+        let title = if name == "snapshots" { "SharpnessVM" } else { vm };
+        match crate::capture::save_own_window_png(&dir.join(format!("gui-{name}.png")), title) {
             Ok(()) => println!("selftest: saved docs/screenshots/gui-{name}.png (own window)"),
             Err(e) => println!("selftest: window screenshot failed: {e:#}"),
         }
@@ -679,43 +756,67 @@ impl Manager {
         }
     }
 
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.start_inner(cx) {
-            if let Some(rt) = self.selected.as_ref().and_then(|n| self.runtimes.get(n)) {
-                let handle = match rt.tab {
-                    Tab::Screen => rt.screen.read(cx).focus_handle_pub(),
-                    Tab::Console => rt.terminal.read(cx).focus_handle_pub(),
-                };
-                window.focus(&handle, cx);
-            }
-        }
+    /// VMs that are on.
+    pub(crate) fn running(&self) -> usize {
+        self.runtimes.values().filter(|r| r.state.active()).count()
     }
 
-    fn start_inner(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(vm) = self.selected_vm().cloned() else { return false };
-        let name = vm.config.name.clone();
-        if self.state_of(&name).active() {
-            return false;
+    /// Stops every VM and ends the program.
+    pub(crate) fn quit(&mut self, cx: &mut Context<Self>) {
+        for name in self.runtimes.keys().cloned().collect::<Vec<_>>() {
+            self.stop(&name, cx);
         }
-        let mut session = runner::start(&vm);
+        self.quit_by = Some(Instant::now() + Duration::from_secs(10));
+        self.flash = Some("Deteniendo las máquinas…".into());
+        cx.notify();
+    }
+
+    /// Starts the VM and opens its window.
+    pub(crate) fn start(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(vm) = self.vms.iter().find(|v| v.config.name == name).cloned() else { return };
+        let name = vm.config.name.clone();
+        if self.state_of(&name).active() || self.quit_by.is_some() {
+            return;
+        }
+        self.follow(&vm, client::start(&vm.dir), cx);
+        self.show_window(&name, cx);
+    }
+
+    /// Shows the VM behind `session` as one that is on.
+    fn follow(&mut self, vm: &Vm, mut session: Session, cx: &mut Context<Self>) {
+        let name = vm.config.name.clone();
         let rx = session.serial_rx.take().expect("serial rx");
         let input: SharedInput = Arc::new(Mutex::new(None));
         let terminal = cx.new(|cx| TerminalView::new(input.clone(), rx, cx));
         let screen = cx.new(ScreenView::new);
+        let preview = cx.new(|cx| ScreenPreview::new(screen.clone(), cx));
+        self.pages.insert(name.clone(), Page::Details);
         self.runtimes.insert(
-            name,
-            Runtime { state: RunState::Starting, control: None, session, input, terminal, screen, tab: Tab::Screen, note: None },
+            name.clone(),
+            Runtime { state: RunState::Starting, control: None, session, input, terminal, screen, preview, note: None, failed: false, window: None, stopped_at: None },
         );
         cx.notify();
-        true
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
-        let Some(name) = self.selected.clone() else { return };
-        if let Some(rt) = self.runtimes.get_mut(&name) {
+    /// Brings the window of a VM that is on to the front, opening it if it was closed.
+    pub(crate) fn show_window(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(rt) = self.runtimes.get(name).filter(|r| r.state.active()) else { return };
+        match rt.window {
+            Some(w) => cx.defer(move |cx| {
+                let _ = w.update(cx, |_, window, _| window.activate_window());
+            }),
+            None => {
+                let size = self.vms.iter().find(|v| v.config.name == name).and_then(|v| v.config.resolution().ok()).unwrap_or((1024, 768));
+                crate::vm_window::open(cx.entity(), name.to_string(), size, cx);
+            }
+        }
+    }
+
+    pub(crate) fn stop(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(rt) = self.runtimes.get_mut(name) {
             if rt.state.active() && rt.state != RunState::Stopping {
                 match &rt.control {
-                    Some(c) => c.request_stop(StopReason::HostRequest),
+                    Some(c) => c.stop(),
                     None => {} // still starting: stop as soon as it is ready
                 }
                 rt.state = RunState::Stopping;
@@ -724,47 +825,121 @@ impl Manager {
         }
     }
 
-    /// Changes 3D acceleration of the selected (stopped) VM.
-    fn set_gpu(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Some(name) = self.selected.clone() else { return };
-        if self.state_of(&name).active() {
-            return;
-        }
-        if let Some(vm) = self.vms.iter_mut().find(|v| v.config.name == name) {
-            let before = std::mem::replace(&mut vm.config.gpu, on);
-            if let Err(e) = self.lib.save(vm) {
-                vm.config.gpu = before;
-                self.flash = Some(format!("No se pudo guardar la configuración: {e:#}"));
+    /// Presses the reset button of the VM.
+    pub(crate) fn reset(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(rt) = self.runtimes.get_mut(name).filter(|r| matches!(r.state, RunState::Running | RunState::Paused)) {
+            if let Some(c) = &rt.control {
+                c.reset();
+                rt.state = RunState::Starting;
+                cx.notify();
             }
+        }
+    }
+
+    /// Asks before cutting the power of a VM, or resetting it.
+    pub(crate) fn confirm_power(&mut self, name: &str, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (this, name) = (cx.entity(), name.to_string());
+        window.open_dialog(cx, move |dialog, _w, _cx| {
+            let (this, name) = (this.clone(), name.clone());
+            let (title, act, inside) = if reset { ("Reiniciar la máquina", "Reiniciar", "reiniciala") } else { ("Detener la máquina", "Detener", "apagala") };
+            dialog
+                .title(title)
+                .w(px(420.0))
+                .child(div().text_sm().child(format!("Es como cortarle la luz a «{name}»: se pierde lo que no se guardó. Si podés, {inside} desde adentro.")))
+                .footer(footer(act, true))
+                .on_ok(move |_, _w, cx| {
+                    this.update(cx, |m, cx| if reset { m.reset(&name, cx) } else { m.stop(&name, cx) });
+                    true
+                })
+        });
+    }
+
+    pub(crate) fn check_hypervisor(&mut self, cx: &mut Context<Self>) {
+        self.no_hypervisor = hypervisor_problem();
+        cx.notify();
+    }
+
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.vms.iter().map(|v| v.config.name.clone()).collect()
+    }
+
+    /// The page showing for the selected VM.
+    pub(crate) fn page(&self) -> Page {
+        self.selected.as_ref().and_then(|n| self.pages.get(n)).copied().unwrap_or(Page::Details)
+    }
+
+    pub(crate) fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if let Some(name) = &self.selected {
+            self.pages.insert(name.clone(), page);
         }
         cx.notify();
     }
 
-    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
-        let Some(name) = self.selected.clone() else { return };
-        let Some(rt) = self.runtimes.get_mut(&name) else { return };
+    pub(crate) fn select(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.selected = Some(name.to_string());
+        cx.notify();
+    }
+
+    /// Stores the settings of the VM called `name`, which must be off. `config.name` may be a new name.
+    /// `new_disks` are files (with their size in MiB) to create in its directory.
+    pub(crate) fn apply_settings(&mut self, name: &str, config: VmConfig, new_disks: &[(PathBuf, u64)], cx: &mut Context<Self>) -> Result<(), String> {
+        if self.state_of(name).active() {
+            return Err("Apagá la VM para cambiar su configuración".into());
+        }
+        let Some(vm) = self.vms.iter().find(|v| v.config.name == name) else { return Err("La VM ya no existe".into()) };
+        let new = Vm { dir: vm.dir.clone(), config: VmConfig { name: name.to_string(), ..config.clone() } };
+        let mut created = Vec::new();
+        let stored = new_disks
+            .iter()
+            .try_for_each(|(file, mib)| {
+                Library::new_disk_file(&new, file, *mib)?;
+                created.push(new.dir.join(file));
+                Ok(())
+            })
+            .and_then(|()| if config.name == name { self.lib.save(&new) } else { self.lib.rename(&new, &config.name).map(|_| ()) });
+        if let Err(e) = stored {
+            for f in created {
+                let _ = std::fs::remove_file(f);
+            }
+            return Err(format!("{e:#}"));
+        }
+        if config.name != name {
+            self.runtimes.remove(name);
+            self.pages.remove(name);
+            self.selected = Some(config.name);
+        }
+        self.refresh();
+        self.flash = Some("Configuración guardada".into());
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn toggle_pause(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(rt) = self.runtimes.get_mut(name) else { return };
         let Some(control) = rt.control.clone() else { return };
+        // The new state shows when the engine tells about it.
         match rt.state {
             RunState::Running => {
-                if control.pause(Duration::from_secs(5)) {
-                    rt.state = RunState::Paused;
-                } else {
-                    control.resume();
-                    self.flash = Some("No se pudo pausar la VM".into());
-                }
+                let task = cx.background_spawn(async move { control.pause() });
+                cx.spawn(async move |this, cx| {
+                    if !task.await {
+                        let _ = this.update(cx, |m, cx| {
+                            m.flash = Some("No se pudo pausar la VM".into());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
             }
-            RunState::Paused => {
-                control.resume();
-                rt.state = RunState::Running;
-            }
+            RunState::Paused => control.resume(),
             _ => {}
         }
-        cx.notify();
     }
 
-    fn reload_snapshots(&mut self) {
+    pub(crate) fn reload_snapshots(&mut self) {
         let Some(vm) = self.selected_vm().cloned() else {
             self.snapshots.clear();
+            self.disk_sizes.clear();
             self.snapshots_of = None;
             return;
         };
@@ -772,16 +947,22 @@ impl Manager {
             let used = snapshot::used_bytes(&vm, &s);
             (s, used)
         }).collect();
+        self.disk_sizes = vm.config.disks.iter().map(|d| {
+            let p = vm.resolve_disk(d);
+            let len = std::fs::metadata(&p).ok()?.len();
+            Some((len, snapshot::allocated_size(&p).unwrap_or(len)))
+        }).collect();
         self.snapshots_of = Some(vm.config.name);
     }
 
-    fn open_snapshot_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_snapshot_dialog(&mut self, vm: &str, window: &mut Window, cx: &mut Context<Self>) {
         let default = format!("Snapshot {}", chrono::Local::now().format("%d/%m %H:%M"));
         let input = cx.new(|cx| InputState::new(window, cx).default_value(default).placeholder("Nombre del snapshot"));
-        let running = self.selected.as_deref().is_some_and(|n| self.state_of(n).active());
+        let running = self.state_of(vm).active();
+        let vm = vm.to_string();
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
-            let (this, input_ok) = (this.clone(), input.clone());
+            let (this, input_ok, vm) = (this.clone(), input.clone(), vm.clone());
             let note = if running {
                 "Se guarda una copia de los discos. La VM se pausa un momento mientras se copia. Lo que Linux todavía no \
                  escribió al disco no queda en el snapshot (como si se cortara la luz en ese instante)."
@@ -790,21 +971,21 @@ impl Manager {
             };
             dialog
                 .title("Tomar snapshot")
-                .w(px(460.0))
+                .w(px(400.0))
                 .child(v_flex().gap_3().child(Input::new(&input)).child(div().text_sm().child(note)))
                 .footer(footer("Guardar", false))
                 .on_ok(move |_, _window, cx| {
                     let name = input_ok.read(cx).value().to_string();
-                    this.update(cx, |m, cx| m.take_snapshot(name, cx));
+                    this.update(cx, |m, cx| m.take_snapshot(&vm, name, cx));
                     true
                 })
         });
     }
 
-    /// Copies the disks of the selected VM into a new snapshot, in the background. A running VM is
+    /// Copies the disks of a VM into a new snapshot, in the background. A running VM is
     /// paused for the copy and resumed afterwards (a VM the user paused stays paused).
-    fn take_snapshot(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(vm) = self.selected_vm().cloned() else { return };
+    fn take_snapshot(&mut self, vm: &str, name: String, cx: &mut Context<Self>) {
+        let Some(vm) = self.vms.iter().find(|v| v.config.name == vm).cloned() else { return };
         if self.snap_busy.lock().unwrap().is_some() {
             self.flash = Some("Ya hay un snapshot en curso, esperá a que termine".into());
             cx.notify();
@@ -825,10 +1006,7 @@ impl Manager {
         let task = cx.background_spawn(async move {
             let was_paused = control.as_ref().is_some_and(|c| c.is_paused());
             if let Some(c) = &control {
-                if !c.pause(Duration::from_secs(10)) {
-                    if !was_paused {
-                        c.resume();
-                    }
+                if !c.pause() {
                     return Err("no se pudo pausar la VM".to_string());
                 }
             }
@@ -859,7 +1037,7 @@ impl Manager {
         cx.notify();
     }
 
-    fn confirm_restore(&mut self, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_restore(&mut self, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (this, id) = (this.clone(), id.clone());
@@ -913,7 +1091,7 @@ impl Manager {
         cx.notify();
     }
 
-    fn confirm_delete_snapshot(&mut self, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_delete_snapshot(&mut self, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (this, id) = (this.clone(), id.clone());
@@ -937,7 +1115,7 @@ impl Manager {
         });
     }
 
-    fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.selected.clone() else { return };
         if self.state_of(&name).active() {
             return;
@@ -948,7 +1126,7 @@ impl Manager {
             let name = name.clone();
             dialog
                 .title("Eliminar máquina virtual")
-                .child(format!("¿Seguro que querés eliminar «{name}»? Se borran también sus discos y no se puede deshacer."))
+                .child(format!("Se borra la carpeta de «{name}» con sus discos y snapshots, y no se puede deshacer. Las imágenes y las ISO que están en otras carpetas quedan."))
                 .footer(footer("Eliminar", true))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |m, cx| {
@@ -968,92 +1146,81 @@ impl Manager {
         });
     }
 
-    pub fn open_new_dialog_pub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_dialog(window, cx);
-    }
-
-    pub fn autostart(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = Some(name.to_string());
-        self.start(window, cx);
-    }
-
-    fn open_new_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|cx| NewVmForm {
-            name: cx.new(|cx| InputState::new(window, cx).default_value("Alpine").placeholder("Nombre de la VM")),
-            memory: cx.new(|cx| InputState::new(window, cx).default_value("1024")),
-            cpus: cx.new(|cx| InputState::new(window, cx).default_value("1")),
-            resolution: cx.new(|cx| InputState::new(window, cx).default_value("1024x768").placeholder("1024x768")),
-            alpine: true,
-            gpu: true,
-        });
+    pub(crate) fn open_duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vm) = self.selected_vm().cloned() else { return };
+        if self.state_of(&vm.config.name).active() {
+            return;
+        }
+        let name = crate::new_vm::free_name(&format!("{} copia", vm.config.name), &self.names());
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
-            let form_for_ok = form.clone();
-            let this = this.clone();
+            let (this, input_ok, vm) = (this.clone(), input.clone(), vm.clone());
             dialog
-                .title("Nueva máquina virtual")
-                .w(px(460.0))
-                .child(form.clone())
-                .footer(footer("Crear", false))
+                .title(format!("Duplicar {}", vm.config.name))
+                .w(px(420.0))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .child(Input::new(&input).small())
+                        .child(div().text_sm().child("Copia la configuración y los discos. Los snapshots quedan en la original.")),
+                )
+                .footer(footer("Duplicar", false))
                 .on_ok(move |_, window, cx| {
-                    let (name, mem, cpus, res, alpine, gpu) = {
-                        let f = form_for_ok.read(cx);
-                        (
-                            f.name.read(cx).value().to_string(),
-                            f.memory.read(cx).value().to_string(),
-                            f.cpus.read(cx).value().to_string(),
-                            f.resolution.read(cx).value().to_string(),
-                            f.alpine,
-                            f.gpu,
-                        )
-                    };
-                    let parsed = (|| -> Result<NewVm, String> {
-                        library::validate_name(name.trim()).map_err(|e| e.to_string())?;
-                        let memory_mib = mem.trim().parse::<u64>().map_err(|_| "La memoria tiene que ser un número de MiB".to_string())?;
-                        let cpus = cpus.trim().parse::<u32>().map_err(|_| "La cantidad de CPUs tiene que ser un número".to_string())?;
-                        if memory_mib < 16 {
-                            return Err("La memoria mínima es 16 MiB".into());
-                        }
-                        if !(1..=64).contains(&cpus) {
-                            return Err("Las CPUs tienen que estar entre 1 y 64".into());
-                        }
-                        let resolution = if res.trim().is_empty() {
-                            None
-                        } else {
-                            let (w, h) = devices::edid::parse_resolution(&res)?;
-                            devices::edid::check_resolution(w, h, devices::bochs::VRAM_SIZE)?;
-                            Some((w, h))
-                        };
-                        Ok(NewVm { name: name.trim().to_string(), memory_mib, cpus, alpine_disk: alpine, disk_size_mib: 1024, resolution, gpu })
-                    })();
-                    match parsed {
-                        Ok(opts) => {
-                            this.update(cx, |m, cx| m.create_vm(opts, cx));
-                            true
-                        }
-                        Err(msg) => {
-                            window.push_notification(Notification::error(msg).title("Datos inválidos"), cx);
-                            false
-                        }
+                    let name = input_ok.read(cx).value().trim().to_string();
+                    match this.update(cx, |m, cx| m.duplicate(&vm, name, cx)) {
+                        Ok(()) => true,
+                        Err(e) => crate::form::reject(e, window, cx),
                     }
                 })
         });
     }
 
-    fn create_vm(&mut self, opts: NewVm, cx: &mut Context<Self>) {
-        if self.creating.lock().unwrap().is_some() {
-            self.flash = Some("Ya hay una VM creándose, esperá a que termine".into());
-            cx.notify();
-            return;
+    fn duplicate(&mut self, vm: &Vm, name: String, cx: &mut Context<Self>) -> Result<(), String> {
+        library::validate_name(&name).map_err(|e| e.to_string())?;
+        if self.names().iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            return Err(format!("Ya hay una máquina llamada «{name}»"));
         }
-        let name = opts.name.clone();
-        *self.creating.lock().unwrap() = Some(format!("Creando «{name}»…"));
-        let lib = self.lib.clone();
+        let (lib, vm, to) = (self.lib.clone(), vm.clone(), name.clone());
+        self.build(format!("Duplicando «{}»…", vm.config.name), format!("Se creó «{name}»"), cx, move |progress| {
+            lib.duplicate(&vm, &to, &mut |done, total| progress(format!("Duplicando «{}»… {}%", vm.config.name, done * 100 / total.max(1))))
+        })
+    }
+
+    pub fn autostart(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.selected = Some(name.to_string());
+        self.start(name, cx);
+    }
+
+    /// What is going on, or the result of the last action.
+    pub(crate) fn message(&self) -> Option<String> {
+        let progress = self.creating.lock().unwrap().clone();
+        progress.or_else(|| self.snap_busy.lock().unwrap().clone()).or_else(|| self.flash.clone())
+    }
+
+    pub(crate) fn create_vm(&mut self, opts: NewVm, cx: &mut Context<Self>) {
+        let (lib, name) = (self.lib.clone(), opts.name.clone());
+        let r = self.build(format!("Creando «{name}»…"), format!("Se creó «{name}»"), cx, move |progress| lib.create(opts, &mut |s| progress(s.to_string())));
+        if let Err(e) = r {
+            self.flash = Some(e);
+            cx.notify();
+        }
+    }
+
+    /// Makes a VM in the background with `work`, one at a time, and selects it.
+    fn build(
+        &mut self,
+        starting: String,
+        done: String,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&dyn Fn(String)) -> anyhow::Result<Vm> + Send + 'static,
+    ) -> Result<(), String> {
+        if self.creating.lock().unwrap().is_some() {
+            return Err("Ya hay una máquina creándose, esperá a que termine".into());
+        }
+        *self.creating.lock().unwrap() = Some(starting);
         let progress = self.creating.clone();
-        let task = cx.background_spawn(async move {
-            let p = progress.clone();
-            lib.create(opts, &mut |s| *p.lock().unwrap() = Some(s.to_string())).map(|v| v.config.name).map_err(|e| format!("{e:#}"))
-        });
+        let task = cx.background_spawn(async move { work(&|s| *progress.lock().unwrap() = Some(s)).map(|v| v.config.name) });
         let creating = self.creating.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -1061,293 +1228,43 @@ impl Manager {
             let _ = this.update(cx, |m, cx| {
                 match result {
                     Ok(name) => {
-                        m.flash = Some(format!("Se creó «{name}»"));
+                        m.flash = Some(done);
                         m.refresh();
                         m.selected = Some(name);
                     }
-                    Err(e) => m.flash = Some(format!("No se pudo crear la VM: {e}")),
+                    Err(e) => m.flash = Some(format!("No se pudo crear la máquina: {e:#}")),
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+        Ok(())
     }
 }
 
-impl Render for Manager {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        if self.snapshots_of != self.selected {
-            self.reload_snapshots();
-        }
-        let creating = self.creating.lock().unwrap().clone();
-        let snap_busy = self.snap_busy.lock().unwrap().clone();
-        let sel_state = self.selected.as_deref().map_or(RunState::Stopped, |n| self.state_of(n));
-        let has_sel = self.selected.is_some();
-
-        // Left: list of VMs.
-        let mut list = v_flex().gap_1().p_2();
-        for vm in &self.vms {
-            let name = vm.config.name.clone();
-            let active = self.selected.as_deref() == Some(name.as_str());
-            let st = self.state_of(&name);
-            let dot = match st {
-                RunState::Running => theme.success,
-                RunState::Starting | RunState::Stopping | RunState::Paused => theme.warning,
-                RunState::Stopped => theme.muted_foreground,
-            };
-            let click_name = name.clone();
-            list = list.child(
-                h_flex()
-                    .id(SharedString::from(format!("vm-{name}")))
-                    .gap_2()
-                    .items_center()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(theme.list_active))
-                    .hover(|d| d.bg(theme.list_hover))
-                    .on_click(cx.listener(move |this, _, _w, cx| {
-                        this.selected = Some(click_name.clone());
-                        cx.notify();
-                    }))
-                    .child(div().size(px(8.0)).rounded_full().bg(dot))
-                    .child(v_flex().child(div().child(name)).child(
-                        div().text_xs().text_color(theme.muted_foreground).child(format!(
-                            "{} MiB · {} CPU · {}",
-                            vm.config.memory_mib,
-                            vm.config.cpus,
-                            st.label()
-                        )),
-                    )),
-            );
-        }
-        if self.vms.is_empty() {
-            list = list.child(div().p_3().text_color(theme.muted_foreground).child("No hay máquinas virtuales. Creá una con «Nueva»."));
-        }
-
-        // Right: details.
-        let details: gpui::AnyElement = match self.selected_vm() {
-            None => div().p_6().text_color(theme.muted_foreground).child("Elegí una máquina virtual de la lista.").into_any_element(),
-            Some(vm) => {
-                let rt = self.runtimes.get(&vm.config.name);
-                let row = |k: &'static str, v: String| {
-                    h_flex().gap_3().child(div().w(px(110.0)).text_color(theme.muted_foreground).child(k)).child(div().child(v))
-                };
-                let disks = if vm.config.disks.is_empty() {
-                    "Ninguno".to_string()
-                } else {
-                    vm.config
-                        .disks
-                        .iter()
-                        .map(|d| format!("{}{}", vm.resolve_disk(d).display(), if d.read_only { " (solo lectura)" } else { "" }))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                let active = rt.is_some_and(|r| r.state.active());
-                let mut col = v_flex().gap_2().p_4().child(div().text_xl().child(vm.config.name.clone()));
-                if active {
-                    // While running the screen gets the room; the full details come back on stop.
-                    col = col.child(
-                        div().text_sm().text_color(theme.muted_foreground).child(format!(
-                            "{} · {} MiB · {} CPU",
-                            sel_state.label(),
-                            vm.config.memory_mib,
-                            vm.config.cpus
-                        )),
-                    );
-                    if let Some(note) = rt.and_then(|r| r.note.clone()) {
-                        col = col.child(div().text_color(theme.warning).child(note));
-                    }
-                    col.into_any_element()
-                } else {
-                col = col
-                    .child(row("Estado", sel_state.label().to_string()))
-                    .child(row("Memoria", format!("{} MiB", vm.config.memory_mib)))
-                    .child(row("CPUs", vm.config.cpus.to_string()))
-                    .child(
-                        h_flex().gap_3().child(div().w(px(110.0)).text_color(theme.muted_foreground).child("Gráficos")).child(
-                            Checkbox::new("vm-gpu")
-                                .label("Aceleración 3D (usa la placa de video de esta PC)")
-                                .checked(vm.config.gpu)
-                                .on_click(cx.listener(|this, checked: &bool, _w, cx| this.set_gpu(*checked, cx))),
-                        ),
-                    )
-                    .child(row("Discos", disks))
-                    .child(row("Firmware", vm.firmware_path().display().to_string()))
-                    .child(row("Carpeta", vm.dir.display().to_string()));
-                if let Some(note) = rt.and_then(|r| r.note.clone()) {
-                    col = col.child(div().text_color(theme.warning).child(note));
-                }
-                col = col.child(div().pt_3().text_lg().child("Snapshots"));
-                if self.snapshots.is_empty() {
-                    col = col.child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Todavía no hay snapshots. Con «Snapshot» guardás una copia de los discos para volver a ese punto."),
-                    );
-                }
-                for (snap, used) in &self.snapshots {
-                    let (id_r, id_d) = (snap.id.clone(), snap.id.clone());
-                    let (name_r, name_d) = (snap.name.clone(), snap.name.clone());
-                    let busy = snap_busy.is_some();
-                    col = col.child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(v_flex().flex_1().child(div().child(snap.name.clone())).child(
-                                div().text_xs().text_color(theme.muted_foreground).child(format!(
-                                    "{} · {} en disco{}",
-                                    snap.created_display(),
-                                    human_bytes(*used),
-                                    if snap.taken_while_running { " · tomado con la VM encendida" } else { "" }
-                                )),
-                            ))
-                            .child(
-                                Button::new(SharedString::from(format!("snap-restore-{}", snap.id)))
-                                    .label("Restaurar")
-                                    .small()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, w, cx| this.confirm_restore(id_r.clone(), name_r.clone(), w, cx))),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("snap-delete-{}", snap.id)))
-                                    .label("Eliminar")
-                                    .small()
-                                    .ghost()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, w, cx| this.confirm_delete_snapshot(id_d.clone(), name_d.clone(), w, cx))),
-                            ),
-                    );
-                }
-                    col.into_any_element()
-                }
-            }
-        };
-
-        let console: gpui::AnyElement = match self.selected.as_ref().and_then(|n| self.runtimes.get(n)) {
-            Some(rt) => {
-                let name = self.selected.clone().unwrap_or_default();
-                let tab_button = |id: &'static str, label: &'static str, tab: Tab| {
-                    let name = name.clone();
-                    Button::new(id)
-                        .label(label)
-                        .ghost()
-                        .small()
-                        .selected(rt.tab == tab)
-                        .on_click(cx.listener(move |this, _, _w, cx| {
-                            if let Some(rt) = this.runtimes.get_mut(&name) {
-                                rt.tab = tab;
-                            }
-                            cx.notify();
-                        }))
-                };
-                let hint = match rt.tab {
-                    Tab::Screen => {
-                        let focused = rt.screen.read(cx).focus_handle_pub().is_focused(window);
-                        rt.screen.read(cx).status(focused)
-                    }
-                    Tab::Console => "Consola serie (COM1) · clic para escribir · Shift+RePág para el historial".to_string(),
-                };
-                let body: gpui::AnyElement = match rt.tab {
-                    Tab::Screen => rt.screen.clone().into_any_element(),
-                    Tab::Console => rt.terminal.clone().into_any_element(),
-                };
-                v_flex()
-                    .flex_1()
-                    .min_h(px(120.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .items_center()
-                            .child(tab_button("tab-screen", "Pantalla", Tab::Screen))
-                            .child(tab_button("tab-console", "Consola", Tab::Console))
-                            .child(div().px_2().text_xs().text_color(theme.muted_foreground).child(hint)),
-                    )
-                    .child(div().flex_1().min_h_0().child(body))
-                    .into_any_element()
-            }
-            None => div().into_any_element(),
-        };
-
-        let toolbar = h_flex()
-            .gap_2()
-            .p_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(Button::new("new").label("Nueva").on_click(cx.listener(|this, _, w, cx| this.open_new_dialog(w, cx))))
-            .child(
-                Button::new("start")
-                    .primary()
-                    .label("Iniciar")
-                    .disabled(!has_sel || sel_state.active())
-                    .on_click(cx.listener(|this, _, w, cx| this.start(w, cx))),
-            )
-            .child(
-                Button::new("stop")
-                    .label("Detener")
-                    .disabled(!matches!(sel_state, RunState::Running | RunState::Starting))
-                    .on_click(cx.listener(|this, _, _w, cx| this.stop(cx))),
-            )
-            .child(
-                Button::new("pause")
-                    .label(if sel_state == RunState::Paused { "Reanudar" } else { "Pausar" })
-                    .disabled(!matches!(sel_state, RunState::Running | RunState::Paused))
-                    .on_click(cx.listener(|this, _, _w, cx| this.toggle_pause(cx))),
-            )
-            .child(
-                Button::new("snapshot")
-                    .label("Snapshot")
-                    .disabled(!has_sel || snap_busy.is_some() || matches!(sel_state, RunState::Starting | RunState::Stopping))
-                    .on_click(cx.listener(|this, _, w, cx| this.open_snapshot_dialog(w, cx))),
-            )
-            .child(
-                Button::new("delete")
-                    .danger()
-                    .label("Eliminar")
-                    .disabled(!has_sel || sel_state.active())
-                    .on_click(cx.listener(|this, _, w, cx| this.delete_selected(w, cx))),
-            );
-
-        let banner = creating.or(snap_busy).or_else(|| self.flash.clone());
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(toolbar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .w(px(280.0))
-                            .h_full()
-                            .flex_none()
-                            .border_r_1()
-                            .border_color(theme.border)
-                            .bg(theme.sidebar)
-                            .overflow_hidden()
-                            .child(list),
-                    )
-                    .child(v_flex().flex_1().min_w_0().h_full().child(details).child(console)),
-            )
-            .when_some(banner, |d, b| {
-                d.child(div().px_3().py_1().border_t_1().border_color(theme.border).text_sm().text_color(theme.muted_foreground).child(b))
-            })
+fn describe(r: &Result<StopReason, String>) -> String {
+    match r {
+        Ok(StopReason::PowerOff) => "El invitado se apagó".into(),
+        Ok(StopReason::Reset) => "El invitado se reinició".into(),
+        Ok(StopReason::HostRequest) => "VM detenida".into(),
+        Ok(StopReason::DebugExit(c)) => format!("El invitado terminó con código {c}"),
+        Ok(StopReason::Error(e)) => format!("La VM se detuvo con un error: {e}"),
+        Err(e) => format!("No se pudo iniciar la VM: {e}"),
     }
 }
 
-fn human_bytes(b: u64) -> String {
+/// Why VMs cannot run on this PC, if they cannot.
+fn hypervisor_problem() -> Option<String> {
+    if std::env::args().any(|a| a == "--pretend-no-hypervisor") {
+        return Some("prueba".into());
+    }
+    hv::whp::Whp::new().err().map(|e| e.to_string())
+}
+
+pub(crate) fn human_bytes(b: u64) -> String {
     match b {
-        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64).replace(".0 ", " ").replace('.', ","),
         b if b >= 1 << 20 => format!("{} MB", b >> 20),
         b => format!("{} KB", b.div_ceil(1024)),
     }
@@ -1362,6 +1279,3 @@ fn read_disk_head(vm: &Vm, index: usize, n: usize) -> Option<Vec<u8>> {
     f.read_exact(&mut b).ok()?;
     Some(b)
 }
-
-#[allow(dead_code)]
-fn _assert_app(_: &App) {}

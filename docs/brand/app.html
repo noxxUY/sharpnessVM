@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharpnessVM, la app</title>
+<link rel="icon" href="svg/favicon.svg">
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--line);color:var(--text);font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:4px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 8px;white-space:nowrap}
+button:hover{background:var(--hover)}button:disabled{opacity:.45;cursor:default;background:none}
+button.go{background:var(--accent);color:var(--on_accent)}button.go:hover{background:var(--accent_hover)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+svg{display:block;fill:currentColor}.i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+main{max-width:828px;margin:auto;padding:24px}
+#themes{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:16px}#themes button{border:1px solid transparent;color:var(--text)}
+#themes button[aria-pressed=true]{background:var(--background);border-color:var(--field)}
+.win{background:var(--background);border-radius:8px;overflow:hidden;box-shadow:0 12px 32px #0004;margin-bottom:24px}
+.cap{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--panel);font-size:12px}.cap img{width:16px;height:16px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:5px 8px;background:var(--panel);border-bottom:1px solid var(--line);font-size:13px}
+.bar hr{width:1px;height:18px;margin:0 4px;border:0;background:var(--line)}
+.body{display:grid;grid-template-columns:220px 1fr;min-height:400px}
+#list{background:var(--panel);border-right:1px solid var(--line);padding:4px}
+#list button{width:100%;gap:8px;font-size:13px;margin-bottom:2px}#list button[aria-current=true]{background:var(--selected)}
+#list svg{width:16px;height:16px}#list svg [stroke],#pv svg [stroke]{stroke:currentColor}#list small{margin-left:auto;color:var(--muted);font-size:12px}
+.tabs{display:flex;gap:14px;padding:0 14px;border-bottom:1px solid var(--line)}
+.tabs button{padding:0;border-radius:0;color:var(--muted);font-size:13px;border-bottom:2px solid transparent}.tabs button:hover{background:none;color:var(--text)}
+.tabs [aria-selected=true]{color:var(--text);border-color:var(--accent)}
+.page{padding:16px}.det{display:flex;gap:16px;align-items:flex-start}.det>div:first-child{flex:1;min-width:0}
+h1{font-size:16px;font-weight:600;margin:0;line-height:1.3}.m{color:var(--muted);font-size:13px}
+dl{display:grid;grid-template-columns:104px 1fr;gap:6px 12px;margin:12px 0 0;font-size:13px}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+#pv{width:200px;height:150px;flex:none;padding:0;overflow:hidden;background:var(--panel);justify-content:center}#pv svg{width:40px;height:40px;color:var(--muted)}#pv img{width:100%;height:100%;object-fit:cover;object-position:bottom}
+.on{color:var(--on)}.paused{color:var(--warning)}.off{color:var(--muted)}
+.shot{display:block;width:100%;height:auto}
+@media(max-width:640px){main{padding:12px}.body{grid-template-columns:1fr}#list{border-right:0;border-bottom:1px solid var(--line)}.det{flex-direction:column}button{min-height:40px}.tabs button{min-height:40px}}
+</style>
+</head>
+<body>
+<main>
+<div id="themes" role="group" aria-label="Tema"></div>
+<section class="win" aria-label="Ventana principal">
+<div class="cap"><img src="svg/favicon.svg" alt="">SharpnessVM</div>
+<div class="bar"><button type="button" id="start" class="go"></button><button type="button" id="pause"></button><button type="button" id="stop"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"> <path d="M12 2v10" /> <path d="M18.4 6.6a9 9 0 1 1-12.77.04" /> </svg>Detener</button></div>
+<div class="body"><nav id="list" aria-label="Máquinas virtuales"></nav>
+<div><div class="tabs" role="tablist"><button type="button" role="tab" id="t0" aria-controls="p0">Detalles</button><button type="button" role="tab" id="t1" aria-controls="p1">Snapshots</button></div>
+<div class="page det" id="p0" role="tabpanel" aria-labelledby="t0"><div><h1 id="name"></h1><div class="m" id="state" role="status"></div><dl id="dl"></dl></div><button type="button" id="pv"></button></div>
+<div class="page m" id="p1" role="tabpanel" aria-labelledby="t1">Todavía no hay snapshots. Tomá uno antes de un cambio grande para poder volver a este punto.</div></div></div>
+</section>
+<section class="win" id="vm" aria-label="Ventana de la máquina"><img class="shot" src="../screenshots/app-vm.png" width="1024" height="830" alt="Ventana de escritorio-3d con el escritorio XFCE de Alpine Linux"></section>
+<section class="win" aria-label="Nueva máquina"><img class="shot" src="../screenshots/app-new.png" width="860" height="590" alt="Diálogo Nueva máquina virtual con Windows 11 elegido"></section>
+<section class="win" aria-label="Configuración"><img class="shot" src="../screenshots/app-settings.png" width="860" height="590" alt="Configuración de una máquina, sección Almacenamiento"></section>
+</main>
+<script>
+const PAL={"LIGHT":{"background":"#FFFFFF","panel":"#F6F7F7","hover":"#ECEEEE","line":"#DCDFDF","field":"#868C8C","text":"#1A1D1D","muted":"#5B6262","accent":"#1F2424","accent_hover":"#3A4141","on_accent":"#FFFFFF","selected":"#E1E5E5","on":"#0B7A53","warning":"#8A5A00","danger":"#C0322B","dark":false},"DARK":{"background":"#1B1D1F","panel":"#232628","hover":"#2E3235","line":"#363B3F","field":"#7B858C","text":"#ECEFF1","muted":"#A9B1B6","accent":"#ECEFF1","accent_hover":"#FFFFFF","on_accent":"#1B1D1F","selected":"#3A4044","on":"#5FD39A","warning":"#F2C14E","danger":"#F0857D","dark":true},"FOREST":{"background":"#0A1F1A","panel":"#0F2A23","hover":"#163A31","line":"#1D463B","field":"#5E8A7C","text":"#EEF7F2","muted":"#9DBDB0","accent":"#C4F7D2","accent_hover":"#DDFBE5","on_accent":"#0A1F1A","selected":"#00513F","on":"#C4F7D2","warning":"#F2C14E","danger":"#F59A92","dark":true},"MINT":{"background":"#F4FBF6","panel":"#E6F5EA","hover":"#D8EEDF","line":"#C2DFCC","field":"#5F8A74","text":"#0A1F1A","muted":"#45655A","accent":"#00513F","accent_hover":"#0B6B54","on_accent":"#FFFFFF","selected":"#C4F7D2","on":"#00704F","warning":"#805200","danger":"#B3261E","dark":false},"OCEAN":{"background":"#0E1824","panel":"#142131","hover":"#1D2E43","line":"#27394F","field":"#66809C","text":"#EAF1F8","muted":"#9DB1C6","accent":"#8CC4FF","accent_hover":"#B0D7FF","on_accent":"#0E1824","selected":"#1B426B","on":"#6FDBA8","warning":"#F2C14E","danger":"#F59A92","dark":true},"PLUM":{"background":"#1C1420","panel":"#261B2B","hover":"#34253B","line":"#412F49","field":"#8B7396","text":"#F5EEF7","muted":"#BBA8C3","accent":"#E9B8F5","accent_hover":"#F4D5FB","on_accent":"#1C1420","selected":"#56306A","on":"#7FDDAE","warning":"#F2C14E","danger":"#F59A92","dark":true}},MARK={"off": "<svg viewBox=\"-.6 -.6 17.2 17.2\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"#000\" stroke-width=\".9\" d=\"M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z\"/></svg>", "on": "<svg viewBox=\"-.6 -.6 17.2 17.2\" aria-hidden=\"true\"><path d=\"M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z\"/></svg>", "paused": "<svg viewBox=\"-.6 -.6 17.2 17.2\" aria-hidden=\"true\"><path d=\"M1 0L6 6V16L1 10ZM10 0L15 6V16L10 10Z\"/></svg>"},$=i=>document.getElementById(i),sys=matchMedia('(prefers-color-scheme: dark)');
+const TH=[['Como Windows'],['Claro','LIGHT'],['Oscuro','DARK'],['Bosque','FOREST'],['Menta','MINT'],['Océano','OCEAN'],['Ciruela','PLUM']];
+const ICO={play:'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"> <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" /> </svg>',pause:'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"> <rect x="14" y="3" width="5" height="18" rx="1" /> <rect x="5" y="3" width="5" height="18" rx="1" /> </svg>',show:'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"> <rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" /> </svg>'};
+const VMS=[{n:'alpine',d:['1024 MiB','2','1024 × 768','alpine-display.img (2.0 GB)'],s:'off'},{n:'escritorio-3d',d:['2048 MiB','4','1024 × 768, con 3D','disk0.img (6.0 GB)'],s:'on'},{n:'pruebas',d:['1024 MiB','2','1024 × 768','alpine-display.img (2.0 GB)'],s:'off'}];
+const ST={off:'Detenida',on:'En ejecución',paused:'En pausa'};let th=0,cur=1,tab=0;
+function theme(){const p=PAL[TH[th][1]||(sys.matches?'DARK':'LIGHT')],r=document.documentElement;for(const k in p)if(k!='dark')r.style.setProperty('--'+k,p[k]);r.style.colorScheme=p.dark?'dark':'light';[...$('themes').children].forEach((b,i)=>b.setAttribute('aria-pressed',i==th))}
+TH.forEach(([l],i)=>{const b=document.createElement('button');b.type='button';b.textContent=l;b.onclick=()=>{th=i;theme()};$('themes').append(b)});sys.onchange=theme;
+VMS.forEach((v,i)=>{const b=document.createElement('button');b.type='button';b.onclick=()=>{cur=i;draw()};b.ondblclick=()=>$('start').click();$('list').append(b)});
+function draw(){const v=VMS[cur],on=v.s!='off';
+VMS.forEach((x,i)=>{const b=$('list').children[i];b.setAttribute('aria-current',i==cur);b.innerHTML=`<span class="${x.s}">${MARK[x.s]}</span>${x.n}${x.s=='paused'?'<small>En pausa</small>':''}`});
+$('start').innerHTML=on?ICO.show+'Mostrar':ICO.play+'Iniciar';$('pause').innerHTML=v.s=='paused'?ICO.play+'Reanudar':ICO.pause+'Pausar';$('pause').disabled=$('stop').disabled=!on;
+$('name').textContent=v.n;$('state').textContent=ST[v.s];$('dl').innerHTML=['Memoria','Procesadores','Pantalla','Disco'].map((k,i)=>`<dt>${k}</dt><dd>${v.d[i]}</dd>`).join('');
+const desk=on&&cur==1;$('pv').innerHTML=desk?'<img src="../screenshots/app-vm.png" alt="Vista previa de la pantalla">':MARK[v.s];$('pv').setAttribute('aria-label',on?'Mostrar la ventana de '+v.n:'Sin vista previa');$('pv').disabled=!on;
+$('vm').hidden=!desk;[0,1].forEach(i=>{$('t'+i).setAttribute('aria-selected',i==tab);$('p'+i).hidden=i!=tab})}
+$('start').onclick=()=>{const v=VMS[cur];if(v.s=='off')v.s='on';draw();if(cur==1)$('vm').scrollIntoView({block:'nearest'})};$('pv').onclick=()=>$('start').click();
+$('pause').onclick=()=>{const v=VMS[cur];v.s=v.s=='on'?'paused':'on';draw()};$('stop').onclick=()=>{VMS[cur].s='off';draw()};
+[0,1].forEach(i=>$('t'+i).onclick=()=>{tab=i;draw()});theme();draw();
+</script>
+</body>
+</html>

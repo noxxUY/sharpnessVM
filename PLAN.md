@@ -1,6 +1,6 @@
 # SharpnessVM: plan de la semana
 
-Virtualizador para Windows 11 escrito en Rust, al estilo de VirtualBox o VMware, con firmware UEFI propio. Plan acordado el 2026-12-15 en una sesión de preguntas y respuestas.
+Virtualizador para Windows 11 escrito en Rust, al estilo de VirtualBox o VMware, con firmware UEFI propio. Plan acordado el 2026-12-15 en una sesión de preguntas y respuestas. Lo que sigue (VMs para agentes de IA, con MCP) está en `docs/plan-agentes.md`.
 
 ## Objetivo de la semana
 

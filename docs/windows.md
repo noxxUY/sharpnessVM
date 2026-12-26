@@ -4,6 +4,8 @@ Works with devices Windows has drivers for in the box (`docs/platform.md`, "Gues
 
 ## Installing
 
+In the app: **Nueva**, **Windows 11**, choose the ISO. It creates the disk and the answers ISO by itself. By hand:
+
 ```
 fsutil file createnew disk0.img 0 & fsutil sparse setflag disk0.img     (then grow it to 64 GiB; it takes only what Windows writes)
 sharpnessvm run --mem 4G --cpus 4 --sata disk0.img --cdrom Win11.iso --cdrom answers.iso

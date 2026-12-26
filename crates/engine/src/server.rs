@@ -1,0 +1,387 @@
+//! The engine's side: runs one VM and serves its clients.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use devices::StopReason;
+use devices::display::FbMemory;
+
+use crate::machine::{self, Handles};
+use crate::pipe::{Listener, Pipe};
+use crate::proto::{Cursor, Exit, FromEngine, Picture, ToEngine, VERSION};
+
+/// Messages of the engine, in the VM directory.
+pub const LOG_FILE: &str = "engine.log";
+/// Console output kept for clients that come later.
+const SERIAL_LOG: usize = 256 * 1024;
+/// Messages waiting for a client; one that falls further behind is dropped.
+const QUEUE: usize = 4096;
+/// How often the screen is looked at.
+const POLL: Duration = Duration::from_millis(3);
+/// Pictures a client may hold at a time: the one it shows, one it is copying and the next.
+const MAX_HOLDS: usize = 3;
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Slot {
+    id: u64,
+    tx: SyncSender<FromEngine>,
+    pipe: Arc<Pipe>,
+}
+
+#[derive(Default)]
+struct State {
+    clients: Vec<Slot>,
+    next_id: u64,
+    serial: VecDeque<u8>,
+    machine: Option<(u32, Handles)>,
+    epochs: u32,
+    /// Asked to stop, maybe before there was a machine.
+    stop: bool,
+    exit: Option<Exit>,
+}
+
+impl State {
+    fn broadcast(&mut self, m: &FromEngine) {
+        self.clients.retain(|c| {
+            let ok = c.tx.try_send(m.clone()).is_ok();
+            if !ok {
+                c.pipe.shutdown();
+            }
+            ok
+        });
+    }
+}
+
+/// Everything clients see goes through this lock, so a new one gets the past and the future without gap or overlap.
+struct Hub {
+    hello: FromEngine,
+    state: Mutex<State>,
+}
+
+impl Hub {
+    fn new(name: &str, dir: &Path) -> Self {
+        let hello = FromEngine::Hello { version: VERSION, name: name.into(), dir: dir.to_string_lossy().into_owned() };
+        Self { hello, state: Mutex::default() }
+    }
+
+    fn serial(&self, bytes: &[u8]) {
+        let mut s = self.state.lock().unwrap();
+        s.serial.extend(bytes);
+        let extra = s.serial.len().saturating_sub(SERIAL_LOG);
+        s.serial.drain(..extra);
+        s.broadcast(&FromEngine::Serial(bytes.to_vec()));
+    }
+
+    fn ready(&self, h: Handles) {
+        let mut s = self.state.lock().unwrap();
+        if s.stop {
+            h.control.request_stop(StopReason::HostRequest);
+        }
+        s.epochs += 1;
+        let epoch = s.epochs;
+        s.broadcast(&FromEngine::Ready { epoch, display: h.display.is_some(), pointer: h.pointer.is_some() });
+        s.machine = Some((epoch, h));
+    }
+
+    fn exited(&self, exit: Exit) {
+        let mut s = self.state.lock().unwrap();
+        s.machine = None;
+        s.broadcast(&FromEngine::Exited(exit.clone()));
+        s.exit = Some(exit);
+    }
+
+    fn attach(&self, pipe: &Arc<Pipe>) -> (u64, SyncSender<FromEngine>, Receiver<FromEngine>) {
+        let (tx, rx) = sync_channel(QUEUE);
+        let mut s = self.state.lock().unwrap();
+        let mut past = vec![self.hello.clone()];
+        if let Some((epoch, h)) = &s.machine {
+            past.push(FromEngine::Ready { epoch: *epoch, display: h.display.is_some(), pointer: h.pointer.is_some() });
+            past.push(FromEngine::Paused(h.control.is_paused()));
+        }
+        past.push(FromEngine::Serial(s.serial.iter().copied().collect()));
+        past.extend(s.exit.clone().map(FromEngine::Exited));
+        for m in past {
+            let _ = tx.try_send(m);
+        }
+        s.next_id += 1;
+        let id = s.next_id;
+        s.clients.push(Slot { id, tx: tx.clone(), pipe: pipe.clone() });
+        (id, tx, rx)
+    }
+
+    fn detach(&self, id: u64) {
+        self.state.lock().unwrap().clients.retain(|c| c.id != id);
+    }
+
+    fn machine(&self) -> Option<(u32, Handles)> {
+        self.state.lock().unwrap().machine.clone()
+    }
+
+    fn handle(&self, m: ToEngine, reply: &SyncSender<FromEngine>) {
+        if m == ToEngine::Stop {
+            self.state.lock().unwrap().stop = true;
+        }
+        let Some((_, h)) = self.machine() else {
+            if let ToEngine::Pause { id } = m {
+                let _ = reply.try_send(FromEngine::PauseDone { id, ok: false });
+            }
+            return;
+        };
+        match m {
+            ToEngine::Key { code, extended, down } => h.ps2.key(code, extended, down),
+            ToEngine::PointerAbs { x, y } => h.pointer.iter().for_each(|p| p.abs(x, y)),
+            ToEngine::PointerButtons(b) => h.pointer.iter().for_each(|p| p.buttons(b)),
+            ToEngine::PointerWheel(d) => h.pointer.iter().for_each(|p| p.wheel(d)),
+            ToEngine::Serial(b) => h.input.push(&b),
+            ToEngine::Pause { id } => {
+                let was = h.control.is_paused();
+                let ok = h.control.pause(PAUSE_TIMEOUT);
+                if !ok && !was {
+                    h.control.resume();
+                }
+                self.state.lock().unwrap().broadcast(&FromEngine::Paused(h.control.is_paused()));
+                let _ = reply.try_send(FromEngine::PauseDone { id, ok });
+            }
+            ToEngine::Resume => {
+                h.control.resume();
+                self.state.lock().unwrap().broadcast(&FromEngine::Paused(false));
+            }
+            ToEngine::Stop => h.control.request_stop(StopReason::HostRequest),
+            ToEngine::Reset => h.control.request_stop(StopReason::Reset),
+            ToEngine::Hello { .. } | ToEngine::ScreenDone { .. } => {}
+        }
+    }
+}
+
+struct SerialSink(Arc<Hub>);
+
+impl Write for SerialSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.serial(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Counts a client from its connection to its end, also if its thread panics.
+struct Counted(Arc<AtomicU64>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Runs the VM in `dir` until it stops. Fails right away if it already has an engine.
+pub fn run(dir: &Path) -> Result<()> {
+    let dir = std::path::absolute(dir)?;
+    // First of all: whoever started this process waits for the pipe, and hears about any later error over it.
+    let mut listener = Listener::new(&crate::vm_pipe(&dir)).context("the VM is already running")?;
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let hub = Arc::new(Hub::new(&name, &dir));
+    let (now, ever) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    thread::Builder::new().name("clients".into()).spawn({
+        let (hub, now, ever) = (hub.clone(), now.clone(), ever.clone());
+        move || {
+            loop {
+                match listener.accept() {
+                    Ok(pipe) => {
+                        now.fetch_add(1, Ordering::SeqCst);
+                        ever.store(true, Ordering::SeqCst);
+                        let (hub, counted) = (hub.clone(), Counted(now.clone()));
+                        thread::spawn(move || {
+                            serve(&hub, Arc::new(pipe));
+                            drop(counted);
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("a client could not connect: {e}");
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        }
+    })?;
+    let root = dir.parent().context("the VM directory has no parent")?;
+    let result = library::Library::new(root)
+        .load(&name)
+        .and_then(|vm| machine::run(&vm, || Box::new(SerialSink(hub.clone())), |h| hub.ready(h)));
+    log::info!("the VM ended: {result:?}");
+    hub.exited(result.map_err(|e| format!("{e:#}")).into());
+    // Clients leave when they hear it. One that never came (a very fast failure) gets some time to do so.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(if ever.load(Ordering::SeqCst) { 3 } else { 10 })
+        && (now.load(Ordering::SeqCst) > 0 || !ever.load(Ordering::SeqCst))
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// Talks to one client until it leaves.
+fn serve(hub: &Arc<Hub>, pipe: Arc<Pipe>) {
+    let (id, tx, rx) = hub.attach(&pipe);
+    let writer = thread::spawn({
+        let pipe = pipe.clone();
+        move || {
+            for m in rx {
+                if pipe.send(&m).is_err() {
+                    pipe.shutdown();
+                    break;
+                }
+            }
+        }
+    });
+    let hello = pipe.receive::<ToEngine>(Some(Duration::from_secs(5)));
+    if matches!(hello, Ok(ToEngine::Hello { version: VERSION })) {
+        let gone = Arc::new(AtomicBool::new(false));
+        let holds = Arc::new(Mutex::new(HashMap::new()));
+        let screen = thread::spawn({
+            let (hub, tx, gone, holds) = (hub.clone(), tx.clone(), gone.clone(), holds.clone());
+            move || watch_screen(&hub, &tx, &gone, &holds)
+        });
+        while let Ok(m) = pipe.receive::<ToEngine>(None) {
+            match m {
+                ToEngine::ScreenDone { hold } => drop(holds.lock().unwrap().remove(&hold)),
+                m => hub.handle(m, &tx),
+            }
+        }
+        gone.store(true, Ordering::SeqCst);
+        let _ = screen.join();
+    }
+    hub.detach(id);
+    drop(tx);
+    pipe.shutdown();
+    let _ = writer.join();
+}
+
+/// Tells a client about every change of the screen until it leaves.
+fn watch_screen(hub: &Hub, tx: &SyncSender<FromEngine>, gone: &AtomicBool, holds: &Mutex<HashMap<u64, Arc<FbMemory>>>) {
+    let mut seen_epoch = 0;
+    let mut last = None;
+    let mut cursor: Option<(u64, i32, i32)> = None;
+    let mut accelerator = None;
+    let mut next_hold = 0;
+    while !gone.load(Ordering::SeqCst) {
+        thread::sleep(POLL);
+        let Some((epoch, display)) = hub.machine().and_then(|(e, h)| Some((e, h.display?))) else { continue };
+        if epoch != seen_epoch {
+            (seen_epoch, last, cursor, accelerator) = (epoch, None, None, None);
+        }
+        // Read before the picture: if a newer one comes in between, the next round sends it again.
+        let now = (display.generation(), display.frame());
+        if last != Some(now) && holds.lock().unwrap().len() < MAX_HOLDS {
+            let picture = display.scanout().map(|s| {
+                next_hold += 1;
+                holds.lock().unwrap().insert(next_hold, s.memory().clone());
+                let map = s.memory().mapping();
+                Picture {
+                    hold: next_hold,
+                    section: map.name().into(),
+                    size: map.size() as u64,
+                    offset: s.offset() as u64,
+                    width: s.mode.width,
+                    height: s.mode.height,
+                    stride: s.mode.stride,
+                }
+            });
+            let hold = picture.as_ref().map(|p| p.hold);
+            if tx.try_send(FromEngine::Screen { epoch, generation: now.0, frame: now.1, picture }).is_ok() {
+                last = Some(now);
+            } else if let Some(h) = hold {
+                holds.lock().unwrap().remove(&h);
+            }
+        }
+        let c = display.cursor();
+        let at = c.as_ref().map(|c| (c.generation, c.x, c.y));
+        if at != cursor {
+            let message = match (&c, cursor) {
+                (Some(c), Some((generation, ..))) if generation == c.generation => FromEngine::CursorMoved { epoch, x: c.x, y: c.y },
+                _ => FromEngine::Cursor {
+                    epoch,
+                    cursor: c.map(|c| Cursor {
+                        generation: c.generation,
+                        width: c.width,
+                        height: c.height,
+                        hot_x: c.hot_x,
+                        hot_y: c.hot_y,
+                        x: c.x,
+                        y: c.y,
+                        pixels: c.pixels.to_vec(),
+                    }),
+                },
+            };
+            if tx.try_send(message).is_ok() {
+                cursor = at;
+            }
+        }
+        let name = display.accelerator();
+        if name != accelerator && tx.try_send(FromEngine::Accelerator { epoch, name: name.clone() }).is_ok() {
+            accelerator = name;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_hub(name: &str) -> (Arc<Hub>, crate::pipe::Pipe, thread::JoinHandle<()>) {
+        let pipe = format!("sharpnessvm-test-{name}-{}", std::process::id());
+        let mut l = Listener::new(&pipe).unwrap();
+        let hub = Arc::new(Hub::new("prueba", Path::new("C:\\x")));
+        hub.serial(b"antes ");
+        let client = Pipe::connect(&pipe).unwrap();
+        let server = l.accept().unwrap();
+        let t = thread::spawn({
+            let hub = hub.clone();
+            move || serve(&hub, Arc::new(server))
+        });
+        (hub, client, t)
+    }
+
+    #[test]
+    fn a_late_client_gets_the_past_and_the_end() {
+        let (hub, c, t) = test_hub("late");
+        c.send(&ToEngine::Hello { version: VERSION }).unwrap();
+        assert!(matches!(c.receive(None).unwrap(), FromEngine::Hello { name, .. } if name == "prueba"));
+        assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::Serial(b"antes ".to_vec()));
+        hub.serial(b"despues");
+        assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::Serial(b"despues".to_vec()));
+        c.send(&ToEngine::Pause { id: 7 }).unwrap();
+        assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::PauseDone { id: 7, ok: false }, "there is no machine to pause");
+        hub.exited(Exit::PowerOff);
+        assert_eq!(c.receive::<FromEngine>(None).unwrap(), FromEngine::Exited(Exit::PowerOff));
+        drop(c);
+        t.join().unwrap();
+        assert!(hub.state.lock().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn another_version_is_turned_away() {
+        let (_hub, c, t) = test_hub("version");
+        c.send(&ToEngine::Hello { version: VERSION + 1 }).unwrap();
+        t.join().unwrap();
+        while c.receive::<FromEngine>(Some(Duration::from_secs(1))).is_ok() {}
+    }
+
+    #[test]
+    fn a_client_that_does_not_read_is_dropped_and_the_log_stays_small() {
+        let (hub, _c, t) = test_hub("stuck");
+        for _ in 0..QUEUE * 2 {
+            hub.serial(&[b'x'; 1000]);
+        }
+        assert!(hub.state.lock().unwrap().clients.is_empty());
+        assert_eq!(hub.state.lock().unwrap().serial.len(), SERIAL_LOG);
+        t.join().unwrap();
+    }
+}

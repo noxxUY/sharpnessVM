@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>README de SharpnessVM, vista previa</title>
+<link rel="icon" href="svg/favicon.svg">
+<style>
+:root{--bg:#fff;--fg:#1f2328;--soft:#59636e;--line:#d1d9e0;--code:#f6f8fa;--link:#0969da}
+[data-theme=dark]{--bg:#0d1117;--fg:#f0f6fc;--soft:#9198a1;--line:#3d444d;--code:#151b23;--link:#4493f8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}
+.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;max-width:1012px;margin:0 auto;padding:16px}
+.bar p{margin:0;color:var(--soft)}
+button{font:inherit;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:6px;background:var(--code);color:var(--fg);cursor:pointer}
+button:hover{border-color:var(--soft)}button:active{background:var(--line)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+main{max-width:1012px;margin:0 auto 64px;padding:32px;border:1px solid var(--line);border-radius:6px}
+h2{margin:32px 0 16px;padding-bottom:.3em;border-bottom:1px solid var(--line);font-size:24px;line-height:1.25}
+p,.t,pre{margin:0 0 16px}
+img{max-width:100%;height:auto;vertical-align:middle}
+a,.lnk{color:var(--link)}
+code{font:85% ui-monospace,Consolas,monospace;background:var(--code);padding:.2em .4em;border-radius:6px}
+pre{background:var(--code);padding:16px;border-radius:6px;overflow:auto}pre code{padding:0;background:none}
+.t{overflow-x:auto}table{border-collapse:collapse}
+th,td{padding:6px 13px;border:1px solid var(--line);text-align:left;vertical-align:top}
+thead:not(:has(th:not(:empty))){display:none}
+[data-theme=light] .d,[data-theme=dark] .l{display:none}
+@media(max-width:600px){main{padding:16px;border-width:1px 0;border-radius:0}}
+</style>
+</head>
+<body>
+<header class="bar"><p>Así se vería el README en GitHub</p><button type="button" id="t">Ver en tema oscuro</button></header>
+<main>
+<h1 style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">SharpnessVM</h1>
+<p align="center">
+  <img src="png/banner.png" alt="SharpnessVM: máquinas virtuales para Windows 11, escritas en Rust de punta a punta">
+</p>
+
+<p align="center">
+  <a href="#inicio-rápido">Inicio rápido</a> ·
+  <a href="#qué-hace-hoy">Qué hace hoy</a> ·
+  <a href="#rendimiento">Rendimiento</a> ·
+  <a href="#cómo-está-hecho">Cómo está hecho</a> ·
+  <a href="#documentación">Documentación</a>
+</p>
+
+<p>SharpnessVM corre Linux en una ventana de Windows 11. El monitor de máquinas virtuales, el firmware UEFI, los dispositivos y la app son código propio en Rust. La virtualización del procesador la pone Windows Hypervisor Platform, así que convive con Hyper-V.</p>
+<p align="center">
+  <img src="../screenshots/app-light.png" class="l" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida"><img src="../screenshots/app-dark.png" class="d" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
+</p>
+
+<p>Cada máquina encendida se abre en su propia ventana:</p>
+<p align="center">
+  <img src="../screenshots/app-vm.png" width="780" alt="Ventana de una máquina con el escritorio XFCE de Alpine Linux, y arriba una barra con pausar, detener, snapshot, consola y pantalla completa">
+</p>
+
+<h2 id="rendimiento">Rendimiento</h2>
+<p><img src="svg/bench-light.svg" class="l" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0"><img src="svg/bench-dark.svg" class="d" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0"></p>
+<p>Medido el 16/12/2026 en un Ryzen 5 7600 con Hyper-V activo, con la misma imagen de Alpine en las dos VMs. En esa PC VirtualBox también corre sobre el hypervisor de Windows. Las pruebas de disco usan la caché de Windows en los dos casos. CPU, memoria y red son un empate. Método, tablas completas y datos crudos: <span class="lnk">bench/RESULTS.md</span>.</p>
+<h2 id="inicio-rápido">Inicio rápido</h2>
+<p>Necesitás Windows 11 con <strong>Windows Hypervisor Platform</strong> habilitado, Rust estable (MSVC) y el target <code>x86_64-unknown-none</code>. Para compilar la app en release también hace falta <code>fxc.exe</code>, que viene con el Windows SDK.</p>
+<pre><code class="language-powershell"># 1. Firmware UEFI (una sola vez)
+cd crates\firmware; cargo xtask; cd ..\..
+
+# 2. Disco con Alpine Linux
+cargo run --release -p disk --bin sharpnessvm-disk -- alpine-image --out vms\alpine.img
+
+# 3. Arrancar en esta terminal (Ctrl+A y después X para detener)
+cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 4
+</code></pre>
+<p>Para usar la app con ventana:</p>
+<pre><code class="language-powershell">cargo run --release -p gui
+</code></pre>
+<p>Si algo no arranca, <code>cargo run --release -p sharpnessvm -- check</code> te dice si Windows Hypervisor Platform está habilitado.</p>
+<details>
+<summary>Opciones de <code>run</code> y variables de entorno</summary>
+<div class="t"><table>
+<thead>
+<tr>
+<th>Opción</th>
+<th>Para qué</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--boot-timeout &lt;ms&gt;</code></td>
+<td>Cuánto espera el menú de arranque</td>
+</tr>
+<tr>
+<td><code>--read-only</code></td>
+<td>No escribir en el disco</td>
+</tr>
+<tr>
+<td><code>--no-display</code></td>
+<td>Sin placa de video (el teclado PS/2 queda)</td>
+</tr>
+<tr>
+<td><code>--gpu</code></td>
+<td>Aceleración 3D</td>
+</tr>
+<tr>
+<td><code>--doorbells</code>, <code>--no-enlightenments</code></td>
+<td>Ajustes del hypervisor, para medir</td>
+</tr>
+<tr>
+<td><code>--debugcon &lt;archivo&gt;</code></td>
+<td>Guardar los mensajes del firmware</td>
+</tr>
+<tr>
+<td><code>SHARPNESSVM_STATS=1</code></td>
+<td>Estadísticas de la CPU virtual al terminar</td>
+</tr>
+<tr>
+<td><code>SHARPNESSVM_HOME</code></td>
+<td>Otra carpeta para las máquinas de la app (por defecto, <code>%USERPROFILE%\SharpnessVM</code>)</td>
+</tr>
+<tr>
+<td><code>GPUI_FXC_PATH</code></td>
+<td>Dónde está <code>fxc.exe</code>, si no se encuentra al compilar la app</td>
+</tr>
+</tbody>
+</table></div>
+</details>
+<h2 id="qué-hace-hoy">Qué hace hoy</h2>
+<div class="t"><table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Pantalla y teclado</strong></td>
+<td>Una ventana por máquina, de 640×480 a 2560×1440, o en pantalla completa. El mouse funciona sin captura; el teclado capturado incluye Alt+Tab y la tecla Windows. Ctrl derecho lo suelta.</td>
+</tr>
+<tr>
+<td><strong>Aceleración 3D</strong></td>
+<td>OpenGL de Linux sobre la placa de video de la PC, con virtio-gpu y Mesa. Sin Vulkan. Probada solo en NVIDIA.</td>
+</tr>
+<tr>
+<td><strong>Snapshots</strong></td>
+<td>Copias con nombre de los discos, incluso con la VM encendida. Guardan los discos, no la memoria. Se restauran con la VM apagada.</td>
+</tr>
+<tr>
+<td><strong>Pausar y reanudar</strong></td>
+<td>Congela las CPU y el reloj del invitado: la pausa no cuenta como tiempo perdido.</td>
+</tr>
+<tr>
+<td><strong>Red</strong></td>
+<td>Salida a internet por NAT, sin instalar drivers en Windows.</td>
+</tr>
+<tr>
+<td><strong>Menú de arranque</strong></td>
+<td>Elegís la entrada desde la pantalla o desde la consola serie.</td>
+</tr>
+<tr>
+<td><strong>Temas</strong></td>
+<td>Claro u oscuro según Windows, y además Bosque, Menta, Océano y Ciruela.</td>
+</tr>
+<tr>
+<td><strong>Terminal</strong></td>
+<td>Las VMs también corren sin ventana, con <code>sharpnessvm run</code>.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Por ahora el invitado probado es Alpine Linux.</p>
+<h2 id="cómo-está-hecho">Cómo está hecho</h2>
+<div class="t"><table>
+<thead>
+<tr>
+<th>Crate</th>
+<th>Qué hace</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>crates/hv</code></td>
+<td>Abstracción del hypervisor y backend para WHP</td>
+</tr>
+<tr>
+<td><code>crates/vmm</code></td>
+<td>Construye la máquina y corre las CPU virtuales</td>
+</tr>
+<tr>
+<td><code>crates/devices</code></td>
+<td>Serie, PCI, virtio, pantalla, teclado y relojes</td>
+</tr>
+<tr>
+<td><code>crates/gpu</code></td>
+<td>Placa de video virtio-gpu</td>
+</tr>
+<tr>
+<td><code>crates/virgl</code>, <code>crates/tgsi</code></td>
+<td>OpenGL del invitado sobre la GPU de la PC</td>
+</tr>
+<tr>
+<td><code>crates/firmware</code></td>
+<td>Firmware UEFI <code>no_std</code>, del vector de reset a Linux</td>
+</tr>
+<tr>
+<td><code>crates/acpi</code></td>
+<td>Tablas ACPI, compartidas con el firmware</td>
+</tr>
+<tr>
+<td><code>crates/disk</code></td>
+<td>Imágenes de disco y descarga de Alpine</td>
+</tr>
+<tr>
+<td><code>crates/net</code></td>
+<td>Red virtio con NAT en modo usuario</td>
+</tr>
+<tr>
+<td><code>crates/library</code></td>
+<td>Definiciones de las VMs (<code>vm.toml</code>)</td>
+</tr>
+<tr>
+<td><code>crates/gui</code></td>
+<td>La app, con GPUI</td>
+</tr>
+<tr>
+<td><code>crates/cli</code></td>
+<td>El comando <code>sharpnessvm</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="documentación">Documentación</h2>
+<div class="t"><table>
+<thead>
+<tr>
+<th>Quiero</th>
+<th>Leer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Entender la máquina virtual por dentro</td>
+<td><span class="lnk">docs/platform.md</span></td>
+</tr>
+<tr>
+<td>Saber cómo funciona la app</td>
+<td><span class="lnk">docs/gui.md</span></td>
+</tr>
+<tr>
+<td>Saber cómo funciona la aceleración 3D</td>
+<td><span class="lnk">docs/gpu.md</span></td>
+</tr>
+<tr>
+<td>Repetir el benchmark</td>
+<td><span class="lnk">bench/README.md</span></td>
+</tr>
+<tr>
+<td>Ver el plan y lo que sigue</td>
+<td><span class="lnk">PLAN.md</span></td>
+</tr>
+</tbody>
+</table></div>
+</main>
+<script>
+const b=document.getElementById('t'),r=document.documentElement
+b.onclick=()=>{const d=r.dataset.theme==='light';r.dataset.theme=d?'dark':'light';b.textContent=d?'Ver en tema claro':'Ver en tema oscuro'}
+</script>
+</body></html>

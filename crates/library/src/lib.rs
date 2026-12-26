@@ -3,9 +3,12 @@
 use std::path::{Path, PathBuf};
 
 pub mod snapshot;
+pub mod windows;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+
+use snapshot::copy_sparse;
 
 pub const VM_FILE: &str = "vm.toml";
 pub const FIRMWARE_FILE: &str = "sharpnessvm-fw.bin";
@@ -56,6 +59,53 @@ pub struct VmConfig {
     /// 3D acceleration (virtio-gpu). The guest needs the `virtio-gpu` driver, so it is off unless asked for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gpu: bool,
+    /// Paravirtual clock and timers of Hyper-V. Only worth turning off for a guest that misbehaves with them.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enlightenments: bool,
+    /// Sound card, heard on this PC.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub sound: bool,
+    /// Lets the guest run virtual machines of its own (WSL2, Docker). Not every PC can.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
+    #[serde(default, skip_serializing_if = "NetConfig::is_default")]
+    pub net: NetConfig,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// The network card of the VM: internet through NAT.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetConfig {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<PortForward>,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        Self { enabled: true, forwards: vec![] }
+    }
+}
+
+impl NetConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// TCP connections to `127.0.0.1:host` on this PC reach port `guest` of the VM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortForward {
+    pub host: u16,
+    pub guest: u16,
 }
 
 impl VmConfig {
@@ -72,7 +122,7 @@ impl VmConfig {
     }
 
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false }
+        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, nested: false, net: NetConfig::default() }
     }
 }
 
@@ -137,6 +187,10 @@ fn validate(c: &VmConfig) -> Result<()> {
     ensure!(c.memory_mib >= 16, "la memoria mínima es 16 MiB");
     ensure!((1..=64).contains(&c.cpus), "la cantidad de CPUs tiene que estar entre 1 y 64");
     c.resolution()?;
+    for (i, f) in c.net.forwards.iter().enumerate() {
+        ensure!(f.host != 0 && f.guest != 0, "los puertos van de 1 a 65535");
+        ensure!(!c.net.forwards[..i].iter().any(|g| g.host == f.host), "el puerto {} de esta PC está repetido", f.host);
+    }
     Ok(())
 }
 
@@ -161,13 +215,43 @@ pub struct NewVm {
     pub name: String,
     pub memory_mib: u64,
     pub cpus: u32,
-    /// Create an Alpine boot disk (downloads Alpine on first use).
-    pub alpine_disk: bool,
+    pub source: Source,
+    /// Size of the new disk; not used by `Source::Image` and `Source::Empty`.
     pub disk_size_mib: u64,
     /// Screen size, `None` = the default (1024x768).
     pub resolution: Option<(u32, u32)>,
     /// 3D acceleration, see [`VmConfig::gpu`].
     pub gpu: bool,
+}
+
+/// What a new VM starts with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A disk with Alpine Linux ready to boot (downloaded the first time).
+    Alpine,
+    /// An empty SATA disk and the installer of Windows 11, see [`windows::write_answers_iso`].
+    Windows { iso: PathBuf, unattended: bool },
+    /// An empty disk and an installer.
+    Iso(PathBuf),
+    /// A raw disk image, used where it is.
+    Image(PathBuf),
+    /// No disks.
+    Empty,
+}
+
+/// Refuses the formats of other programs: a disk here is a raw image.
+pub fn check_disk_image(path: &Path) -> Result<()> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).with_context(|| format!("no se pudo abrir {}", path.display()))?;
+    let mut head = [0; 0x44];
+    let n = f.read(&mut head)?;
+    let len = f.metadata()?.len();
+    let other = [(&b"QFI\xfb"[..], 0, "QCOW2"), (b"vhdxfile", 0, "VHDX"), (b"KDMV", 0, "VMDK"), (b"# Disk Descriptor", 0, "VMDK"), (b"conectix", 0, "VHD"), (b"\x7f\x10\xda\xbe", 0x40, "VDI")];
+    if let Some((_, _, format)) = other.iter().find(|(magic, at, _)| n >= at + magic.len() && head[*at..].starts_with(magic)) {
+        bail!("{} es un disco {format}; solo se pueden usar imágenes crudas (.img, .raw)", path.display());
+    }
+    ensure!(len > 0 && len % 512 == 0, "{} no es una imagen de disco", path.display());
+    Ok(())
 }
 
 pub struct Library {
@@ -223,8 +307,7 @@ impl Library {
         vm.save()
     }
 
-    /// Creates the VM directory and `vm.toml`; with `alpine_disk`, also downloads Alpine
-    /// (cached) and builds a bootable GPT/FAT disk. `progress` receives status lines.
+    /// Creates the VM directory with its disks (see [`Source`]) and `vm.toml`. `progress` receives status lines.
     pub fn create(&self, opts: NewVm, progress: &mut dyn FnMut(&str)) -> Result<Vm> {
         let mut config = VmConfig::new(opts.name.clone());
         config.memory_mib = opts.memory_mib;
@@ -238,18 +321,46 @@ impl Library {
         }
         std::fs::create_dir_all(&dir)?;
         let result = (|| -> Result<Vm> {
-            if opts.alpine_disk {
-                ensure!(opts.disk_size_mib >= 512, "el disco tiene que ser de al menos 512 MiB");
-                progress("Descargando Alpine Linux (si hace falta)…");
-                let alpine = disk::fetch_alpine(self.cache_dir(), None)?;
-                progress("Creando el disco de arranque…");
-                let mut spec = disk::BootDiskSpec::new(dir.join("disk0.img"), opts.disk_size_mib << 20);
-                spec.kernel = Some(alpine.join("vmlinuz-virt"));
-                spec.initrd = Some(alpine.join("initramfs-virt"));
-                spec.modloop = Some(alpine.join("modloop-virt"));
-                spec.cmdline = ALPINE_CMDLINE.into();
-                disk::create_boot_disk(&spec)?;
-                config.disks.push(DiskEntry { path: "disk0.img".into(), read_only: false, bus: DiskBus::Virtio });
+            let mut new_disk = |bus| -> Result<()> {
+                ensure!((1..=8 << 20).contains(&opts.disk_size_mib), "el disco tiene que ser de entre 1 MiB y 8 TiB");
+                progress("Creando el disco…");
+                disk::RawImage::create_sparse(dir.join("disk0.img"), opts.disk_size_mib << 20)?;
+                config.disks.push(DiskEntry { path: "disk0.img".into(), read_only: false, bus });
+                Ok(())
+            };
+            let dvd = |path: PathBuf| DiskEntry { path, read_only: true, bus: DiskBus::Cdrom };
+            match &opts.source {
+                Source::Empty => {}
+                Source::Alpine => {
+                    ensure!(opts.disk_size_mib >= 512, "el disco tiene que ser de al menos 512 MiB");
+                    progress("Descargando Alpine Linux (si hace falta)…");
+                    let alpine = disk::fetch_alpine(self.cache_dir(), None)?;
+                    progress("Creando el disco de arranque…");
+                    let mut spec = disk::BootDiskSpec::new(dir.join("disk0.img"), opts.disk_size_mib << 20);
+                    spec.kernel = Some(alpine.join("vmlinuz-virt"));
+                    spec.initrd = Some(alpine.join("initramfs-virt"));
+                    spec.modloop = Some(alpine.join("modloop-virt"));
+                    spec.cmdline = ALPINE_CMDLINE.into();
+                    disk::create_boot_disk(&spec)?;
+                    config.disks.push(DiskEntry { path: "disk0.img".into(), read_only: false, bus: DiskBus::Virtio });
+                }
+                Source::Windows { iso, unattended } => {
+                    windows::check_iso(iso)?;
+                    ensure!(opts.disk_size_mib >= 52 << 10, "Windows 11 necesita un disco de al menos 52 GB");
+                    new_disk(DiskBus::Sata)?;
+                    windows::write_answers_iso(&dir.join("respuestas.iso"), *unattended)?;
+                    config.disks.push(dvd(iso.clone()));
+                    config.disks.push(dvd("respuestas.iso".into()));
+                }
+                Source::Iso(iso) => {
+                    windows::check_iso(iso)?;
+                    new_disk(DiskBus::Virtio)?;
+                    config.disks.push(dvd(iso.clone()));
+                }
+                Source::Image(path) => {
+                    check_disk_image(path)?;
+                    config.disks.push(DiskEntry { path: path.clone(), read_only: false, bus: DiskBus::Virtio });
+                }
             }
             let vm = Vm { dir: dir.clone(), config };
             vm.save()?;
@@ -259,6 +370,66 @@ impl Library {
             let _ = std::fs::remove_dir_all(&dir);
         }
         result
+    }
+
+    /// Saves `vm` under a new name, moving its directory. Disks given by absolute path stay where they are.
+    pub fn rename(&self, vm: &Vm, name: &str) -> Result<Vm> {
+        validate_name(name)?;
+        let dir = self.vm_dir(name);
+        // Changing only upper/lower case is the same directory on Windows.
+        ensure!(!dir.exists() || name.eq_ignore_ascii_case(&vm.config.name), "ya existe una VM llamada «{name}»");
+        let mut new = Vm { dir: vm.dir.clone(), config: vm.config.clone() };
+        new.config.name = name.to_string();
+        validate(&new.config)?;
+        std::fs::rename(&vm.dir, &dir).with_context(|| format!("renombrando {}", vm.dir.display()))?;
+        new.dir = dir;
+        if let Err(e) = new.save() {
+            let _ = std::fs::rename(&new.dir, &vm.dir);
+            return Err(e);
+        }
+        Ok(new)
+    }
+
+    /// Copies `vm` (which must be off) under a new name. Its own disks are copied, wherever they are; DVDs and
+    /// read-only disks outside its directory are shared. Snapshots stay with the original.
+    pub fn duplicate(&self, vm: &Vm, name: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<Vm> {
+        validate_name(name)?;
+        let dir = self.vm_dir(name);
+        ensure!(!dir.exists(), "ya existe una VM llamada «{name}»");
+        let mut new = Vm { dir: dir.clone(), config: VmConfig { name: name.to_string(), ..vm.config.clone() } };
+        std::fs::create_dir_all(&dir)?;
+        let result = (|| -> Result<()> {
+            let mut copies = Vec::new();
+            for (i, d) in vm.config.disks.iter().enumerate() {
+                let src = vm.resolve_disk(d);
+                if d.path.is_absolute() && (d.read_only || d.bus == DiskBus::Cdrom) {
+                    continue;
+                }
+                let ext = src.extension().map_or("img".into(), |e| e.to_string_lossy().into_owned());
+                let file = PathBuf::from(format!("disk{i}.{ext}"));
+                let len = std::fs::metadata(&src).with_context(|| format!("no se encontró el disco {}", src.display()))?.len();
+                new.config.disks[i].path = file.clone();
+                copies.push((src, dir.join(file), len));
+            }
+            let total = copies.iter().map(|c| c.2).sum();
+            let mut done = 0;
+            for (src, dst, len) in copies {
+                copy_sparse(&src, &dst, &mut |n| progress(done + n, total))?;
+                done += len;
+            }
+            new.save()
+        })();
+        if let Err(e) = result {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        Ok(new)
+    }
+
+    /// Adds an empty disk file of `mib` MiB to the VM's directory (not to its configuration).
+    pub fn new_disk_file(vm: &Vm, file: &Path, mib: u64) -> Result<()> {
+        disk::RawImage::create_sparse(vm.dir.join(file), mib << 20).with_context(|| format!("creando {}", file.display()))?;
+        Ok(())
     }
 
     /// Deletes the VM directory with all its disks.
@@ -275,7 +446,7 @@ mod tests {
     use super::*;
 
     fn opts(name: &str) -> NewVm {
-        NewVm { name: name.into(), memory_mib: 512, cpus: 2, alpine_disk: false, disk_size_mib: 1024, resolution: None, gpu: false }
+        NewVm { name: name.into(), memory_mib: 512, cpus: 2, source: Source::Empty, disk_size_mib: 1024, resolution: None, gpu: false }
     }
 
     #[test]
@@ -300,6 +471,21 @@ mod tests {
     }
 
     #[test]
+    fn rename_moves_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::new(tmp.path());
+        let a = lib.create(opts("a"), &mut |_| {}).unwrap();
+        lib.create(opts("b"), &mut |_| {}).unwrap();
+        std::fs::write(a.dir.join("disk0.img"), "x").unwrap();
+        assert!(lib.rename(&a, "b").is_err() && lib.rename(&a, "CON").is_err());
+        let c = lib.rename(&a, "c").unwrap();
+        assert!(c.dir.join("disk0.img").is_file() && !a.dir.exists());
+        assert_eq!(lib.load("c").unwrap().config.name, "c");
+        assert_eq!(lib.rename(&c, "C").unwrap().config.name, "C");
+        assert_eq!(lib.list().len(), 2);
+    }
+
+    #[test]
     fn rejects_duplicates_and_bad_names() {
         let tmp = tempfile::tempdir().unwrap();
         let lib = Library::new(tmp.path());
@@ -310,6 +496,43 @@ mod tests {
         }
         assert!(lib.delete("..").is_err());
         assert!(lib.delete("nope").is_err());
+    }
+
+    #[test]
+    fn sources_and_duplicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::new(tmp.path().join("lib"));
+        let iso = tmp.path().join("w.iso");
+        assert!(lib.create(NewVm { source: Source::Iso(iso.clone()), ..opts("no") }, &mut |_| {}).is_err());
+        assert!(lib.list().is_empty() && !lib.vm_dir("no").exists());
+        windows::write_answers_iso(&iso, false).unwrap();
+        let windows = Source::Windows { iso: iso.clone(), unattended: true };
+        assert!(lib.create(NewVm { source: windows.clone(), ..opts("chico") }, &mut |_| {}).is_err());
+        let w = lib.create(NewVm { source: windows, disk_size_mib: 64 << 10, ..opts("w") }, &mut |_| {}).unwrap();
+        let buses: Vec<_> = w.config.disks.iter().map(|d| d.bus).collect();
+        assert_eq!(buses, [DiskBus::Sata, DiskBus::Cdrom, DiskBus::Cdrom]);
+        assert!(w.dir.join("respuestas.iso").is_file());
+
+        let img = tmp.path().join("d.img");
+        std::fs::write(&img, [b"QFI\xfb".as_slice(), &[0; 508]].concat()).unwrap();
+        assert!(check_disk_image(&img).unwrap_err().to_string().contains("QCOW2"));
+        std::fs::write(&img, [7; 1024]).unwrap();
+        let mut a = lib.create(NewVm { source: Source::Image(img.clone()), ..opts("a") }, &mut |_| {}).unwrap();
+        a.config.disks.push(DiskEntry { path: iso.clone(), read_only: true, bus: DiskBus::Cdrom });
+        a.config.net.forwards = vec![PortForward { host: 2222, guest: 22 }];
+        a.config.enlightenments = false;
+        a.config.sound = false;
+        a.config.nested = true;
+        a.save().unwrap();
+        assert_eq!(lib.load("a").unwrap().config, a.config);
+        let b = lib.duplicate(&a, "b", &mut |_, _| {}).unwrap();
+        assert_eq!(b.config.disks[0].path, PathBuf::from("disk0.img"));
+        assert_eq!(std::fs::read(b.dir.join("disk0.img")).unwrap(), [7; 1024]);
+        assert_eq!(b.config.disks[1].path, iso);
+        assert_eq!(lib.load("b").unwrap().config, b.config);
+        assert!(lib.duplicate(&a, "b", &mut |_, _| {}).is_err());
+        a.config.net.forwards.push(PortForward { host: 2222, guest: 80 });
+        assert!(a.save().is_err());
     }
 
     #[test]

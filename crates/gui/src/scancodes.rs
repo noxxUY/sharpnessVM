@@ -22,6 +22,15 @@ const fn ext(code: u8) -> Code {
 pub const LSHIFT: Code = plain(0x2A);
 pub const LCTRL: Code = plain(0x1D);
 pub const LALT: Code = plain(0x38);
+/// Combinations that Windows keeps for itself, to send from a menu.
+pub const COMBOS: [(&str, &[Code]); 6] = [
+    ("Ctrl+Alt+Supr", &[LCTRL, LALT, Code { code: 0x53, extended: true }]),
+    ("Tecla Windows", &[Code { code: 0x5B, extended: true }]),
+    ("Alt+Tab", &[LALT, plain(0x0F)]),
+    ("Alt+F4", &[LALT, plain(0x3E)]),
+    ("Ctrl+Alt+F1", &[LCTRL, LALT, plain(0x3B)]),
+    ("Ctrl+Alt+F2", &[LCTRL, LALT, plain(0x3C)]),
+];
 
 /// What to send for one key press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
