@@ -160,7 +160,12 @@ pub struct FileBackend {
 
 impl FileBackend {
     pub fn open(path: impl AsRef<std::path::Path>, read_only: bool, handles: usize) -> std::io::Result<Self> {
-        let files = (0..handles.max(1))
+        Self::from_files(Self::open_files(path, read_only, handles)?, read_only)
+    }
+
+    /// The first half of [`FileBackend::open`], for a program that opens the image for another one.
+    pub fn open_files(path: impl AsRef<std::path::Path>, read_only: bool, handles: usize) -> std::io::Result<Vec<std::fs::File>> {
+        (0..handles.max(1))
             .map(|_| {
                 let mut o = std::fs::OpenOptions::new();
                 o.read(true).write(!read_only);
@@ -173,14 +178,17 @@ impl FileBackend {
                     const FILE_SHARE_WRITE: u32 = 2;
                     o.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
                 }
-                o.open(path.as_ref()).map(std::sync::Mutex::new)
+                o.open(path.as_ref())
             })
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let first = files[0].lock().unwrap();
-        claim(&first, read_only)?;
+            .collect()
+    }
+
+    /// Takes the image for this process. `files`, one at least, are all of the same image.
+    pub fn from_files(files: Vec<std::fs::File>, read_only: bool) -> std::io::Result<Self> {
+        let first = files.first().ok_or(std::io::ErrorKind::InvalidInput)?;
+        claim(first, read_only)?;
         let len = first.metadata()?.len();
-        drop(first);
-        Ok(Self { files, len })
+        Ok(Self { files: files.into_iter().map(std::sync::Mutex::new).collect(), len })
     }
 
     /// The last check before the host file. Without it a write past the end makes the file grow, and Windows takes

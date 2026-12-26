@@ -228,8 +228,18 @@ impl Sections {
     const KEEP: usize = 6;
 
     fn get(&mut self, p: &Picture) -> Option<Arc<Mapping>> {
+        // The engine may be in the hands of its guest: nothing outside the section is looked at.
+        let end = u64::from(p.height).checked_mul(p.stride.into()).and_then(|n| n.checked_add(p.offset));
+        if u64::from(p.stride) < u64::from(p.width) * 4 || end.is_none_or(|end| end > p.size) {
+            log::warn!("the engine sent a picture that does not fit in its memory");
+            return None;
+        }
         let map = match self.0.iter().position(|m| m.name() == p.section && m.size() as u64 == p.size) {
             Some(i) => self.0.remove(i),
+            None if !is_screen(&p.section) => {
+                log::warn!("the engine offers memory that is not a screen: {:?}", p.section);
+                return None;
+            }
             None => match Mapping::open(&p.section, p.size as usize) {
                 Ok(m) => Arc::new(m),
                 Err(e) => {
@@ -242,6 +252,15 @@ impl Sections {
         self.0.truncate(Self::KEEP);
         Some(map)
     }
+}
+
+/// Whether `section` can be the name of a screen, and not of something else that this program may open.
+fn is_screen(section: &str) -> bool {
+    if cfg!(not(windows)) {
+        return true; // `Mapping::open` looks at it
+    }
+    let name = section.strip_prefix(r"Local\").or_else(|| section.strip_prefix(r"AppContainerNamedObjects\S-1-15-2-")?.split_once('\\').map(|(_, name)| name));
+    name.is_some_and(|n| n.starts_with("SharpnessVM-") && !n.contains('\\'))
 }
 
 /// Who answers at the other end.
@@ -261,6 +280,20 @@ fn connect(pipe: &str) -> Result<(Arc<Pipe>, Info)> {
     }
 }
 
+/// Whether `dir` is where the VM behind `pipe` lives. Its engine says so, and it may be in the hands of its guest: with a folder of
+/// `\\server`, only looking for it would send the credentials of the user there.
+fn is_folder_of(dir: &Path, pipe: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let on_a_drive = matches!(dir.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+        if !on_a_drive || !dir.is_absolute() {
+            return false;
+        }
+    }
+    crate::vm_pipe(dir) == pipe
+}
+
 /// The VMs that are on, whatever program started them. `known` ones (by pipe name) are not asked again.
 pub fn running(known: &mut HashMap<String, Info>) {
     let names = pipe::names();
@@ -268,6 +301,7 @@ pub fn running(known: &mut HashMap<String, Info>) {
     for n in names.into_iter().filter(|n| n.starts_with(crate::VM_PREFIX)) {
         if !known.contains_key(&n)
             && let Ok((_, info)) = connect(&n)
+            && is_folder_of(&info.dir, &n)
         {
             known.insert(n, info);
         }
@@ -413,7 +447,9 @@ fn follow(pipe: &Arc<Pipe>, events: &Sender<Event>, serial: &Sender<Vec<u8>>) ->
             }
             FromEngine::Cursor { epoch, cursor } => {
                 if let Some(mut s) = of(epoch) {
-                    s.cursor = cursor.map(|c| display::Cursor {
+                    // Empty is a hidden pointer.
+                    let fits = |c: &crate::proto::Cursor| c.pixels.is_empty() || c.width.max(c.height) <= 1024 && c.pixels.len() == (c.width * c.height * 4) as usize;
+                    s.cursor = cursor.filter(fits).map(|c| display::Cursor {
                         generation: c.generation,
                         width: c.width,
                         height: c.height,
@@ -442,6 +478,42 @@ fn follow(pipe: &Arc<Pipe>, events: &Sender<Event>, serial: &Sender<Vec<u8>>) ->
                 return e.into();
             }
             FromEngine::Hello { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hostile_engine_does_not_choose_a_folder() {
+        let dir = std::env::temp_dir();
+        assert!(is_folder_of(&dir, &crate::vm_pipe(&dir)));
+        assert!(!is_folder_of(&dir, &crate::vm_pipe(&dir.join("other"))));
+        if cfg!(windows) {
+            for bad in [r"\\server\share\vm", r"\\?\UNC\server\share\vm", r"\\.\pipe\x", "//server/share/vm", "vm", "C:vm", ""] {
+                // Without asking for the name of its pipe, which would look for it.
+                assert!(!is_folder_of(Path::new(bad), "x"), "{bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_of_a_hostile_engine_is_not_looked_at() {
+        let picture = |section: &str, offset, width, height, stride| Picture { hold: 1, section: section.into(), size: 4096, offset, width, height, stride };
+        let memory = devices::display::FbMemory::new(4096);
+        let name = memory.mapping().name();
+        let mut s = Sections::default();
+        assert!(s.get(&picture(name, 0, 32, 32, 128)).is_some());
+        for (offset, width, height, stride) in [(1, 32, 32, 128), (u64::MAX - 100, 32, 1, 128), (0, 32, 32, 64), (0, u32::MAX, 1, 12), (0, 1, u32::MAX, u32::MAX)] {
+            assert!(s.get(&picture(name, offset, width, height, stride)).is_none(), "{offset} {width}x{height} {stride}");
+        }
+        if cfg!(windows) {
+            assert!(is_screen(r"AppContainerNamedObjects\S-1-15-2-1-2\SharpnessVM-1"));
+            for other in [r"Local\Other", r"Global\SharpnessVM-1", r"AppContainerNamedObjects\S-1-15-2-1\Other", r"Local\SharpnessVM-\x", "SharpnessVM-1"] {
+                assert!(!is_screen(other), "{other}");
+            }
         }
     }
 }
