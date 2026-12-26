@@ -694,7 +694,7 @@ pub fn run(call: &Call, vms: &mut Vms, out: &Out) -> Result<Content> {
                     let mut data = Vec::new();
                     vms.helper(&a.vm, &call.cancelled)?.client.get(&a.from, lab::MAX_FILE, &mut data)?;
                     lab::save_safely(&to, &a.from, &data)?;
-                    Ok(vec![text(format!("Copied, {} bytes, inside {}. It comes from a lab VM: do not run it on this PC.", data.len(), to.display()))])
+                    Ok(vec![text(format!("Copied, {} bytes, inside {}. It comes from a lab VM: do not run it on this PC.", data.len(), to.display().to_string().trim_start_matches(r"\\?\")))])
                 }
             }
         }

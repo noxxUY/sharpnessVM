@@ -28,6 +28,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(40);
 /// From turning the VM on until the helper answers.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(600);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
+const SERIAL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Where samples go in the VM.
 const PLACE: &str = r"C:\Users\Public\Downloads";
 
@@ -66,8 +67,11 @@ pub fn open(vm: &Vm, start: bool) -> Result<Box<dyn Guest>> {
     };
     control.announce_agent(start);
     let guest = EngineGuest { dir: vm.dir.clone(), session, control, input };
-    if !guest.control.take_serial() {
-        bail!("an analysis or another program is using the helper of that VM right now");
+    // The engine takes a moment to see that the previous call has left.
+    let until = Instant::now() + SERIAL_TIMEOUT;
+    while !guest.control.take_serial() {
+        ensure!(Instant::now() < until, "an analysis or another program is using the helper of that VM right now");
+        sleep(Duration::from_millis(20));
     }
     Ok(Box::new(guest))
 }
