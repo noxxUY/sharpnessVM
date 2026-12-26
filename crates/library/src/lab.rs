@@ -96,7 +96,7 @@ mod tests {
         let disk = |path: &str, bus| DiskEntry { path: path.into(), read_only: false, bus, connected: true };
         a.config.disks = vec![disk("d.img", DiskBus::Virtio)];
         assert!(prepare(&mut a, &helper).is_err());
-        a.config.disks = vec![disk("C:/iso/w.iso", DiskBus::Cdrom), disk("d.img", DiskBus::Sata)];
+        a.config.disks = vec![disk(if cfg!(windows) { "C:/iso/w.iso" } else { "/iso/w.iso" }, DiskBus::Cdrom), disk("d.img", DiskBus::Sata)];
         a.config.boot.order = vec!["0:dvd".into(), "1:Windows".into()];
         std::fs::write(a.dir.join("d.img"), [7; 1024]).unwrap();
         prepare(&mut a, &helper).unwrap();
