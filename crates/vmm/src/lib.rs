@@ -531,9 +531,10 @@ impl<H: Hypervisor> Machine<H> {
 
     /// Runs every vCPU on its own thread until the VM stops.
     pub fn run(self) -> StopReason {
+        let pit_changed = self.pit.lock().unwrap().changed();
         let timer = {
-            let (pit, irq, control) = (self.pit.clone(), self.irq.clone(), self.control.clone());
-            thread::Builder::new().name("pit".into()).spawn(move || pit_loop(&pit, irq.as_ref(), &control)).expect("spawn pit thread")
+            let (pit, irq, control, changed) = (self.pit.clone(), self.irq.clone(), self.control.clone(), pit_changed.clone());
+            thread::Builder::new().name("pit".into()).spawn(move || pit_loop(&pit, changed, irq.as_ref(), &control)).expect("spawn pit thread")
         };
         if let Some(every) = guestdbg::interval() {
             let (kickers, control): (Vec<_>, _) = (self.vcpus.iter().map(|v| v.kicker()).collect(), self.control.clone());
@@ -571,6 +572,10 @@ impl<H: Hypervisor> Machine<H> {
             .collect();
         for h in handles {
             let _ = h.join();
+        }
+        {
+            let _pit = self.pit.lock().unwrap();
+            pit_changed.notify_all();
         }
         let _ = timer.join();
         self.control.stop_reason().unwrap_or(StopReason::Error("vCPUs exited without a stop reason".into()))
@@ -686,23 +691,39 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &F
 }
 
 /// Raises IRQ 0 (GSI 2, per the MADT override) whenever PIT channel 0 expires.
-fn pit_loop(pit: &Mutex<devices::pit::Pit>, irq: &dyn InterruptSink, control: &VmControl) {
+fn pit_loop(
+    pit: &Mutex<devices::pit::Pit>,
+    changed: Arc<std::sync::Condvar>,
+    irq: &dyn InterruptSink,
+    control: &VmControl,
+) {
     use std::time::{Duration, Instant};
     // 1 ms scheduler granularity so periodic PIT interrupts are not 15.6 ms apart.
     unsafe { windows::Win32::Media::timeBeginPeriod(1) };
-    while !control.is_stopped() {
+    loop {
         if control.wait_while_paused(Duration::from_millis(100)) {
             continue;
         }
-        let now = Instant::now();
-        let fire = pit.lock().unwrap().tick(now);
+        let mut p = pit.lock().unwrap();
+        if control.is_stopped() {
+            break;
+        }
+        let fire = p.tick(Instant::now());
         if fire {
+            drop(p);
             irq.set_gsi(2, true);
             irq.set_gsi(2, false);
+            continue;
         }
-        let next = pit.lock().unwrap().next_irq_deadline();
-        let wait = next.map_or(Duration::from_millis(10), |d| d.saturating_duration_since(Instant::now()));
-        thread::sleep(wait.min(Duration::from_millis(10)));
+        match p.next_irq_deadline() {
+            Some(deadline) => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                drop(changed.wait_timeout(p, wait).unwrap());
+            }
+            None => {
+                drop(changed.wait(p).unwrap());
+            }
+        }
     }
     unsafe { windows::Win32::Media::timeEndPeriod(1) };
 }

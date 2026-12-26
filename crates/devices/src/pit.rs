@@ -66,6 +66,7 @@ impl Channel {
 pub struct Pit {
     ch: [Channel; 3],
     speaker: bool,
+    changed: std::sync::Arc<std::sync::Condvar>,
     /// Last channel-0 period index for which an interrupt was raised.
     irq_fired: u64,
 }
@@ -75,7 +76,7 @@ impl Default for Pit {
         let mut ch = [Channel::default(); 3];
         ch[0].gate = true;
         ch[1].gate = true;
-        Self { ch, speaker: false, irq_fired: 0 }
+        Self { ch, speaker: false, changed: std::sync::Arc::new(std::sync::Condvar::new()), irq_fired: 0 }
     }
 }
 
@@ -84,12 +85,17 @@ impl Pit {
         Self::default()
     }
 
+    pub fn changed(&self) -> std::sync::Arc<std::sync::Condvar> {
+        self.changed.clone()
+    }
+
     fn load(&mut self, i: usize, value: u16) {
         let c = &mut self.ch[i];
         c.reload = value;
         c.start = if c.gate || i != 2 { Some(Instant::now()) } else { None };
         if i == 0 {
             self.irq_fired = 0;
+            self.changed.notify_all();
         }
     }
 
@@ -111,6 +117,9 @@ impl Pit {
                     c.status_latched = Some((c.output(now) as u8) << 7 | c.access << 4 | c.mode << 1);
                 }
             }
+            if v & 0x02 != 0 {
+                self.changed.notify_all();
+            }
             return;
         }
         let access = (v >> 4) & 3;
@@ -118,6 +127,9 @@ impl Pit {
         if access == 0 {
             c.latched = Some(c.count(Instant::now()));
             c.read_hi = false;
+            if sel == 0 {
+                self.changed.notify_all();
+            }
             return;
         }
         c.access = access;
@@ -129,6 +141,9 @@ impl Pit {
         c.read_hi = false;
         c.write_hi = false;
         c.start = None;
+        if sel == 0 {
+            self.changed.notify_all();
+        }
     }
 
     fn read_counter(&mut self, i: usize) -> u8 {
@@ -284,5 +299,30 @@ mod tests {
         assert!(!p.tick(d - Duration::from_millis(1)));
         assert!(p.tick(d));
         assert!(p.next_irq_deadline().unwrap() > d);
+    }
+
+    #[test]
+    fn programming_channel0_wakes_waiting_timer() {
+        use std::sync::{Arc, Barrier, Mutex};
+
+        let pit = Arc::new(Mutex::new(Pit::new()));
+        let changed = pit.lock().unwrap().changed();
+        pit.lock().unwrap().write(3, &[0b0011_0100]); // ch0, lo/hi, mode 2
+        let ready = Arc::new(Barrier::new(2));
+        let thread_pit = pit.clone();
+        let thread_changed = changed.clone();
+        let thread_ready = ready.clone();
+        let timer = std::thread::spawn(move || {
+            let p = thread_pit.lock().unwrap();
+            thread_ready.wait();
+            let (p, timeout) = thread_changed.wait_timeout(p, Duration::from_secs(1)).unwrap();
+            (!timeout.timed_out(), p.next_irq_deadline().is_some())
+        });
+        ready.wait();
+        let mut p = pit.lock().unwrap();
+        p.write(0, &[0x9C]);
+        p.write(0, &[0x2E]);
+        drop(p);
+        assert_eq!(timer.join().unwrap(), (true, true));
     }
 }
