@@ -65,8 +65,15 @@ impl Queue {
     }
 
     fn read_desc(mem: &dyn GuestMemoryAccess, table: u64, i: u16) -> Result<(u64, u32, u16, u16), BadAddress> {
-        let base = table + i as u64 * 16;
-        Ok((mem.read_u64(base)?, mem.read_u32(base + 8)?, mem.read_u16(base + 12)?, mem.read_u16(base + 14)?))
+        let base = table.checked_add(i as u64 * 16).ok_or(BadAddress { gpa: table, len: 16 })?;
+        let mut bytes = [0; 16];
+        mem.read_bytes(base, &mut bytes)?;
+        Ok((
+            u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+            u16::from_le_bytes(bytes[12..14].try_into().unwrap()),
+            u16::from_le_bytes(bytes[14..16].try_into().unwrap()),
+        ))
     }
 
     /// Takes the next available chain, if any.
@@ -172,6 +179,18 @@ impl Queue {
 mod tests {
     use super::*;
     use crate::mem::TestMemory;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingMemory {
+        mem: TestMemory,
+        calls: AtomicUsize,
+    }
+    impl GuestMemoryAccess for CountingMemory {
+        fn host_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.mem.host_ptr(gpa, len)
+        }
+    }
 
     #[test]
     fn pop_chain_and_push_used() {
@@ -228,5 +247,23 @@ mod tests {
         assert!(ring().pop(&mem).unwrap().is_some());
         mem.write_u16(0x2002, 9).unwrap();
         assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed(_))));
+    }
+
+    #[test]
+    fn descriptor_is_read_with_one_memory_lookup() {
+        let mem = CountingMemory { mem: TestMemory::new(0x2000), calls: AtomicUsize::new(0) };
+        mem.mem.write_bytes(0x100, &0x1234u64.to_le_bytes()).unwrap();
+        mem.mem.write_u32(0x108, 77).unwrap();
+        mem.mem.write_u16(0x10c, DESC_F_WRITE).unwrap();
+        mem.mem.write_u16(0x10e, 9).unwrap();
+        assert_eq!(Queue::read_desc(&mem, 0x100, 0).unwrap(), (0x1234, 77, DESC_F_WRITE, 9));
+        assert_eq!(mem.calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn descriptor_table_bounds_are_checked() {
+        let mem = TestMemory::new(0x10000);
+        assert!(Queue::read_desc(&mem, 0xfff8, 0).is_err());
+        assert!(Queue::read_desc(&mem, u64::MAX - 15, 1).is_err());
     }
 }
