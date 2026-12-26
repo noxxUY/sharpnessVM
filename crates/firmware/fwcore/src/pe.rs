@@ -108,20 +108,36 @@ where
     if dest.len() < total {
         return Err(PeError::BufferTooSmall);
     }
-    dest[..total].fill(0);
     let hdr = (info.size_of_headers as usize).min(total);
-    read(0, &mut dest[..hdr])?;
+
+    let mut ordered = true;
+    let mut previous_end = hdr;
     for i in 0..info.nsections {
-        let s = info.sections_off + i * 40;
-        let vsize = u32at(img, s + 8)? as usize;
-        let va = u32at(img, s + 12)? as usize;
-        let raw_size = u32at(img, s + 16)? as usize;
-        let raw_ptr = u32at(img, s + 20)? as usize;
-        let n = raw_size.min(if vsize == 0 { raw_size } else { vsize });
-        if n == 0 {
-            continue;
+        if let Some((va, end, _)) = section_range(img, info, i, total)? {
+            if va < previous_end {
+                ordered = false;
+            }
+            previous_end = end;
         }
-        let d = dest.get_mut(va..va + n).ok_or(PeError::BadSection)?;
+    }
+
+    if !ordered {
+        dest[..total].fill(0);
+    }
+    read(0, &mut dest[..hdr])?;
+    if ordered {
+        let mut cursor = hdr;
+        for i in 0..info.nsections {
+            if let Some((va, end, _)) = section_range(img, info, i, total)? {
+                dest[cursor..va].fill(0);
+                cursor = end;
+            }
+        }
+        dest[cursor..total].fill(0);
+    }
+    for i in 0..info.nsections {
+        let Some((va, end, raw_ptr)) = section_range(img, info, i, total)? else { continue };
+        let d = &mut dest[va..end];
         read(raw_ptr, d)?;
     }
     let delta = load_base.wrapping_sub(info.image_base);
@@ -155,6 +171,20 @@ where
         }
     }
     Ok(())
+}
+
+fn section_range(img: &[u8], info: &PeInfo, i: usize, total: usize) -> Result<Option<(usize, usize, usize)>, PeError> {
+    let s = info.sections_off + i * 40;
+    let vsize = u32at(img, s + 8)? as usize;
+    let va = u32at(img, s + 12)? as usize;
+    let raw_size = u32at(img, s + 16)? as usize;
+    let raw_ptr = u32at(img, s + 20)? as usize;
+    let n = raw_size.min(if vsize == 0 { raw_size } else { vsize });
+    if n == 0 {
+        return Ok(None);
+    }
+    let end = va.checked_add(n).filter(|&end| end <= total).ok_or(PeError::BadSection)?;
+    Ok(Some((va, end, raw_ptr)))
 }
 
 #[cfg(test)]
@@ -237,5 +267,38 @@ mod tests {
         let img = sample();
         let info = parse(&img).unwrap();
         assert_eq!(load(&img, &info, &mut vec![0u8; 16], 0).unwrap_err(), PeError::BufferTooSmall);
+    }
+
+    fn old_load_result(img: &[u8], info: &PeInfo) -> Vec<u8> {
+        let total = info.size_of_image as usize;
+        let mut dest = vec![0u8; total];
+        let hdr = (info.size_of_headers as usize).min(total);
+        dest[..hdr].copy_from_slice(&img[..hdr]);
+        for i in 0..info.nsections {
+            let s = info.sections_off + i * 40;
+            let vsize = u32at(img, s + 8).unwrap() as usize;
+            let va = u32at(img, s + 12).unwrap() as usize;
+            let raw_size = u32at(img, s + 16).unwrap() as usize;
+            let raw_ptr = u32at(img, s + 20).unwrap() as usize;
+            let n = raw_size.min(if vsize == 0 { raw_size } else { vsize });
+            if n != 0 {
+                dest[va..va + n].copy_from_slice(&img[raw_ptr..raw_ptr + n]);
+            }
+        }
+        dest
+    }
+
+    #[test]
+    fn optimized_zeroing_matches_full_clear_for_all_section_orders() {
+        for second_va in [0x2000u32, 0x1080, 0x800] {
+            let mut img = sample();
+            let info = parse(&img).unwrap();
+            put(&mut img, info.sections_off + 40 + 12, &second_va.to_le_bytes());
+            let info = parse(&img).unwrap();
+            let expected = old_load_result(&img, &info);
+            let mut dest = vec![0xAA; info.size_of_image as usize];
+            load(&img, &info, &mut dest, info.image_base).unwrap();
+            assert_eq!(dest, expected, "second section VA {second_va:#x}");
+        }
     }
 }
