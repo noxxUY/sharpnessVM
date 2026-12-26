@@ -3769,6 +3769,8 @@ dependencies = [
 name = "macgpu"
 version = "0.1.0"
 dependencies = [
+ "air",
+ "ash",
  "devices",
  "log",
 ]

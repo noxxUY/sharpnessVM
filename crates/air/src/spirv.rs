@@ -209,6 +209,10 @@ impl Builder {
     pub fn vector(&mut self, of: Id, n: u32) -> Id {
         if n == 1 { of } else { self.ty(op::TypeVector, &[of, n]) }
     }
+    pub fn bit(&mut self, v: bool) -> Id {
+        let t = self.boolean();
+        self.constant(if v { 41 } else { 42 }, t, &[])
+    }
     pub fn u32(&mut self, v: u32) -> Id {
         let t = self.uint();
         self.constant(op::Constant, t, &[v])

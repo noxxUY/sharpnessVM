@@ -22,6 +22,16 @@ impl InterruptSink for Interrupts {
     fn set_gsi(&self, _: u32, _: bool) {}
 }
 
+struct NoMemory;
+impl MemoryMapper for NoMemory {
+    fn map(&self, _: u64, _: *mut u8, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+    fn unmap(&self, _: u64, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 const ROOT_PAGE: u32 = 0x10;
 const MAPPING: u32 = 0x20;
 const START: u32 = 0x1000;
@@ -39,7 +49,7 @@ struct Driver {
 impl Driver {
     fn new() -> Self {
         let (mem, irq) = (Arc::new(Memory(UnsafeCell::new(vec![0; 4 << 20]))), Arc::new(Interrupts::default()));
-        let (gpu, screen) = MacGpu::new(mem.clone(), irq.clone(), (64, 32), None).unwrap();
+        let (gpu, screen) = MacGpu::new(mem.clone(), irq.clone(), Arc::new(NoMemory), (64, 32), None).unwrap();
         let mut d = Self { gpu, mem, irq, screen, written: 0, stamp: 0 };
         d.gpu.config_write(CAP_MSI + 2, &[1, 0]);
         for (at, v) in [(0x1034, 9), (0x101C, ROOT_PAGE), (0x1030, MAPPING), (0x1004, 0x3000), (0x1010, START), (0x1000, 1)] {

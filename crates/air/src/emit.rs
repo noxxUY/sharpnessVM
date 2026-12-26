@@ -1,8 +1,9 @@
 //! The code of a function, instruction by instruction.
 //!
 //! Numbers of fewer than 32 bits are kept in 32: integers without the bits above, `half` as `float`. Pointers to buffers
-//! are 64-bit addresses. What a block leaves for others goes through variables, so a block can be written wherever it
-//! is needed, more than once; the compiler of the graphics card takes the variables away.
+//! are 64-bit addresses. Each block is written once, inside the branch that leads to it or after the ones that do (see
+//! [`crate::flow`]), so what it calculates is there for the blocks it dominates; only what several paths bring together
+//! goes through variables.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +35,8 @@ pub enum Reg {
 const MAX_CALLS: usize = 16;
 /// A shader that grows beyond this many words is refused.
 const MAX_WORDS: usize = 4 << 20;
+/// Branches inside others.
+const MAX_NESTED: usize = 3000;
 
 pub struct Emitter<'a> {
     m: &'a Module,
@@ -52,12 +55,28 @@ struct Frame<'a> {
     arguments: Vec<Reg>,
     /// Variables of the values that leave their block.
     variables: HashMap<Value, Id>,
-    /// Values of the block being written.
+    /// Values that exist where the code is being written.
     known: HashMap<Value, Reg>,
+    /// The same in the order they came, to forget them at the end of a branch.
+    came: Vec<Value>,
+    /// For placed blocks, whether a branch asked for them; for the heads of loops, whether they go around again.
+    asked: HashMap<Label, Id>,
     result: Option<(Id, Id)>,
-    /// Blocks written so far, and how many are too many.
-    written: usize,
-    limit: usize,
+    /// Branches inside others.
+    nested: usize,
+}
+
+impl Frame<'_> {
+    fn know(&mut self, v: Value, r: Reg) {
+        self.known.insert(v, r);
+        self.came.push(v);
+    }
+    /// Values that came after `start` were made in a branch that is over.
+    fn forget(&mut self, start: usize) {
+        for v in self.came.drain(start..) {
+            self.known.remove(&v);
+        }
+    }
 }
 
 /// How to read two halves of a word.
@@ -269,8 +288,9 @@ impl<'a> Emitter<'a> {
             variables: HashMap::new(),
             known: HashMap::new(),
             result: None,
-            written: 0,
-            limit: 4 * f.blocks.len() + 64,
+            came: Vec::new(),
+            asked: HashMap::new(),
+            nested: 0,
             flow,
         };
         if *m.ty(result) != Type::Void {
@@ -278,17 +298,10 @@ impl<'a> Emitter<'a> {
             frame.result = Some((self.b.local(t), t));
         }
         self.make_variables(&mut frame)?;
-        let single = f.blocks.len() == 1;
-        if single {
-            self.block(&mut frame, 0)?;
-            self.leave(&mut frame, 0)?;
+        if frame.flow.tangled {
+            self.machine(&mut frame)?;
         } else {
-            // Written with its branches as they are; if that repeats too much, or there are loops, as a machine of states.
-            let (code, exit) = (self.b.code.len(), f.blocks.len());
-            if frame.flow.loops || self.region(&mut frame, 0, exit)?.is_none() {
-                self.b.code.truncate(code);
-                self.machine(&mut frame)?;
-            }
+            self.region(&mut frame, 0)?;
         }
         self.depth -= 1;
         Ok(frame.result.map(|(variable, t)| (self.b.run(op::Load, t, &[variable]), result)))
@@ -330,7 +343,8 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        let mut shared: Vec<_> = shared.into_iter().collect();
+        let brought = |v: &Value| home.get(v).is_some_and(|&l| f.blocks[l].code.iter().any(|i| i.result == Some(*v) && matches!(i.op, Op::Phi(_))));
+        let mut shared: Vec<_> = shared.into_iter().filter(|v| frame.flow.tangled || brought(v)).collect();
         shared.sort_unstable();
         for v in shared {
             let t = self.reg_type(self.m.value(f, v)?.ty)?;
@@ -346,63 +360,124 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Writes from block `at` until `until`. `None` = it repeats too much.
-    fn region(&mut self, frame: &mut Frame, mut at: Label, until: Label) -> Result<Option<()>> {
-        let f = frame.f;
-        while at != until {
-            frame.written += 1;
-            if frame.written > frame.limit {
-                return Ok(None);
-            }
-            self.block(frame, at)?;
-            let meet = frame.flow.meets[at];
-            match &f.blocks[at].end {
-                End::Return(_) | End::Unreachable => self.leave(frame, at)?,
-                End::Jump(to) => self.edge(frame, at, *to)?,
-                End::Branch(on, yes, no) => {
-                    let on = self.id(frame, *on)?;
-                    let (a, b, end) = (self.b.id(), self.b.id(), self.b.id());
-                    self.b.act(op::SelectionMerge, &[end, 0]);
-                    self.b.act(op::BranchConditional, &[on, a, b]);
-                    for (label, to) in [(a, *yes), (b, *no)] {
-                        if self.side(frame, at, label, to, meet, end)?.is_none() {
-                            return Ok(None);
-                        }
-                    }
-                    self.b.act(op::Label, &[end]);
-                }
-                End::Switch(on, rest, cases) => {
-                    let on = self.id(frame, *on)?;
-                    let end = self.b.id();
-                    let targets = f.blocks[at].end.targets();
-                    let labels: HashMap<Label, Id> = targets.iter().map(|&t| (t, self.b.id())).collect();
-                    let mut words = vec![on, labels[rest]];
-                    words.extend(cases.iter().flat_map(|(v, l)| [*v as u32, labels[l]]));
-                    self.b.act(op::SelectionMerge, &[end, 0]);
-                    self.b.act(op::Switch, &words);
-                    for to in targets {
-                        if self.side(frame, at, labels[&to], to, meet, end)?.is_none() {
-                            return Ok(None);
-                        }
-                    }
-                    self.b.act(op::Label, &[end]);
-                }
-            }
-            frame.known.clear();
-            at = meet;
+    /// Writes block `at` and all it dominates.
+    fn region(&mut self, frame: &mut Frame, at: Label) -> Result<()> {
+        frame.nested += 1;
+        if frame.nested > MAX_NESTED {
+            return Err(error!("too many branches inside others"));
         }
-        Ok(Some(()))
+        let f = frame.f;
+        let boolean = self.b.boolean();
+        let no = self.b.bit(false);
+        let (inner, after) = (std::mem::take(&mut frame.flow.placed[at]), std::mem::take(&mut frame.flow.after[at]));
+        let again = if frame.flow.heads[at] {
+            let [head, body, turn, end] = [0; 4].map(|_| self.b.id());
+            self.b.act(op::Branch, &[head]);
+            self.b.act(op::Label, &[head]);
+            self.b.act(op::LoopMerge, &[end, turn, 0]);
+            self.b.act(op::Branch, &[body]);
+            self.b.act(op::Label, &[body]);
+            let more = self.b.local(boolean);
+            self.b.act(op::Store, &[more, no]);
+            frame.asked.insert(at, more);
+            Some((head, turn, end, more))
+        } else {
+            None
+        };
+        for &p in inner.iter().chain(&after) {
+            if frame.flow.guarded[p] {
+                let asked = self.b.local(boolean);
+                self.b.act(op::Store, &[asked, no]);
+                frame.asked.insert(p, asked);
+            }
+        }
+        // A head that is placed too has two meanings of `asked`; its own came last, and nothing before asks any more.
+        self.block(frame, at)?;
+        match &f.blocks[at].end {
+            End::Return(_) | End::Unreachable => self.leave(frame, at)?,
+            End::Jump(to) => self.go(frame, at, *to)?,
+            End::Branch(_, yes, no) if yes == no => self.go(frame, at, *yes)?,
+            End::Branch(on, yes, no) => {
+                let on = self.id(frame, *on)?;
+                let (a, b, end) = (self.b.id(), self.b.id(), self.b.id());
+                self.b.act(op::SelectionMerge, &[end, 0]);
+                self.b.act(op::BranchConditional, &[on, a, b]);
+                for (label, to) in [(a, *yes), (b, *no)] {
+                    self.side(frame, at, label, to, end)?;
+                }
+                self.b.act(op::Label, &[end]);
+            }
+            End::Switch(on, rest, cases) => {
+                let on = self.id(frame, *on)?;
+                let end = self.b.id();
+                let targets: std::collections::BTreeSet<Label> = f.blocks[at].end.targets().into_iter().collect();
+                let labels: HashMap<Label, Id> = targets.iter().map(|&t| (t, self.b.id())).collect();
+                let mut words = vec![on, labels[rest]];
+                words.extend(cases.iter().flat_map(|(v, l)| [*v as u32, labels[l]]));
+                self.b.act(op::SelectionMerge, &[end, 0]);
+                self.b.act(op::Switch, &words);
+                for to in targets {
+                    self.side(frame, at, labels[&to], to, end)?;
+                }
+                self.b.act(op::Label, &[end]);
+            }
+        }
+        self.place(frame, &inner)?;
+        if let Some((head, turn, end, more)) = again {
+            self.b.act(op::Branch, &[turn]);
+            self.b.act(op::Label, &[turn]);
+            let more = self.b.run(op::Load, boolean, &[more]);
+            self.b.act(op::BranchConditional, &[more, head, end]);
+            self.b.act(op::Label, &[end]);
+        }
+        self.place(frame, &after)?;
+        frame.nested -= 1;
+        Ok(())
     }
 
-    /// One side of a branch, up to where they meet.
-    fn side(&mut self, frame: &mut Frame, from: Label, label: Id, to: Label, meet: Label, end: Id) -> Result<Option<()>> {
-        self.b.act(op::Label, &[label]);
-        frame.known.clear();
+    /// Writes the placed blocks of one that was just written.
+    fn place(&mut self, frame: &mut Frame, all: &[Label]) -> Result<()> {
+        for &p in all {
+            let start = frame.came.len();
+            if frame.flow.guarded[p] {
+                let boolean = self.b.boolean();
+                let (yes, end) = (self.b.id(), self.b.id());
+                let asked = self.b.run(op::Load, boolean, &[frame.asked[&p]]);
+                self.b.act(op::SelectionMerge, &[end, 0]);
+                self.b.act(op::BranchConditional, &[asked, yes, end]);
+                self.b.act(op::Label, &[yes]);
+                self.region(frame, p)?;
+                self.b.act(op::Branch, &[end]);
+                self.b.act(op::Label, &[end]);
+            } else {
+                self.region(frame, p)?;
+            }
+            frame.forget(start);
+        }
+        Ok(())
+    }
+
+    /// Follows the edge between two blocks: writes the second one, or asks for it.
+    fn go(&mut self, frame: &mut Frame, from: Label, to: Label) -> Result<()> {
         self.edge(frame, from, to)?;
-        frame.known.clear();
-        let done = self.region(frame, to, meet)?;
+        if frame.flow.inside[to] && !frame.flow.goes_back(from, to) {
+            return self.region(frame, to);
+        }
+        if frame.flow.guarded[to] || frame.flow.goes_back(from, to) {
+            let yes = self.b.bit(true);
+            self.b.act(op::Store, &[frame.asked[&to], yes]);
+        }
+        Ok(())
+    }
+
+    /// One side of a branch.
+    fn side(&mut self, frame: &mut Frame, from: Label, label: Id, to: Label, end: Id) -> Result<()> {
+        let start = frame.came.len();
+        self.b.act(op::Label, &[label]);
+        self.go(frame, from, to)?;
         self.b.act(op::Branch, &[end]);
-        Ok(done)
+        frame.forget(start);
+        Ok(())
     }
 
     /// A loop that runs one block each time, the one a variable names.
@@ -533,12 +608,14 @@ impl<'a> Emitter<'a> {
             if self.b.code.len() > MAX_WORDS {
                 return Err(error!("shader too large"));
             }
-            if let Op::Phi(_) = i.op {
+            if let (Op::Phi(_), Some(r)) = (&i.op, i.result) {
+                // The variable changes later, so what it has now is read here.
+                self.reg(frame, r)?;
                 continue;
             }
             let reg = self.instruction(frame, &i.op, i.result)?;
             if let (Some(r), Some(reg)) = (i.result, reg) {
-                frame.known.insert(r, reg);
+                frame.know(r, reg);
                 if let (Some(&variable), Reg::Id(id)) = (frame.variables.get(&r), reg) {
                     self.b.act(op::Store, &[variable, id]);
                 }
@@ -572,7 +649,7 @@ impl<'a> Emitter<'a> {
                 o => return Ok(Reg::Id(self.constant(f, info.ty, o, 0)?)),
             }
         };
-        frame.known.insert(v, Reg::Id(id));
+        frame.know(v, Reg::Id(id));
         Ok(Reg::Id(id))
     }
 
@@ -706,7 +783,7 @@ impl<'a> Emitter<'a> {
                 let (v, part, t) = (self.id(frame, *a)?, self.id(frame, *part)?, self.reg_type(ty)?);
                 self.b.run(op::CompositeInsert, t, &[&[part, v][..], path].concat())
             }
-            Op::Local(_) => return Err(error!("variables in memory not supported")),
+            Op::Local => return Err(error!("variables in memory not supported")),
             Op::Call(callee, arguments) => return self.call(frame, *callee, arguments, result.map(|_| ty)),
         };
         Ok(Some(Reg::Id(id)))
@@ -1298,7 +1375,7 @@ fn operands(op: &Op) -> Vec<Value> {
         Op::Address(_, a, i) => [&[*a][..], i].concat(),
         Op::Phi(from) => from.iter().map(|f| f.0).collect(),
         Op::Call(_, a) => a.clone(),
-        Op::Local(_) => vec![],
+        Op::Local => vec![],
     }
 }
 

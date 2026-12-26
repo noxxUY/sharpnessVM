@@ -4,6 +4,7 @@
 //! root one defines. Each command ends by publishing a number, its stamp, in a slot of a table shared by all rings.
 
 mod bytes;
+mod gpu;
 mod info;
 mod screen;
 mod task;
@@ -11,18 +12,25 @@ mod work;
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use devices::bochs::{self, BochsDisplay};
 use devices::bus::{from_u64, to_u64};
-use devices::display::Display;
+use devices::display::{Display, MemoryMapper};
 use devices::irq::InterruptSink;
 use devices::mem::{GuestMemoryAccess, GuestMemoryExt, barrier};
 use devices::pci::{BarSpec, PciFunction, PciIds};
 
 use bytes::{u16_at, u32_at, u64_at};
+use gpu::{Gpu, Guest};
 use screen::Port;
 use task::{PAGE, Task, Tasks};
 use work::Census;
 
 const REGISTERS: u64 = 0x4000;
+/// Below the registers of the driver: the ones of a plain display, whose memory is another BAR. The firmware and the
+/// start of macOS draw there.
+const PLAIN: u64 = 0x1000;
+const BAR_REGISTERS: u8 = 0;
+const BAR_MEMORY: u8 = 2;
 const CAP_MSI: u16 = 0x80;
 /// The only version of the protocol spoken here, the one the driver of Intel Macs asks for.
 const VERSION: u32 = 6;
@@ -84,6 +92,7 @@ struct Command {
 
 pub struct MacGpu {
     shared: Arc<Shared>,
+    plain: BochsDisplay,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -92,17 +101,24 @@ impl MacGpu {
     pub fn new(
         mem: Arc<dyn GuestMemoryAccess>,
         irq: Arc<dyn InterruptSink>,
+        mapper: Arc<dyn MemoryMapper>,
         preferred: (u32, u32),
         census: Option<std::path::PathBuf>,
     ) -> std::io::Result<(Self, Arc<dyn Display>)> {
         let state = State { rings: vec![None; RINGS], ..State::default() };
         let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new(), mem: mem.clone(), irq });
-        let port = Port::new(mem, preferred);
+        let (plain, start) = BochsDisplay::with_preferred(mapper, preferred);
+        let port = Port::new(mem, preferred, start);
         let screen = port.screen.clone();
+        let notes = census.clone();
         let census = census.map(Census::new).transpose()?;
-        let mut worker = Worker { shared: shared.clone(), tasks: Tasks::default(), port, census, epoch: 0 };
+        let mut gpu = Gpu::new().inspect_err(|e| log::warn!("macgpu: {e}")).ok();
+        if let Some(g) = &mut gpu {
+            g.notes = notes;
+        }
+        let mut worker = Worker { shared: shared.clone(), tasks: Tasks::default(), port, gpu, census, epoch: 0 };
         let worker = std::thread::Builder::new().name("macgpu".into()).spawn(move || worker.run())?;
-        Ok((Self { shared, worker: Some(worker) }, screen))
+        Ok((Self { shared, plain, worker: Some(worker) }, screen))
     }
 }
 
@@ -279,6 +295,8 @@ struct Worker {
     shared: Arc<Shared>,
     tasks: Tasks,
     port: Port,
+    /// `None` = nothing can be drawn on this PC.
+    gpu: Option<Gpu>,
     census: Option<Census>,
     /// The root page the tasks belong to.
     epoch: u32,
@@ -297,6 +315,9 @@ impl Worker {
                 if s.root_page != self.epoch {
                     self.epoch = s.root_page;
                     self.tasks.clear();
+                    if let Some(g) = &mut self.gpu {
+                        g.forget_all();
+                    }
                     self.port.reset();
                 }
                 // Each time another ring goes first, or a busy one would leave the rest without a turn.
@@ -369,10 +390,33 @@ impl Worker {
             }
             32 => {
                 self.tasks.delete(a);
+                if let Some(g) = &mut self.gpu {
+                    g.forget_task(a);
+                }
                 self.task_page(a, 0);
             }
-            // The tables are read each time they are needed, and objects are not kept: nothing to forget.
-            57 | 34 | 37 | 40 | 52 | 53 | 54 | 60 => {}
+            // The tables are read each time they are needed: nothing to forget.
+            60 => log::info!("macgpu: object {b} of task {a} moved: {:02x?}", self.tasks.get(a).and_then(|t| t.record(b))),
+            57 | 34 | 54 => {}
+            37 | 40 | 52 | 53 => {
+                let Some(gpu) = &mut self.gpu else { return false };
+                let list = |at: usize, n: u32, each: usize| p.get(at..at + n as usize * each).unwrap_or_default();
+                match c.opcode {
+                    37 => gpu.forget(a, b),
+                    40 => {
+                        let resource = matches!(b, 1000 | 1001 | 1012);
+                        for r in list(12, u32_at(p, 8) / 4, 4).chunks_exact(4).map(|r| u32_at(r, 0)) {
+                            if resource { gpu.forget(a, r) } else { gpu.forget_state(a, r) }
+                        }
+                    }
+                    52 => gpu.invalidate(a, list(8, b, 8)),
+                    _ => {
+                        if let (Some(task), Some(kernel)) = (self.tasks.get(a), self.tasks.get(0)) {
+                            gpu.synchronize(Guest { number: a, task, kernel }, list(8, b, 4));
+                        }
+                    }
+                }
+            }
             58 => {
                 let pairs = info::device(a, b.min(PAGE as u32 / 8 - 1));
                 if self.shared.mem.write_bytes(u64::from(u32_at(p, 8)) * PAGE, &pairs).is_err() {
@@ -386,7 +430,8 @@ impl Worker {
                 }
             }
             55 => {
-                if self.tasks.get(a).and_then(|t| work::run(t, p, self.census.as_mut())).is_none() {
+                let guest = self.tasks.get(a).zip(self.tasks.get(0)).map(|(task, kernel)| Guest { number: a, task, kernel });
+                if guest.and_then(|g| work::run(g, p, self.gpu.as_mut(), self.census.as_mut())).is_none() {
                     log::warn!("macgpu: work of task {a} that cannot be read");
                 }
             }
@@ -439,7 +484,10 @@ impl PciFunction for MacGpu {
         PciIds { vendor: 0x106B, device: 0xEEEE, class: 0x03_80_00, revision: 0, subsystem_vendor: 0x106B, subsystem: 0xEEEE }
     }
     fn bars(&self) -> Vec<BarSpec> {
-        vec![BarSpec { index: 0, size: REGISTERS, is_64bit: false, prefetchable: false }]
+        vec![
+            BarSpec { index: BAR_REGISTERS, size: REGISTERS, is_64bit: false, prefetchable: false },
+            BarSpec { index: BAR_MEMORY, size: bochs::VRAM_SIZE, is_64bit: false, prefetchable: true },
+        ]
     }
     fn capabilities_pointer(&self) -> u8 {
         CAP_MSI as u8
@@ -470,14 +518,26 @@ impl PciFunction for MacGpu {
         }
     }
 
-    fn bar_read(&mut self, _bar: u8, offset: u64, data: &mut [u8]) {
+    fn bar_moved(&mut self, bar: u8, addr: Option<u64>) {
+        if bar == BAR_MEMORY {
+            self.plain.bar_moved(bochs::BAR_FB, addr);
+        }
+    }
+
+    fn bar_read(&mut self, bar: u8, offset: u64, data: &mut [u8]) {
+        if bar != BAR_REGISTERS || offset < PLAIN {
+            return self.plain.bar_read(if bar == BAR_REGISTERS { bochs::BAR_MMIO } else { bochs::BAR_FB }, offset, data);
+        }
         let low = u64::from(self.shared.read(offset & !3));
         let high = if data.len() == 8 { u64::from(self.shared.read((offset & !3) + 4)) } else { 0 };
         from_u64((high << 32 | low) >> ((offset & 3) * 8), data);
     }
 
-    fn bar_write(&mut self, _bar: u8, offset: u64, data: &[u8]) {
-        if offset & 3 != 0 || data.len() < 4 {
+    fn bar_write(&mut self, bar: u8, offset: u64, data: &[u8]) {
+        if bar == BAR_REGISTERS && offset < PLAIN {
+            return self.plain.bar_write(bochs::BAR_MMIO, offset, data);
+        }
+        if bar != BAR_REGISTERS || offset & 3 != 0 || data.len() < 4 {
             return;
         }
         let v = to_u64(data);

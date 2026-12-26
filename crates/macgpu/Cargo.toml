@@ -10,3 +10,5 @@ workspace = true
 [dependencies]
 devices = { path = "../devices" }
 log = "0.4"
+air = { path = "../air" }
+ash = "0.38"

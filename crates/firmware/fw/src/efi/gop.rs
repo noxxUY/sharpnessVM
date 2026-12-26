@@ -1,8 +1,8 @@
-//! EFI_GRAPHICS_OUTPUT_PROTOCOL on top of the Bochs/QEMU std-VGA display (PCI 1234:1111, or 1af4:1050).
+//! EFI_GRAPHICS_OUTPUT_PROTOCOL on top of the Bochs/QEMU std-VGA display (PCI 1234:1111, 1af4:1050 or 106b:eeee).
 //!
 //! Enough for the Linux EFI stub to fill `screen_info` (efifb/simpledrm) and for bootloaders
-//! that draw with `Blt`. Pixel format is BGRX, 32 bpp, linear framebuffer in BAR0; modes are
-//! switched through the dispi registers in BAR2 (see `docs/platform.md`).
+//! that draw with `Blt`. Pixel format is BGRX, 32 bpp, linear framebuffer in one BAR; modes are
+//! switched through the dispi registers in another (see `docs/platform.md`).
 use super::{devpath, protocols};
 use crate::mmio;
 use crate::pci::Device;
@@ -11,10 +11,9 @@ use core::ffi::c_void;
 use r_efi::efi::Status;
 use r_efi::protocols::{device_path, graphics_output as g};
 
-/// The plain display, and the virtio-gpu one (whose boot framebuffer has the same BARs and registers).
-const DISPLAYS: [(u16, u16); 2] = [(0x1234, 0x1111), (0x1AF4, 0x1050)];
-const BAR_FB: u8 = 0;
-const BAR_MMIO: u8 = 2;
+/// Vendor, device, BAR of the framebuffer and BAR of the registers: the plain display, and the start of the virtio-gpu
+/// one and of the one for macOS, whose driver wants its own registers in BAR 0.
+const DISPLAYS: [(u16, u16, u8, u8); 3] = [(0x1234, 0x1111, 0, 2), (0x1AF4, 0x1050, 0, 2), (0x106B, 0xEEEE, 2, 0)];
 const DISPI: u64 = 0x500;
 
 const INDEX_XRES: u64 = 1;
@@ -244,11 +243,12 @@ pub fn framebuffer() -> Option<(u64, u32, u32, u32)> {
 /// 1024x768). Does nothing (and returns false) without a display. The protocol is published later by
 /// [`install_protocol`], once the EFI tables exist; the boot menu can already draw into [`framebuffer`].
 pub fn init(devs: &[Device], requested: Option<(u32, u32)>) -> bool {
-    let Some(d) = devs.iter().find(|d| DISPLAYS.contains(&(d.vendor, d.device))) else {
+    let known = |d: &Device| DISPLAYS.iter().find(|k| (k.0, k.1) == (d.vendor, d.device)).map(|k| (k.2, k.3));
+    let Some((d, (memory, registers))) = devs.iter().find_map(|d| Some((d, known(d)?))) else {
         crate::println!("gop: no display device, serial only");
         return false;
     };
-    let (Some(fb), Some(regs)) = (d.bar(BAR_FB), d.bar(BAR_MMIO)) else {
+    let (Some(fb), Some(regs)) = (d.bar(memory), d.bar(registers)) else {
         crate::println!("gop: display without BAR0/BAR2, ignoring it");
         return false;
     };

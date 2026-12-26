@@ -428,6 +428,13 @@ impl<H: Hypervisor> Machine<H> {
             let (function, display) = gpu::attach(gpu_cfg, mem_access.clone(), irq.clone(), mapper, fast);
             pci.lock().unwrap().add(function);
             Some(display)
+        } else if let Some(folder) = std::env::var_os("SHARPNESSVM_MACGPU").filter(|_| cfg.display && cfg.setup.mac) {
+            // Not chosen on its own yet. The folder gets notes of what macOS asks of the card; `1` = none.
+            let notes = Some(folder).filter(|f| f != "1").map(Into::into);
+            let mapper = Arc::new(VmMapper(Arc::downgrade(&vm)));
+            let (function, display) = macgpu::MacGpu::new(mem_access.clone(), irq.clone(), mapper, resolution, notes)?;
+            pci.lock().unwrap().add(Box::new(function));
+            Some(display)
         } else if cfg.display {
             let (function, display) = devices::bochs::BochsDisplay::with_preferred(Arc::new(VmMapper(Arc::downgrade(&vm))), resolution);
             pci.lock().unwrap().add(Box::new(function));
@@ -435,11 +442,6 @@ impl<H: Hypervisor> Machine<H> {
         } else {
             None
         };
-        // While it only listens: a second card, next to the plain one, that notes in this folder what macOS asks of it.
-        if let Some(folder) = std::env::var_os("SHARPNESSVM_MACGPU").filter(|_| cfg.setup.mac) {
-            let (function, _) = macgpu::MacGpu::new(mem_access.clone(), irq.clone(), resolution, Some(folder.into()))?;
-            pci.lock().unwrap().add(Box::new(function));
-        }
         let mut sound_out = match &cfg.sound {
             // A PC without speakers, or a file that cannot be written, must not keep the VM from starting.
             Some(target) => Some(sound::open(target).or_else(|e| {

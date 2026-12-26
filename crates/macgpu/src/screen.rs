@@ -22,6 +22,8 @@ const EVENT_CONNECTED: u32 = 4;
 
 /// What the window shows. Every picture gets memory of its own, as [`Display::frame`] asks.
 pub struct Screen {
+    /// Shown until the driver presents its first picture.
+    start: Arc<dyn Display>,
     now: Mutex<Option<(DisplayMode, Arc<FbMemory>)>>,
     generation: AtomicU64,
     frame: AtomicU64,
@@ -29,15 +31,21 @@ pub struct Screen {
 
 impl Display for Screen {
     fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        // Both only grow, so any change of either is seen.
+        self.generation.load(Ordering::Acquire) + self.start.generation()
     }
     fn scanout(&self) -> Option<Scanout> {
         let now = self.now.lock().unwrap();
-        let (mode, memory) = now.as_ref()?;
+        let Some((mode, memory)) = now.as_ref() else {
+            let mut s = self.start.scanout()?;
+            s.generation = self.generation();
+            return Some(s);
+        };
         Some(Scanout::new(*mode, self.generation(), memory.clone(), 0))
     }
     fn frame(&self) -> Option<u64> {
-        Some(self.frame.load(Ordering::Acquire))
+        // The plain display does not count its pictures.
+        self.now.lock().unwrap().as_ref().map(|_| self.frame.load(Ordering::Acquire))
     }
 }
 
@@ -55,11 +63,11 @@ pub struct Port {
 }
 
 impl Port {
-    pub fn new(mem: Arc<dyn GuestMemoryAccess>, preferred: (u32, u32)) -> Self {
+    pub fn new(mem: Arc<dyn GuestMemoryAccess>, preferred: (u32, u32), start: Arc<dyn Display>) -> Self {
         let first = (preferred.0.min(MAX_WIDTH), preferred.1.min(MAX_HEIGHT));
         let mut modes = vec![first];
         modes.extend(OTHER_MODES.into_iter().filter(|&m| m != first));
-        let screen = Arc::new(Screen { now: Mutex::new(None), generation: AtomicU64::new(0), frame: AtomicU64::new(0) });
+        let screen = Arc::new(Screen { start, now: Mutex::new(None), generation: AtomicU64::new(0), frame: AtomicU64::new(0) });
         Self { mem, modes, page: None, serial: 0, connected: false, presents: 0, spare: Vec::new(), screen }
     }
 

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use crate::bytes::{u32_at, u64_at};
+use crate::gpu::{Gpu, Guest};
 use crate::info;
 use crate::task::{Record, Task};
 
@@ -60,7 +61,8 @@ impl Census {
 }
 
 /// Runs one piece of work. `None` = it cannot be read.
-pub fn run(task: &Task, payload: &[u8], census: Option<&mut Census>) -> Option<()> {
+pub fn run(guest: Guest, payload: &[u8], gpu: Option<&mut Gpu>, census: Option<&mut Census>) -> Option<()> {
+    let task = guest.task;
     let (resources, buffers) = (u32_at(payload, 4) as usize, u32_at(payload, 8) as usize);
     let list = payload.get(12..)?;
     let streams = list.get(resources.checked_mul(24)?..)?;
@@ -73,6 +75,7 @@ pub fn run(task: &Task, payload: &[u8], census: Option<&mut Census>) -> Option<(
             }
         }
     }
+    let mut all = Vec::new();
     for s in streams.chunks_exact(16).take(buffers) {
         let stream = task.read(u64_at(s, 0), usize::try_from(u64_at(s, 8)).ok()?)?;
         let encoder = *stream.get(4)?;
@@ -80,7 +83,7 @@ pub fn run(task: &Task, payload: &[u8], census: Option<&mut Census>) -> Option<(
         let mut at = 8;
         while at + 8 <= end {
             let (command, length) = (u32_at(&stream, at), u32_at(&stream, at + 4) as usize);
-            let data = stream.get(at + 8..at.checked_add(length)?)?;
+            let data = stream.get(at + 8..at.checked_add(length)?)?; // a length under 8 is refused too
             if encoder == ENCODER_INFO {
                 answer(task, command, data);
             }
@@ -104,6 +107,10 @@ pub fn run(task: &Task, payload: &[u8], census: Option<&mut Census>) -> Option<(
             }
             at += length;
         }
+        all.push(stream);
+    }
+    if let Some(gpu) = gpu {
+        gpu.run(guest, list.get(..resources * 24)?, &all)?;
     }
     if let Some(c) = census.filter(|c| c.works % 64 == 1) {
         c.save();

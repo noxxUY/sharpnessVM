@@ -78,7 +78,8 @@ pub enum Op {
     SetField(Value, Value, Vec<u32>),
     Phi(Vec<(Value, Label)>),
     Call(Value, Vec<Value>),
-    Local(TypeId),
+    /// The type is in the pointer's uses.
+    Local,
 }
 
 #[derive(Debug, Clone)]
@@ -552,8 +553,8 @@ impl Body<'_> {
                 (Op::Phi(from), ty)
             }
             19 => {
-                let ty = f.next()? as TypeId;
-                (Op::Local(ty), self.m.pointer(0))
+                f.next()?;
+                (Op::Local, self.m.pointer(0))
             }
             34 => {
                 f.next()?;
