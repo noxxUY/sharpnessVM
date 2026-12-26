@@ -14,6 +14,8 @@ pub use os::{Process, detached};
 pub const ENGINE: &str = "sharpnessvm-engine";
 pub const APP: &str = "sharpnessvm-gui";
 pub const MCP: &str = "sharpnessvm-mcp";
+/// Runs inside the VMs of the lab (`crates/guest-helper`), which have Windows whatever this PC has.
+pub const HELPER: &str = if cfg!(windows) { "sharpnessvm-helper" } else { "sharpnessvm-helper.exe" };
 
 /// A program of ours, next to the running one.
 pub fn sibling(name: &str) -> io::Result<PathBuf> {

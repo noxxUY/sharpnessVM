@@ -9,6 +9,7 @@ pub mod host;
 pub mod keys;
 pub mod launch;
 mod machine;
+pub mod netlog;
 pub mod pipe;
 mod proto;
 pub mod server;

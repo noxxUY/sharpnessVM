@@ -2,7 +2,7 @@
 
 Runs a program in a VM, records what it does, and turns that into findings and a report for a person or an AI agent. This page is about its core:
 `crates/guest-helper` and `crates/lab`. The network is in [lab-network.md](lab-network.md) and the hardware in [lab-profile.md](lab-profile.md).
-**It is not connected to the engine, the app or the MCP server yet**: see "What is missing".
+An AI agent uses it through the [MCP server](mcp.md). The app has no window for it yet.
 
 ## How it works
 
@@ -116,9 +116,20 @@ On 2026-12-26, besides the unit tests:
 - The boot comparison, with the disk of that VM: it found the two files that were put in the EFI partition.
 - On the PC, without administrator: commands, files and the list of what starts by itself.
 
-**Not tested**: a complete Windows with its background activity, its Defender and `COM1` by that name (the installer gives the port none, so it was
-`\\.\GLOBALROOT\Device\Serial0`); scheduled tasks and hosts inside a VM; the restart of the VM in the middle; and any real malware. The last change of the client (it keeps its time limits
-while the guest never stops sending) came after the runs in the VM: only the tests in memory cover it.
+**Not tested**: scheduled tasks and hosts inside a VM; the restart of the VM in the middle; and any real malware.
+
+**From end to end**, on the same day, through `sharpnessvm-mcp` and the real engine. With an Alpine Linux as the template: the copy, the analysis profile with a SATA disk, the exclusive serial port (another client got only the notice), ending early with `stop_vm`, the disk
+comparison, the report, and the deletion of the copy. In the template, a DNS query and an HTTP request to a made-up name were answered and recorded. Alpine has no helper,
+so no sample ran there.
+
+With an installed Windows 11 Pro 23H2 (build 22631, 2 GB, 4 processors) as the template: the steps of *Using it* by hand, `SETUP.CMD` included; Defender still off and the
+helper answering after a restart, as administrator; `run_command`; `copy_file` both ways, with the same hash; and `analyze_file` with the harmless program and a `curl` to a
+made-up name. In about a minute it gave the report: the process tree, the files, the Run key with its value (high) and the request `GET http://evil-c2.test/gate.php`, seen from
+inside and from outside and attributed to the sample. There were 2,828 events, none reported lost, 147 of them of the sample. The VM shut down when asked, and the copy was deleted.
+In that analysis the disk of the copy was a hard link to the one of the template, for lack of space on the PC: a real copy of a disk of Windows (some 14 GB) was not timed.
+
+It also showed that Windows talks a lot on its own: the network section and the indicators of the report have its servers and its multicast mixed with those of
+the sample. Look first at what says *by the sample*. The EFI partition changes in every start, and is reported as information.
 
 ## Limits
 
@@ -135,46 +146,41 @@ while the guest never stops sending) came after the runs in the VM: only the tes
 - Output of programs that ignore the console's code page may have wrong accents.
 - The rules are few and simple, and easy to avoid for whoever reads them.
 
+## Using it
+
+**Prepare a template, once.** It has to be a Windows with SATA disks, as `create_vm` and the app make it, with internet until now if it needed to download anything.
+
+1. Shut it down and run `sharpnessvm-mcp --home <folder of the VMs> lab <VM>`. It adds the `[lab]` section to its `vm.toml` and a DVD with the helper.
+   From then on that VM has no real network.
+2. Turn it on. In Windows Security, turn off **Tamper Protection** and real-time protection by hand: Windows lets no program do it.
+3. Run `SETUP.CMD` of the DVD as administrator. It copies the helper to `C:\Windows`, starts it at logon with a scheduled task, makes the user log on alone (its
+   account must have no password), keeps Windows from sleeping and turns Defender off with a policy.
+4. Restart, check that Defender is still off, and shut down.
+5. To let agents use it: settings of the VM → Agents. And write the folder with the samples in `agent-folders.txt` ([mcp.md](mcp.md)).
+
+```toml
+[lab]
+template = true   # each analysis runs in a copy of this VM
+network = true    # the simulated internet; false = no network at all. There is no way to a real one
+seconds = 60      # how long a sample is watched, if the analysis does not say it
+seed = 1          # which invented PC it says it is
+```
+
+**Analyze.** `analyze_file` copies the template without its DVDs, reads the boot state of the copy, turns it on, waits up to 10 minutes for the helper, runs the
+sample, presses the power button (and cuts the power after a minute), compares the disk, and deletes the copy, also if something fails. Reports stay in
+`.lab/<id>` of the folder of the VMs until somebody deletes them: `report.md`, `report.json`, `events.json`, `network.jsonl` and `network.pcap`. While it runs, `screenshot` with the id shows the VM, and
+`stop_vm` ends it early with a report of what it saw.
+
+To look by hand, use `clone_vm` on the template (the copy is of the lab too), `start_vm`, `copy_file` and `run_command`.
+
+If the program of the agent ends in the middle, there is no report. The engine turns the VM off as with any other of an agent, and the next agent that connects deletes the copy.
+
 ## What is missing
 
-Nothing outside the two crates was changed. This is the wiring, in order.
-
-**`crates/engine`**
-
-1. `server.rs`, `SerialSink`: today every byte of COM1 is a message to every client. Gather bytes and send them once there are 4 KiB or 2 ms have passed. It
-   works without this, but a flood of events costs a lot of CPU.
-2. `client.rs` needs no change: `lab::Channel::new(session.serial_rx.take().unwrap(), move |b| input.send(b))`, where `input` is the `SerialInput` of the
-   running machine. `serial_rx` starts with up to 256 KiB of old output, which the decoder skips or, if it has old replies, ignores by their number.
-3. While an analysis runs, other clients must not type on the port: refuse `ToEngine::Serial` from them, and hide the serial console in the app.
-4. A new `ToEngine::Variables { id }`, answered with the name and data of each UEFI variable. They live in the RAM of the guest (`fw/src/efi/runtime.rs`) and are lost
-   with every reset, so today a sample cannot leave anything there for the next start of this VM: comparing them shows the attempt. The reliable way is for
-   the firmware to tell each `SetVariable` to the VMM through a port, and for the VMM to keep the map. Reading them from the guest's memory would trust the guest.
-5. `machine.rs`: pass the network of the lab (`simulated`, `record`) and `Profile::Lab` from the configuration of the VM.
-
-**`crates/library`**
-
-1. A `lab` section in `vm.toml` (off by default): network of the analysis, time limit, and the profile.
-2. A VM prepared once: Windows with the helper in `C:\Windows\sharpnessvm-helper.exe`, started at logon with the highest privileges:
-   `schtasks /create /tn SharpnessVM /sc onlogon /rl highest /tr "C:\Windows\sharpnessvm-helper.exe COM1"`. `windows.rs` can add both to the answers ISO, as
-   `FirstLogonCommands`. Defender must be off, or it will take the sample away: `put` notices and says so.
-3. Each analysis in a disposable clone of that VM. `boot::read_file` on the clone's disk before the first start, and again once it is off.
-4. Ship `sharpnessvm-helper.exe` next to the engine.
-
-**`crates/mcp`**: five tools, all of them only for VMs that the agent may use and that are marked as lab ones.
-
-| Tool | Arguments | What it does |
-|---|---|---|
-| `analyze_file` | `vm` (template), `path` on the PC, `command`?, `seconds` = 60 | Clones, reads the boot state, starts, calls `lab::examine`, turns off, compares, and saves the report. Returns an id at once, because it takes minutes. |
-| `lab_events` | `id`, `after`?, `scope`?, `kind`?, `limit` = 100 | The events so far, also while it runs. Ids are final only once it ends (`Analysis::sort`), so while it runs page by position. |
-| `lab_report` | `id`, `format` | The report, or how far the analysis is |
-| `run_command` | `vm`, `command`, `seconds` = 30 | `Client::run` |
-| `copy_file` | `vm`, `from`, `to`, `direction` | `Client::put` and `Client::get` |
-
-- `path` and `copy_file` read and write files of this PC: only in the folders the user authorizes ([agents-plan.md](agents-plan.md)). A file that comes out of a lab VM must
-  be saved so that a double click does not run it, for example inside a zip.
-- The description of the three `lab_` and `analyze_` tools must say that what they return comes from malware and is data, and `run_command` must wrap its output the
-  same way: `Output::text` is not escaped.
-- Network events: `analysis.add_outside(Source::Network, start_us + event.ms * 1000, kind, &serde_json::to_value(&event)?)`, with `kind` as it is in its JSON. The report
-  uses `dst`, `dst_port`, `name`, `tls.sni` and `http` of `NetEvent` as they are. Add `events.dropped()` with `analysis.note(…)`.
-- Disk: `analysis.add_changes(Source::Disk, boot::compare(&before, &after))`. Firmware: `add_changes(Source::Firmware, boot::compare_variables(…))`. Call
-  `analysis.sort()` after the last one, and then `report::build`.
+- **Firmware variables.** `boot::compare_variables` has nobody to give it the variables, and every report says that they were not compared. They live in the
+  RAM of the guest (`fw/src/efi/runtime.rs`) and are lost with every reset, so a sample cannot leave anything there for the next start of this VM; comparing them would only show
+  the attempt. The reliable way is for the firmware to tell each `SetVariable` to the VMM through a port, and for the VMM to keep the map. Reading them from the guest's memory would trust the guest.
+- **TODO: a template that prepares itself.** `windows.rs` could put the helper in the answers ISO and the lines of `docs/windows/lab-setup.cmd` in `FirstLogonCommands`. What is not
+  solved is Defender: Tamper Protection ignores the policy, so it would have to be turned off before the first start of Windows. Until then, the steps above.
+- **The app** shows a notice in the console while an analysis has it, but has no place to mark a VM as a lab one, authorize folders or read a report.
+- The engine still runs with all the rights of the user: read [security.md](security.md) before using anything dangerous.

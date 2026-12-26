@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 
 const ANSWERS: &str = include_str!("../../../docs/windows/autounattend.xml");
+const LAB_SETUP: &str = include_str!("../../../docs/windows/lab-setup.cmd");
 const DEFAULT_TIME_ZONE: &str = "Montevideo Standard Time";
 
 /// Writes the answers ISO. `unattended`: Setup asks nothing (Spanish ISO, wipes the VM's disk, local
@@ -16,6 +17,12 @@ const DEFAULT_TIME_ZONE: &str = "Montevideo Standard Time";
 pub fn write_answers_iso(path: &Path, unattended: bool) -> Result<()> {
     let xml = answers(unattended, &host_time_zone().unwrap_or_else(|| DEFAULT_TIME_ZONE.into()))?;
     std::fs::write(path, iso("ANSWERS", &[("AUTOUNATTEND.XML", xml.as_bytes())])).with_context(|| trf!("escribiendo {}", path.display()))
+}
+
+/// Writes the DVD that prepares a Windows for the lab: the helper and a script that installs it.
+pub(crate) fn write_lab_iso(path: &Path, helper: &[u8]) -> Result<()> {
+    let setup = LAB_SETUP.replace("\r\n", "\n").replace('\n', "\r\n");
+    std::fs::write(path, iso("LABTOOLS", &[("HELPER.EXE", helper), ("SETUP.CMD", setup.as_bytes())])).with_context(|| trf!("escribiendo {}", path.display()))
 }
 
 fn answers(unattended: bool, time_zone: &str) -> Result<String> {

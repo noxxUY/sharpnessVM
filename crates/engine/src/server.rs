@@ -5,13 +5,14 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use devices::StopReason;
 use devices::display::FbMemory;
+use i18n::app::tr;
 
 use crate::machine::{self, Handles};
 use crate::pipe::{Listener, Pipe};
@@ -21,6 +22,9 @@ use crate::proto::{Cursor, Exit, FromEngine, Picture, ToEngine, VERSION};
 pub const LOG_FILE: &str = "engine.log";
 /// Console output kept for clients that come later.
 const SERIAL_LOG: usize = 256 * 1024;
+/// The guest writes byte by byte. They go to the clients together, once there are this many or this time has passed.
+const SERIAL_BATCH: usize = 4096;
+const SERIAL_WAIT: Duration = Duration::from_millis(2);
 /// Messages waiting for a client; one that falls further behind is dropped.
 const QUEUE: usize = 4096;
 /// How often the screen is looked at.
@@ -44,6 +48,8 @@ struct State {
     clients: Vec<Slot>,
     next_id: u64,
     serial: VecDeque<u8>,
+    /// The client that has the console for itself.
+    serial_owner: Option<u64>,
     machine: Option<(u32, Handles)>,
     epochs: u32,
     /// Asked to stop, maybe before there was a machine.
@@ -57,7 +63,14 @@ struct State {
 
 impl State {
     fn broadcast(&mut self, m: &FromEngine) {
+        self.send_to(m, |_| true);
+    }
+
+    fn send_to(&mut self, m: &FromEngine, which: impl Fn(u64) -> bool) {
         self.clients.retain(|c| {
+            if !which(c.id) {
+                return true;
+            }
             let ok = c.tx.try_send(m.clone()).is_ok();
             if !ok {
                 c.pipe.shutdown();
@@ -73,16 +86,55 @@ struct Hub {
     state: Mutex<State>,
     /// How many clients want to hear the VM.
     listeners: Arc<AtomicU32>,
+    /// Console output that is not in `state` yet. Its lock is always taken before that one.
+    pending: Mutex<Vec<u8>>,
+    wrote: Condvar,
+}
+
+/// What clients without the console see in it.
+fn serial_notice() -> FromEngine {
+    FromEngine::Serial(format!("\r\n[{}]\r\n", tr("un análisis está usando el puerto serie")).into_bytes())
 }
 
 impl Hub {
     fn new(name: &str, dir: &Path) -> Self {
         let hello = FromEngine::Hello { version: VERSION, name: name.into(), dir: dir.to_string_lossy().into_owned() };
-        Self { hello, state: Mutex::default(), listeners: Arc::default() }
+        Self { hello, state: Mutex::default(), listeners: Arc::default(), pending: Mutex::default(), wrote: Condvar::new() }
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        let mut pending = self.pending.lock().unwrap();
+        let first = pending.is_empty();
+        pending.extend(bytes);
+        if pending.len() >= SERIAL_BATCH {
+            self.flush(pending);
+        } else if first {
+            self.wrote.notify_one();
+        }
+    }
+
+    fn flush(&self, mut pending: MutexGuard<Vec<u8>>) {
+        if !pending.is_empty() {
+            self.serial(&pending);
+            pending.clear();
+        }
+    }
+
+    /// Sends what is not enough for a batch, for as long as the process lives.
+    fn flush_late(&self) {
+        loop {
+            drop(self.wrote.wait_while(self.pending.lock().unwrap(), |p| p.is_empty()).unwrap());
+            thread::sleep(SERIAL_WAIT);
+            self.flush(self.pending.lock().unwrap());
+        }
     }
 
     fn serial(&self, bytes: &[u8]) {
         let mut s = self.state.lock().unwrap();
+        if let Some(owner) = s.serial_owner {
+            // Not for the log either: it is a conversation with the helper of the lab, not text.
+            return s.send_to(&FromEngine::Serial(bytes.to_vec()), |id| id == owner);
+        }
         s.serial.extend(bytes);
         let extra = s.serial.len().saturating_sub(SERIAL_LOG);
         s.serial.drain(..extra);
@@ -101,6 +153,7 @@ impl Hub {
     }
 
     fn exited(&self, exit: Exit) {
+        self.flush(self.pending.lock().unwrap());
         let mut s = self.state.lock().unwrap();
         s.machine = None;
         s.broadcast(&FromEngine::Exited(exit.clone()));
@@ -115,7 +168,7 @@ impl Hub {
             past.push(FromEngine::Ready { epoch: *epoch, display: h.display.is_some(), pointer: h.pointer.is_some() });
             past.push(FromEngine::Paused(h.control.is_paused()));
         }
-        past.push(FromEngine::Serial(s.serial.iter().copied().collect()));
+        past.push(if s.serial_owner.is_some() { serial_notice() } else { FromEngine::Serial(s.serial.iter().copied().collect()) });
         past.extend(s.exit.clone().map(FromEngine::Exited));
         for m in past {
             let _ = tx.try_send(m);
@@ -127,7 +180,34 @@ impl Hub {
     }
 
     fn detach(&self, id: u64) {
+        self.free_serial(id);
         self.state.lock().unwrap().clients.retain(|c| c.id != id);
+    }
+
+    fn take_serial(&self, client: u64) -> bool {
+        // What was written before is for everybody.
+        let pending = self.pending.lock().unwrap();
+        self.flush(pending);
+        let mut s = self.state.lock().unwrap();
+        if s.serial_owner.is_none() {
+            s.serial_owner = Some(client);
+            s.send_to(&serial_notice(), |id| id != client);
+        }
+        s.serial_owner == Some(client)
+    }
+
+    fn free_serial(&self, client: u64) {
+        // The rest of that conversation is not for the others.
+        let pending = self.pending.lock().unwrap();
+        self.flush(pending);
+        let mut s = self.state.lock().unwrap();
+        if s.serial_owner == Some(client) {
+            s.serial_owner = None;
+        }
+    }
+
+    fn may_type(&self, client: u64) -> bool {
+        self.state.lock().unwrap().serial_owner.is_none_or(|owner| owner == client)
     }
 
     fn machine(&self) -> Option<(u32, Handles)> {
@@ -165,7 +245,7 @@ impl Hub {
         let listens = h.power_button.press();
         log::info!("the agent is gone: turning the VM off (the guest listens to the power button: {listens})");
         if !listens || alone(SHUTDOWN) {
-            self.handle(ToEngine::Stop, &sync_channel(1).0);
+            self.handle(0, ToEngine::Stop, &sync_channel(1).0);
         }
     }
 
@@ -177,9 +257,15 @@ impl Hub {
         }
     }
 
-    fn handle(&self, m: ToEngine, reply: &SyncSender<FromEngine>) {
+    /// `client` is the id of who sent `m`; no client has 0.
+    fn handle(&self, client: u64, m: ToEngine, reply: &SyncSender<FromEngine>) {
         if m == ToEngine::Stop {
             self.state.lock().unwrap().stop = true;
+        }
+        match m {
+            ToEngine::TakeSerial { id } => return drop(reply.try_send(FromEngine::Done { id, ok: self.take_serial(client) })),
+            ToEngine::FreeSerial => return self.free_serial(client),
+            _ => {}
         }
         let Some((_, h)) = self.machine() else {
             if let ToEngine::Pause { id } | ToEngine::PowerButton { id } = m {
@@ -192,7 +278,11 @@ impl Hub {
             ToEngine::PointerAbs { x, y } => h.pointer.iter().for_each(|p| p.abs(x, y)),
             ToEngine::PointerButtons(b) => h.pointer.iter().for_each(|p| p.buttons(b)),
             ToEngine::PointerWheel(d) => h.pointer.iter().for_each(|p| p.wheel(d)),
-            ToEngine::Serial(b) => h.input.push(&b),
+            ToEngine::Serial(b) => {
+                if self.may_type(client) {
+                    h.input.push(&b);
+                }
+            }
             ToEngine::Pause { id } => {
                 let was = h.control.is_paused();
                 let ok = h.control.pause(PAUSE_TIMEOUT);
@@ -212,7 +302,7 @@ impl Hub {
             }
             ToEngine::Stop => h.control.request_stop(StopReason::HostRequest),
             ToEngine::Reset => h.control.request_stop(StopReason::Reset),
-            ToEngine::Hello { .. } | ToEngine::Agent { .. } | ToEngine::Listen(_) | ToEngine::ScreenDone { .. } => {}
+            ToEngine::Hello { .. } | ToEngine::Agent { .. } | ToEngine::Listen(_) | ToEngine::ScreenDone { .. } | ToEngine::TakeSerial { .. } | ToEngine::FreeSerial => {}
         }
     }
 }
@@ -221,7 +311,7 @@ struct SerialSink(Arc<Hub>);
 
 impl Write for SerialSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.serial(buf);
+        self.0.write(buf);
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -245,6 +335,10 @@ pub fn run(dir: &Path) -> Result<()> {
     let mut listener = Listener::new(&crate::vm_pipe(&dir)).context("the VM is already running")?;
     let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let hub = Arc::new(Hub::new(&name, &dir));
+    thread::Builder::new().name("serial".into()).spawn({
+        let hub = hub.clone();
+        move || hub.flush_late()
+    })?;
     let (now, ever) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
     thread::Builder::new().name("clients".into()).spawn({
         let (hub, now, ever) = (hub.clone(), now.clone(), ever.clone());
@@ -324,7 +418,7 @@ fn serve(hub: &Arc<Hub>, pipe: Arc<Pipe>) {
                     if !agent && matches!(m, ToEngine::Key { .. } | ToEngine::PointerButtons(_) | ToEngine::Serial(_)) {
                         hub.user_took_over();
                     }
-                    hub.handle(m, &tx)
+                    hub.handle(id, m, &tx)
                 }
             }
         }
@@ -463,6 +557,80 @@ mod tests {
         drop(c);
         t.join().unwrap();
         assert_eq!(hub.listeners.load(Ordering::Relaxed), 0);
+    }
+
+    /// The next console output a client gets, as text.
+    fn console(c: &crate::pipe::Pipe) -> String {
+        loop {
+            if let FromEngine::Serial(b) = c.receive(Some(Duration::from_secs(5))).unwrap() {
+                return String::from_utf8(b).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_of_the_console_travel_together_and_in_order() {
+        let (hub, c, t) = test_hub("batch");
+        c.send(&ToEngine::Hello { version: VERSION }).unwrap();
+        assert_eq!(console(&c), "antes ");
+        // Nobody flushes yet: only a full batch goes.
+        let sent: String = (0..SERIAL_BATCH + 10).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let mut sink = SerialSink(hub.clone());
+        sent.bytes().for_each(|b| sink.write_all(&[b]).unwrap());
+        assert_eq!(console(&c), sent[..SERIAL_BATCH]);
+        thread::spawn({
+            let hub = hub.clone();
+            move || hub.flush_late()
+        });
+        assert_eq!(console(&c), sent[SERIAL_BATCH..]);
+        // A few bytes do not wait for more.
+        sink.write_all(b"login:").unwrap();
+        assert_eq!(console(&c), "login:");
+        // The end comes after everything that was written.
+        sink.write_all(b"bye").unwrap();
+        hub.exited(Exit::PowerOff);
+        assert_eq!(console(&c), "bye");
+        drop(c);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn an_analysis_has_the_console_for_itself() {
+        let (hub, user, t) = test_hub("owner");
+        user.send(&ToEngine::Hello { version: VERSION }).unwrap();
+        assert_eq!(console(&user), "antes ");
+        let hello = hub.state.lock().unwrap().clients[0].id;
+        let (tx, rx) = sync_channel(QUEUE);
+        let lab = hello + 1;
+        let notice = |m: FromEngine| matches!(m, FromEngine::Serial(b) if std::str::from_utf8(&b).unwrap().contains("análisis"));
+
+        assert!(hub.may_type(hello));
+        hub.handle(lab, ToEngine::TakeSerial { id: 1 }, &tx);
+        assert_eq!(rx.recv().unwrap(), FromEngine::Done { id: 1, ok: true });
+        assert!(hub.may_type(lab) && !hub.may_type(hello));
+        assert!(notice(user.receive(None).unwrap()));
+        user.send(&ToEngine::TakeSerial { id: 2 }).unwrap();
+        assert_eq!(user.receive::<FromEngine>(None).unwrap(), FromEngine::Done { id: 2, ok: false });
+        // Giving back what one does not have changes nothing.
+        user.send(&ToEngine::FreeSerial).unwrap();
+        user.send(&ToEngine::Pause { id: 3 }).unwrap();
+        assert_eq!(user.receive::<FromEngine>(None).unwrap(), FromEngine::Done { id: 3, ok: false });
+        assert!(!hub.may_type(hello));
+
+        // Its conversation reaches neither the others, nor the log, nor who comes later.
+        hub.write(b"secret");
+        let pipe = format!("sharpnessvm-test-owner2-{}", std::process::id());
+        let mut l = Listener::new(&pipe).unwrap();
+        let _late = Pipe::connect(&pipe).unwrap();
+        let (_, _, past) = hub.attach(&Arc::new(l.accept().unwrap()));
+        assert!(notice(past.try_iter().last().unwrap()));
+        hub.detach(lab);
+        assert!(hub.may_type(hello));
+        hub.serial(b"after");
+        assert_eq!(console(&user), "after");
+        assert_eq!(hub.state.lock().unwrap().serial, b"antes after");
+        drop(user);
+        t.join().unwrap();
     }
 
     #[test]

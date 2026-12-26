@@ -9,7 +9,7 @@ pub mod output;
 mod placement;
 
 pub use lab::Profile;
-pub use net::{HostFwd, UserNetConfig};
+pub use net::{EventReader, HostFwd, NetEvent, PcapOptions, RecordOptions, Recorder, UserNetConfig};
 pub use sound::SoundTarget;
 
 use std::io::Write;

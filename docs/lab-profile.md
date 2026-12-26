@@ -8,8 +8,8 @@ can still tell (see "What still gives it away").
 
 Only for the analysis lab. It is not meant for anti-cheat, exam proctoring, DRM or licence checks, and it is not an option of ordinary VMs:
 
-- It is not in `vm.toml`, the app or the CLI, nor a field of `MachineConfig`. The code that runs the lab has to call
-  `vmm::Machine::with_profile(hv, config, Profile::Lab(identity))`. `Machine::new` is always `Profile::Standard`.
+- It is not in the app or the CLI, nor a field of `MachineConfig`. The engine uses it only for VMs with a `[lab]` section in `vm.toml` ([lab.md](lab.md)), and
+  those never get a real network: `vmm::Machine::with_profile(hv, config, Profile::Lab(identity))`. `Machine::new` is always `Profile::Standard`.
 - The machine **refuses to start** with a network that reaches the internet, before it creates the partition.
   Only a VM without a network card, or with `UserNetConfig::simulated`, is accepted.
 - It also refuses virtio disks and virtio-gpu, which exist only in VMs. It warns in the log about few processors, little memory, a small
@@ -89,8 +89,8 @@ Each figure is one run on a PC in use, with 4 virtual processors:
 | Guest seconds between two `time` commands typed 14.1 s apart | 14.23 and 14.26 | 14.25 and 14.23 |
 | Reading the clock in Linux | 32 ns | 58 ns |
 
-So no extra processor use at rest shows above the noise, although Windows makes about four times as many exits. **Not tested:** an installed Windows (only
-its installer), long sessions, speed under load, and Intel hosts.
+So no extra processor use at rest shows above the noise, although Windows makes about four times as many exits. An installed Windows 11 also starts
+with it, in some 35 s to the desktop, but its speed was not measured. **Not tested:** long sessions, speed under load, and Intel hosts.
 
 ## What still gives it away
 

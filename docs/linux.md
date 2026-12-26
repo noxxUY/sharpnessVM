@@ -38,6 +38,8 @@ At run time the app needs a Vulkan or OpenGL driver. Sound uses ALSA's default d
 
 GNOME asks for permission the first time a machine takes the keyboard. On a desktop without `keyboard-shortcuts-inhibit` the machine gets every key except the combinations that the desktop keeps.
 
+The malware lab needs `sharpnessvm-helper.exe`, a Windows program, next to the others: build it on Windows with `cargo build --release -p guest-helper` and copy it. The lab itself has not been tested on Linux.
+
 ## Tested, and not yet
 
 Everything below ran inside WSL 2 on Windows 11, so KVM was nested and there was no real GPU.

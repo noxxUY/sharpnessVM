@@ -38,7 +38,7 @@ You need Windows 11 with **Windows Hypervisor Platform** on, stable Rust (MSVC),
 
 ```powershell
 cd crates\firmware; cargo xtask; cd ..\..      # UEFI firmware, only once
-cargo build --release -p gui -p engine -p mcp
+cargo build --release -p gui -p engine -p mcp -p guest-helper
 target\release\sharpnessvm-gui.exe
 ```
 

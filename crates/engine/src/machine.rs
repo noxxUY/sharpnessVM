@@ -10,7 +10,9 @@ use devices::virtio::blk::FileBackend;
 use devices::{StopReason, VmControl};
 use hv::Native;
 use library::{DiskEntry, Vm, setup};
-use vmm::{DiskConfig, Machine, MachineConfig, SetupConfig};
+use vmm::{DiskConfig, Machine, MachineConfig, Profile, Recorder, SetupConfig, UserNetConfig};
+
+use crate::netlog::Recording;
 
 /// The host side of a machine that is about to run.
 #[derive(Clone)]
@@ -99,26 +101,50 @@ fn open_disks(vm: &Vm) -> Result<Disks> {
         .collect()
 }
 
-fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Arc<AtomicU32>, serial: Box<dyn Write + Send>) -> Result<Machine<Native>> {
+/// The network card of a VM. That of the lab never reaches a real network, whatever the settings say.
+fn network(cfg: &library::VmConfig, record: Option<Recorder>) -> Option<UserNetConfig> {
+    if let Some(lab) = &cfg.lab {
+        return lab.network.then(|| UserNetConfig { simulated: true, host_access: false, lan_access: false, record, ..Default::default() });
+    }
+    let local = |port| std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let hostfwd = cfg.net.forwards.iter().map(|f| vmm::HostFwd { host: local(f.host), guest_port: f.guest }).collect();
+    cfg.net.enabled.then(|| UserNetConfig { hostfwd, host_access: cfg.net.host_access, lan_access: cfg.net.lan_access, ..Default::default() })
+}
+
+/// Leaves a VM of the lab without what an analysis does not need: each is a way for the guest to attack this PC (`docs/security.md`).
+fn harden(cfg: &mut library::VmConfig) {
+    if cfg.lab.is_some() {
+        (cfg.gpu, cfg.sound, cfg.virtualization) = (false, false, false);
+        // The helper talks through it.
+        cfg.serial = true;
+    }
+}
+
+fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Arc<AtomicU32>, serial: Box<dyn Write + Send>, record: Option<Recorder>) -> Result<Machine<Native>> {
     let cfg = &vm.config;
     let fw_path = vm.firmware_path();
     let firmware = std::fs::read(&fw_path)
         .with_context(|| trf!("No se pudo leer el firmware ({}). Compilalo o configurá la ruta en vm.toml", fw_path.display()))?;
     let resolution = cfg.resolution().map_err(|e| anyhow::anyhow!("{}", trf!("Resolución inválida en vm.toml: {}", format!("{:#}", e))))?;
-    let local = |port| std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let hostfwd: Vec<_> = cfg.net.forwards.iter().map(|f| vmm::HostFwd { host: local(f.host), guest_port: f.guest }).collect();
     let on_save = {
         let (vm, host) = (vm.clone(), host.clone());
-        move |text: &[u8]| match setup::save(&vm, &host, text) {
-            Ok(()) => {
-                log::info!("the firmware changed the settings");
-                String::new()
+        move |text: &[u8]| {
+            // Whatever runs before the operating system can write here, also something the sample left on the disk.
+            if vm.config.lab.is_some() {
+                return tr("La configuración de una máquina del laboratorio no se cambia desde acá.").into();
             }
-            Err(e) => format!("{e:#}"),
+            match setup::save(&vm, &host, text) {
+                Ok(()) => {
+                    log::info!("the firmware changed the settings");
+                    String::new()
+                }
+                Err(e) => format!("{e:#}"),
+            }
         }
     };
     limit_memory(cfg.memory_mib << 20);
-    Machine::new(
+    let profile = cfg.lab.map_or(Profile::Standard, |lab| Profile::Lab(Box::new(vmm::lab::identity(lab.seed.into()))));
+    Machine::with_profile(
         hv,
         MachineConfig {
             mem_bytes: cfg.memory_mib << 20,
@@ -140,7 +166,7 @@ fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Ar
                 .collect(),
             doorbells: false,
             enlightenments: cfg.enlightenments,
-            net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd, host_access: cfg.net.host_access, lan_access: cfg.net.lan_access, ..Default::default() }),
+            net: network(cfg, record),
             display: true,
             resolution: Some(resolution),
             gpu: cfg.gpu,
@@ -152,6 +178,7 @@ fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Ar
                 channel: Some((setup::encode(vm, host)?, Box::new(on_save))),
             },
         },
+        profile,
     )
 }
 
@@ -160,6 +187,10 @@ fn build(hv: &Native, vm: &Vm, host: &setup::Host, disks: &Disks, listeners: &Ar
 pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
     library::snapshot::check_whole(vm)?;
     let mut vm = vm.clone();
+    harden(&mut vm.config);
+    // One for all the machines of this run.
+    let recording = vm.config.lab.filter(|lab| lab.network).map(|_| Recording::start(&vm.dir)).transpose();
+    let recording = recording.context(tr("No se pudo grabar la red del análisis"))?;
     let hv = Native::new().context(if cfg!(windows) { tr("Windows Hypervisor Platform no está disponible") } else { tr("KVM no está disponible") })?;
     let mut host = host_limits(&hv);
     let mut disks: Option<(u32, Disks)> = None;
@@ -184,7 +215,7 @@ pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Wri
             if disks.is_none() {
                 disks = Some((vm.config.cpus, open_disks(&vm)?));
             }
-            build(&hv, &vm, &host, &disks.as_ref().unwrap().1, listeners, serial())
+            build(&hv, &vm, &host, &disks.as_ref().unwrap().1, listeners, serial(), recording.as_ref().map(Recording::recorder))
         })();
         let machine = match (built, good.take()) {
             (Ok(m), _) => m,
@@ -212,8 +243,44 @@ pub fn run(vm: &Vm, listeners: &Arc<AtomicU32>, serial: impl Fn() -> Box<dyn Wri
             other => return Ok(other),
         }
         match vm.reload() {
-            Ok(new) => vm = new,
+            Ok(new) => {
+                // What runs in the lab stays in it.
+                let lab = vm.config.lab;
+                vm = new;
+                vm.config.lab = lab;
+                harden(&mut vm.config);
+            }
             Err(e) => log::error!("vm.toml cannot be read, going on with the settings from before: {e:#}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use library::{LabConfig, PortForward, VmConfig};
+
+    #[test]
+    fn the_lab_never_gets_a_real_network_nor_what_it_does_not_need() {
+        let mut c = VmConfig::new("a");
+        c.net.forwards = vec![PortForward { host: 2222, guest: 22 }];
+        (c.gpu, c.sound, c.virtualization, c.serial) = (true, true, true, false);
+        let net = network(&c, None).unwrap();
+        assert!(!net.simulated && net.host_access && net.hostfwd.len() == 1);
+        let before = c.clone();
+        harden(&mut c);
+        assert_eq!(c, before, "ordinary VMs stay as they are");
+
+        c.lab = Some(LabConfig::default());
+        harden(&mut c);
+        assert!(!c.gpu && !c.sound && !c.virtualization && c.serial);
+        for enabled in [true, false] {
+            c.net.enabled = enabled;
+            let net = network(&c, None).unwrap();
+            assert!(net.simulated && !net.host_access && !net.lan_access && net.hostfwd.is_empty());
+        }
+        c.net.enabled = true;
+        c.lab = Some(LabConfig { network: false, ..Default::default() });
+        assert!(network(&c, None).is_none());
     }
 }
