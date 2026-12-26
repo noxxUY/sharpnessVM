@@ -24,6 +24,8 @@ const RUN: [&str; 5] = [
     r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
     r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
 ];
+/// The same keys as `.DEFAULT`.
+const SYSTEM_USER: &str = "S-1-5-18";
 const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const IFEO: [&str; 3] = [
     r"Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
@@ -167,7 +169,7 @@ pub fn list() -> (Vec<Item>, Vec<String>) {
     let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let mut roots = vec![(HKEY_LOCAL_MACHINE, "HKLM".to_owned(), String::new())];
     match Key::open(HKEY_USERS, "") {
-        Ok(Some(users)) => roots.extend(users.keys().into_iter().filter(|u| !u.ends_with("_Classes")).map(|u| (HKEY_USERS, "HKU".to_owned(), format!(r"{u}\")))),
+        Ok(Some(users)) => roots.extend(users.keys().into_iter().filter(|u| !u.ends_with("_Classes") && u != SYSTEM_USER).map(|u| (HKEY_USERS, "HKU".to_owned(), format!(r"{u}\")))),
         Ok(None) => {}
         Err(e) => l.problem(e),
     }

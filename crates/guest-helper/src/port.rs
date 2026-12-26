@@ -25,7 +25,7 @@ fn new_event() -> io::Result<OwnedHandle> {
 }
 
 impl Port {
-    /// Opens `COM1`, or the path of something else, such as a named pipe.
+    /// Opens `COM1`, or the path of a device or a named pipe.
     pub fn open(name: &str) -> io::Result<Self> {
         let serial = name.len() > 3 && name[..3].eq_ignore_ascii_case("com") && name[3..].bytes().all(|b| b.is_ascii_digit());
         let path = if serial { format!(r"\\.\{name}") } else { name.to_owned() };
@@ -34,8 +34,11 @@ impl Port {
             let access = (GENERIC_READ | GENERIC_WRITE).0;
             OwnedHandle::from_raw_handle(CreateFileW(&HSTRING::from(path), access, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)?.0)
         };
-        if serial {
-            configure(HANDLE(file.as_raw_handle()))?;
+        // It may be a serial port under another name. Anything else has no state of one.
+        let port = HANDLE(file.as_raw_handle());
+        // SAFETY: the port is open and the structure lives through the call.
+        if serial || unsafe { GetCommState(port, &mut DCB::default()) }.is_ok() {
+            configure(port)?;
         }
         Ok(Self { file: Arc::new(file), event: new_event()? })
     }

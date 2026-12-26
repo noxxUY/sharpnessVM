@@ -19,10 +19,12 @@ pub enum Raw {
     Module { pid: u32, path: String },
     FileName { key: u64, path: String },
     FileOpen { object: u64, path: String },
+    /// An operation that says which open file (`object`) is which file on the disk (`key`). What the cache writes later only has the key.
+    FileKey { object: u64, key: u64 },
     FileCreate { pid: u32, object: u64, path: String },
-    FileWrite { pid: u32, object: u64, key: u64, bytes: u32 },
+    FileWrite { pid: u32, object: u64, key: u64, offset: u64, bytes: u32 },
     FileDelete { pid: u32, path: String },
-    FileRename { pid: u32, object: u64, path: String },
+    FileRename { pid: u32, object: u64, key: u64, path: String },
     FileLink { pid: u32, path: String },
     KeyOpen { pid: u32, base: u64, object: u64, base_name: String, name: String, created: bool },
     KeyDelete { pid: u32, object: u64, key: String },
@@ -93,6 +95,8 @@ pub struct Tracker {
     /// Files written by the sample, in lower case.
     written: HashSet<String>,
     joining: HashMap<(u32, Action), Out>,
+    /// File, offset and size of the last write.
+    last_write: (u64, u64, u32),
     pub unnamed: u64,
 }
 
@@ -115,6 +119,7 @@ impl Tracker {
             reg_keys: Names::new(),
             written: HashSet::new(),
             joining: HashMap::new(),
+            last_write: (0, 0, 0),
             unnamed: 0,
         }
     }
@@ -252,6 +257,7 @@ impl Tracker {
             }
             Raw::FileName { key, path } => return self.file_keys.set(key, path),
             Raw::FileOpen { object, path } => return self.objects.set(object, path),
+            Raw::FileKey { object, key } => return self.learn(object, key),
             Raw::KeyOpen { pid, base, object, base_name, name, created } => {
                 let full = if name.starts_with('\\') {
                     name
@@ -285,15 +291,22 @@ impl Tracker {
                 (pid, Action::FileCreate { path: self.known(path) })
             }
             Raw::FileLink { pid, path } => (pid, Action::FileCreate { path: self.known(path) }),
-            Raw::FileWrite { pid, object, key, bytes } => {
+            Raw::FileWrite { pid, object, key, offset, bytes } => {
+                // Windows tries a write the short way first, and tells it again if it has to go the long way.
+                let this = (object, offset, bytes);
+                if std::mem::replace(&mut self.last_write, this) == this {
+                    return;
+                }
+                self.learn(object, key);
                 let path = self.objects.get(&object).or_else(|| self.file_keys.get(&key)).cloned();
                 let path = self.name(path);
                 (pid, Action::FileWrite { path, bytes: bytes as u64 })
             }
             Raw::FileDelete { pid, path } => (pid, Action::FileDelete { path: self.known(path) }),
-            Raw::FileRename { pid, object, path } => {
-                let from = self.objects.get(&object).cloned();
+            Raw::FileRename { pid, object, key, path } => {
+                let from = self.objects.get(&object).or_else(|| self.file_keys.get(&key)).cloned();
                 self.objects.set(object, path.clone());
+                self.file_keys.set(key, path.clone());
                 (pid, Action::FileRename { from: self.name(from), to: self.known(path) })
             }
             Raw::KeyDelete { pid, object, key } => (pid, Action::KeyDelete { key: self.key(object, key) }),
@@ -323,6 +336,14 @@ impl Tracker {
             }
         }
         self.join(time, process, action, out);
+    }
+
+    fn learn(&mut self, object: u64, key: u64) {
+        if let Some(path) = self.objects.get(&object) {
+            if self.file_keys.get(&key) != Some(path) {
+                self.file_keys.set(key, path.clone());
+            }
+        }
     }
 
     fn name(&mut self, path: Option<String>) -> String {
@@ -458,18 +479,22 @@ mod tests {
     #[test]
     fn names_files_and_joins_writes() {
         let mut t = tracker();
-        let write = |object, key| Raw::FileWrite { pid: 10, object, key, bytes: 100 };
+        let write = |object, key, offset| Raw::FileWrite { pid: 10, object, key, offset, bytes: 100 };
         let out = run(
             &mut t,
             vec![
                 Raw::FileOpen { object: 5, path: r"\Device\HarddiskVolume3\a".into() },
                 Raw::FileName { key: 6, path: r"\Device\HarddiskVolume33\b".into() },
-                write(5, 0),
-                write(5, 0),
-                write(1, 6),
-                write(1, 1),
-                Raw::FileRename { pid: 10, object: 5, path: r"\Device\HarddiskVolume3\a.locked".into() },
-                Raw::FileWrite { pid: 99, object: 5, key: 0, bytes: 1 },
+                write(5, 0, 0),
+                write(5, 0, 0),
+                write(5, 0, 100),
+                write(1, 6, 0),
+                write(1, 1, 100),
+                Raw::FileOpen { object: 8, path: r"\Device\HarddiskVolume3\c".into() },
+                Raw::FileKey { object: 8, key: 9 },
+                write(2, 9, 0),
+                Raw::FileRename { pid: 10, object: 5, key: 7, path: r"\Device\HarddiskVolume3\a.locked".into() },
+                Raw::FileWrite { pid: 99, object: 5, key: 0, offset: 0, bytes: 1 },
             ],
         );
         let actions: Vec<_> = out.iter().map(|o| (o.event.count, o.event.action.clone())).collect();
@@ -477,7 +502,8 @@ mod tests {
         assert_eq!(actions[1], (2, Action::FileWrite { path: r"C:\a".into(), bytes: 200 }));
         assert_eq!(actions[2], (1, Action::FileWrite { path: r"\Device\HarddiskVolume33\b".into(), bytes: 100 }));
         assert_eq!(actions[3], (1, Action::FileWrite { path: "(unknown)".into(), bytes: 100 }));
-        assert_eq!((actions.len(), t.unnamed), (4, 1));
+        assert_eq!(actions[4], (1, Action::FileWrite { path: r"C:\c".into(), bytes: 100 }));
+        assert_eq!((actions.len(), t.unnamed), (5, 1));
     }
 
     #[test]
@@ -515,7 +541,7 @@ mod tests {
         let mut out = Vec::new();
         for i in 0..150_000u32 {
             t.handle(0, Raw::FileOpen { object: i as u64, path: "x".into() }, &mut out);
-            t.handle(0, Raw::FileWrite { pid: i, object: i as u64, key: 0, bytes: 1 }, &mut out);
+            t.handle(0, Raw::FileWrite { pid: i, object: i as u64, key: 0, offset: 0, bytes: 1 }, &mut out);
             t.handle(0, Raw::StartDetail { pid: i, creator: 0, image: "x".into() }, &mut out);
             out.clear();
         }

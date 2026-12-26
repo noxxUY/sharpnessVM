@@ -116,9 +116,12 @@ pub fn build(a: &Analysis) -> Report {
     let findings = judge(a);
     let highest = findings.list.iter().map(|f| f.severity).max();
     let nothing = highest.is_none_or(|h| h == Severity::Info);
-    let incomplete = !a.sample.ran || a.left_out > 0 || a.totals.dropped_sample > 0 || a.totals.lost_by_windows > 0 || !a.covered.contains(&Source::Guest);
+    let broken = a.sample.exit_code.and_then(not_loaded);
+    let incomplete = !a.sample.ran || broken.is_some() || a.left_out > 0 || a.totals.dropped_sample > 0 || a.totals.lost_by_windows > 0 || !a.covered.contains(&Source::Guest);
     let mut text = if !a.sample.ran {
         "The sample did not run, so this says nothing about it.".to_owned()
+    } else if let (true, Some(why)) = (nothing, broken) {
+        format!("The sample could not start: {why}. So this says nothing about what it does.")
     } else if nothing {
         "Nothing malicious was OBSERVED in this run. That does not mean that the file is safe: it may wait, need something that was not there, or \
          have noticed that it was being watched."
@@ -127,9 +130,9 @@ pub fn build(a: &Analysis) -> Report {
         let count = |s| findings.list.iter().filter(|f| f.severity == s).count();
         let by_sample = findings.list.iter().filter(|f| f.scope == Scope::Sample && f.severity > Severity::Info).count();
         let (high, medium, low) = (count(Severity::High), count(Severity::Medium), count(Severity::Low));
-        format!("{high} findings of high severity, {medium} of medium and {low} of low; {by_sample} of them by the sample itself. The rest were seen without knowing who did it.")
+        format!("Findings by severity: {high} high, {medium} medium, {low} low. By the sample itself: {by_sample}; the rest were seen without knowing who did it.")
     };
-    if incomplete && a.sample.ran {
+    if incomplete && a.sample.ran && !(nothing && broken.is_some()) {
         text.push_str(" Part of what happened was not seen: see the limits.");
     }
 
@@ -175,7 +178,7 @@ pub fn build(a: &Analysis) -> Report {
     let module = |e: &Event| matches!(e.what, Kind::Guest(Action::ModuleLoad { .. }));
     Report {
         warning: WARNING,
-        verdict: Verdict { text, highest, nothing_malicious_observed: a.sample.ran && nothing, incomplete },
+        verdict: Verdict { text, highest, nothing_malicious_observed: a.sample.ran && broken.is_none() && nothing, incomplete },
         sample: a.sample.clone(),
         system: a.system.clone(),
         started: time(a.started_us),
@@ -196,6 +199,17 @@ pub fn build(a: &Analysis) -> Report {
         // Libraries are left for whoever asks for the events: every program loads dozens.
         timeline: List::new(a.events.iter().filter(|e| e.scope != Scope::Background && !module(e)).cloned(), TIMELINE),
     }
+}
+
+/// Why Windows ended a program before its first instruction, if that is what its code says.
+fn not_loaded(code: i32) -> Option<&'static str> {
+    Some(match code as u32 {
+        0xC000_0135 => "a library it needs is not in this Windows (0xC0000135)",
+        0xC000_0139 => "a library it needs does not have what it expects (0xC0000139)",
+        0xC000_007B => "it or a library it needs is not for this kind of Windows (0xC000007B)",
+        0xC000_0142 => "one of its libraries failed to start (0xC0000142)",
+        _ => return None,
+    })
 }
 
 fn outside(e: &Event, data: &Value, peers: &mut BTreeMap<String, Peer>, indicators: &mut Indicators) {

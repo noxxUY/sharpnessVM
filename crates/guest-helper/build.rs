@@ -7,9 +7,15 @@ fn main() {
         return;
     }
     for lib in ["msvcrt", "msvcrtd", "vcruntime", "vcruntimed", "ucrt", "ucrtd", "libcmtd", "libvcruntimed", "libucrtd"] {
-        println!("cargo:rustc-link-arg-bins=/NODEFAULTLIB:{lib}.lib");
+        link(&format!("/NODEFAULTLIB:{lib}.lib"));
     }
     for lib in ["libcmt", "libvcruntime", "libucrt"] {
-        println!("cargo:rustc-link-arg-bins=/DEFAULTLIB:{lib}.lib");
+        link(&format!("/DEFAULTLIB:{lib}.lib"));
     }
+}
+
+/// For the helper, and for the test program, which runs in the same VM.
+fn link(arg: &str) {
+    println!("cargo:rustc-link-arg-bins={arg}");
+    println!("cargo:rustc-link-arg-examples={arg}");
 }

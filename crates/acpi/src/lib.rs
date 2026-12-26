@@ -29,26 +29,40 @@ pub struct Config {
     pub mmio64_size: u64,
     /// The machine has a serial port.
     pub com1: bool,
+    pub maker: Maker,
+    /// A malware analysis VM: also a thermal zone and the WSMT, which virtual machines rarely have.
+    pub sensors: bool,
 }
 
-const OEM_ID: &[u8; 6] = b"SHARPV";
-const OEM_TABLE_ID: &[u8; 8] = b"SHARPVM1";
+/// Who made the tables, in the header of each.
+#[derive(Clone, Debug)]
+pub struct Maker {
+    pub oem: [u8; 6],
+    pub table: [u8; 8],
+    pub creator: [u8; 4],
+}
+
+impl Default for Maker {
+    fn default() -> Self {
+        Self { oem: *b"SHARPV", table: *b"SHARPVM1", creator: *b"SHRP" }
+    }
+}
 
 pub fn checksum(data: &[u8]) -> u8 {
     0u8.wrapping_sub(data.iter().fold(0u8, |a, &b| a.wrapping_add(b)))
 }
 
 /// Starts an SDT: 36-byte header with the length and checksum still unset.
-fn sdt(sig: &[u8; 4], revision: u8) -> Vec<u8> {
+fn sdt(cfg: &Config, sig: &[u8; 4], revision: u8) -> Vec<u8> {
     let mut v = Vec::with_capacity(64);
     v.extend_from_slice(sig);
     v.extend_from_slice(&0u32.to_le_bytes()); // length
     v.push(revision);
     v.push(0); // checksum
-    v.extend_from_slice(OEM_ID);
-    v.extend_from_slice(OEM_TABLE_ID);
+    v.extend_from_slice(&cfg.maker.oem);
+    v.extend_from_slice(&cfg.maker.table);
     v.extend_from_slice(&1u32.to_le_bytes()); // OEM revision
-    v.extend_from_slice(b"SHRP"); // creator id
+    v.extend_from_slice(&cfg.maker.creator);
     v.extend_from_slice(&1u32.to_le_bytes()); // creator revision
     v
 }
@@ -85,7 +99,7 @@ pub fn build_facs() -> Vec<u8> {
 }
 
 pub fn build_fadt(cfg: &Config, facs: u64, dsdt: u64) -> Vec<u8> {
-    let mut t = sdt(b"FACP", 6);
+    let mut t = sdt(cfg, b"FACP", 6);
     t.resize(276, 0);
     let pm = cfg.pm_base as u32;
     put(&mut t, 36, &(facs as u32).to_le_bytes());
@@ -119,7 +133,7 @@ pub fn build_fadt(cfg: &Config, facs: u64, dsdt: u64) -> Vec<u8> {
 }
 
 pub fn build_madt(cfg: &Config) -> Vec<u8> {
-    let mut t = sdt(b"APIC", 3);
+    let mut t = sdt(cfg, b"APIC", 3);
     t.extend_from_slice(&cfg.lapic_base.to_le_bytes());
     t.extend_from_slice(&0u32.to_le_bytes()); // flags: no dual 8259
     for i in 0..cfg.cpu_count {
@@ -145,12 +159,19 @@ pub fn build_madt(cfg: &Config) -> Vec<u8> {
 }
 
 pub fn build_mcfg(cfg: &Config) -> Vec<u8> {
-    let mut t = sdt(b"MCFG", 1);
+    let mut t = sdt(cfg, b"MCFG", 1);
     t.extend_from_slice(&[0u8; 8]);
     t.extend_from_slice(&cfg.ecam_base.to_le_bytes());
     t.extend_from_slice(&0u16.to_le_bytes()); // segment
     t.push(0); // start bus
     t.push((cfg.ecam_buses - 1) as u8); // end bus
+    t.extend_from_slice(&0u32.to_le_bytes());
+    seal(t)
+}
+
+/// Windows SMM Security Mitigations Table. It promises nothing: the machine has no SMM.
+pub fn build_wsmt(cfg: &Config) -> Vec<u8> {
+    let mut t = sdt(cfg, b"WSMT", 1);
     t.extend_from_slice(&0u32.to_le_bytes());
     seal(t)
 }
@@ -235,8 +256,15 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
         sb.extend(aml::device(&name, &cpu));
     }
 
-    let mut t = sdt(b"DSDT", 2);
+    let mut t = sdt(cfg, b"DSDT", 2);
     t.extend(aml::scope("\\_SB", &sb));
+    if cfg.sensors {
+        // \_TZ.TZ00: 41 C now, shuts down at 105 C, in tenths of a kelvin. The reading never changes.
+        let mut zone = aml::name_int("_TMP", 3142);
+        zone.extend(aml::name_int("_CRT", 3782));
+        zone.extend(aml::name_int("_TZP", 0)); // no need to poll
+        t.extend(aml::scope("\\_TZ", &aml::thermal_zone("TZ00", &zone)));
+    }
     // Soft-off: SLP_TYP = 5 for S5 (PM1a_CNT write with SLP_EN powers the VM off).
     t.extend(aml::name_obj("\\_S5", &aml::int_package(&[5, 5, 0, 0])));
     seal(t)
@@ -254,9 +282,10 @@ pub fn build(cfg: &Config, base: u64) -> Vec<u8> {
     let madt = build_madt(cfg);
     let mcfg = build_mcfg(cfg);
     let dsdt = build_dsdt(cfg);
+    let wsmt = if cfg.sensors { build_wsmt(cfg) } else { Vec::new() };
 
-    // Layout: RSDP | XSDT | FACS | FADT | DSDT | MADT | MCFG, each 64-byte aligned.
-    let xsdt_len = 36 + 3 * 8;
+    // Layout: RSDP | XSDT | FACS | FADT | DSDT | MADT | MCFG (| WSMT), each 64-byte aligned.
+    let xsdt_len = 36 + (3 + cfg.sensors as usize) * 8;
     let off_rsdp = 0usize;
     let off_xsdt = align_up(off_rsdp + 36, 64);
     let off_facs = align_up(off_xsdt + xsdt_len, 64);
@@ -264,20 +293,24 @@ pub fn build(cfg: &Config, base: u64) -> Vec<u8> {
     let off_dsdt = align_up(off_fadt + 276, 64);
     let off_madt = align_up(off_dsdt + dsdt.len(), 64);
     let off_mcfg = align_up(off_madt + madt.len(), 64);
-    let total = align_up(off_mcfg + mcfg.len(), 64);
+    let off_wsmt = align_up(off_mcfg + mcfg.len(), 64);
+    let total = align_up(off_wsmt + wsmt.len(), 64);
     let addr = |o: usize| base + o as u64;
 
     let fadt = build_fadt(cfg, addr(off_facs), addr(off_dsdt));
-    let mut xsdt = sdt(b"XSDT", 1);
+    let mut xsdt = sdt(cfg, b"XSDT", 1);
     for o in [off_fadt, off_madt, off_mcfg] {
         xsdt.extend_from_slice(&addr(o).to_le_bytes());
+    }
+    if cfg.sensors {
+        xsdt.extend_from_slice(&addr(off_wsmt).to_le_bytes());
     }
     let xsdt = seal(xsdt);
 
     let mut rsdp = Vec::with_capacity(36);
     rsdp.extend_from_slice(b"RSD PTR ");
     rsdp.push(0); // checksum (first 20 bytes)
-    rsdp.extend_from_slice(OEM_ID);
+    rsdp.extend_from_slice(&cfg.maker.oem);
     rsdp.push(2); // revision
     rsdp.extend_from_slice(&0u32.to_le_bytes()); // RSDT address: none
     rsdp.extend_from_slice(&36u32.to_le_bytes());
@@ -296,6 +329,7 @@ pub fn build(cfg: &Config, base: u64) -> Vec<u8> {
         (off_dsdt, &dsdt),
         (off_madt, &madt),
         (off_mcfg, &mcfg),
+        (off_wsmt, &wsmt),
     ] {
         blob[off..off + data.len()].copy_from_slice(data);
     }

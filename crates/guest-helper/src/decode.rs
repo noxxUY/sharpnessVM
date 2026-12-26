@@ -16,8 +16,10 @@ pub enum Provider {
 }
 
 pub const PROCESS_KEYWORDS: u64 = 0x10 | 0x40;
-/// Names, creations, writes, and the ones that carry the path of a deletion, a rename or a new file.
-pub const FILE_KEYWORDS: u64 = 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000;
+/// Names, all the operations, and the ones that carry the path of a deletion, a rename or a new file.
+pub const FILE_KEYWORDS: u64 = 0x10 | 0x20 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000;
+/// Of all those, the ones wanted: reading, above all, is left out before it leaves the kernel.
+pub const FILE_EVENTS: [u16; 8] = [10, 12, 16, 17, 26, 27, 28, 30];
 /// Values set and deleted, keys created, opened (for their names) and deleted.
 pub const REGISTRY_KEYWORDS: u64 = 0x100 | 0x200 | 0x1000 | 0x2000 | 0x4000;
 pub const NETWORK_KEYWORDS: u64 = 0x10 | 0x20;
@@ -126,8 +128,8 @@ fn file(kind: u16, version: u8, pid: u32, f: &mut Fields) -> Option<Raw> {
     }
     // Version 1 moved the thread after the pointers and made it half as long.
     let thread_first = version == 0;
-    let offset = if kind == 16 { 8 } else { 0 };
-    f.take(offset + 8 + if thread_first { 8 } else { 0 })?;
+    let offset = if kind == 16 { f.u64()? } else { 0 };
+    f.take(8 + if thread_first { 8 } else { 0 })?;
     let object = f.u64()?;
     let thread_last = if thread_first { 0 } else { 4 };
     match kind {
@@ -139,14 +141,16 @@ fn file(kind: u16, version: u8, pid: u32, f: &mut Fields) -> Option<Raw> {
         16 => {
             let key = f.u64()?;
             f.take(thread_last)?;
-            Some(Raw::FileWrite { pid, object, key, bytes: f.u32()? })
+            Some(Raw::FileWrite { pid, object, key, offset, bytes: f.u32()? })
         }
+        17 => Some(Raw::FileKey { object, key: f.u64()? }),
         26..=28 => {
-            f.take(8 + 8 + thread_last + 4)?;
+            let key = f.u64()?;
+            f.take(8 + thread_last + 4)?;
             let path = f.wide();
             Some(match kind {
                 26 => Raw::FileDelete { pid, path },
-                27 => Raw::FileRename { pid, object, path },
+                27 => Raw::FileRename { pid, object, key, path },
                 _ => Raw::FileLink { pid, path },
             })
         }

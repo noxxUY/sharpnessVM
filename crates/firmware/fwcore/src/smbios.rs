@@ -1,13 +1,13 @@
 //! Minimal SMBIOS 3 tables: operating systems read the maker, model and memory of the machine from them.
 use alloc::vec::Vec;
 
-struct Table {
-    data: Vec<u8>,
-    handle: u16,
+pub(crate) struct Table {
+    pub(crate) data: Vec<u8>,
+    pub(crate) handle: u16,
 }
 
 impl Table {
-    fn add(&mut self, ty: u8, body: &[u8], strings: &[&str]) -> u16 {
+    pub(crate) fn add(&mut self, ty: u8, body: &[u8], strings: &[&str]) -> u16 {
         let h = self.handle;
         self.handle += 1;
         self.data.push(ty);
@@ -127,5 +127,13 @@ mod tests {
         }
         let e = entry_point(0x1000, 10);
         assert_eq!(e.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
+    }
+
+    /// FNV-1a, to notice any change in the tables ordinary VMs get.
+    #[test]
+    fn ordinary_tables_stay_as_they_are() {
+        let t = tables(4, 4 << 30, *b"SharpnessVM\0\x40\0\x80\0");
+        let hash = t.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01B3));
+        assert_eq!((t.len(), hash), (421, 2011561386740206069));
     }
 }

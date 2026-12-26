@@ -105,6 +105,9 @@ pub fn scope(n: &str, body: &[u8]) -> Vec<u8> {
 pub fn device(n: &str, body: &[u8]) -> Vec<u8> {
     package(&[0x5B, 0x82], &name(n), body)
 }
+pub fn thermal_zone(n: &str, body: &[u8]) -> Vec<u8> {
+    package(&[0x5B, 0x85], &name(n), body)
+}
 /// `Name (n, value)` where `value` is an already encoded data object.
 pub fn name_obj(n: &str, value: &[u8]) -> Vec<u8> {
     let mut out = alloc::vec![0x08];

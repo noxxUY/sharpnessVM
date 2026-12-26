@@ -117,8 +117,18 @@ pub fn read(mut reader: impl Read + Seek) -> io::Result<BootState> {
             continue;
         }
         // NTFS has code in its first 16 sectors. Those of FAT after the first change with normal use.
-        let count = if matches!(&head[3..11], b"NTFS    " | b"-FVE-FS-") { 16 } else { 1 };
-        state.region(&mut disk, &format!("partition {}, boot sectors", i + 1), start, count);
+        let name = format!("partition {}, boot sectors", i + 1);
+        if matches!(&head[3..11], b"NTFS    " | b"-FVE-FS-") {
+            state.region(&mut disk, &name, start, 16);
+            continue;
+        }
+        // The mark of being in use, which is there or not depending on how the VM was turned off.
+        if &head[82..87] == b"FAT32" {
+            head[0x41] = 0;
+        } else if &head[54..57] == b"FAT" {
+            head[0x25] = 0;
+        }
+        state.sectors.insert(name, hash(&head));
     }
     match esp.filter(|&(start, len)| start.checked_add(len).is_some_and(|end| end <= sectors)) {
         None => state.problems.push("the disk has no EFI partition".into()),

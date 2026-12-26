@@ -76,9 +76,10 @@ pub extern "C" fn fw_main() -> ! {
     }
     let disks = disk::probe(&devs);
     let mut volumes = disk::volumes(&disks);
-    let rsdp = acpi_setup::install(&plat);
+    let identity = fwcfg::identity();
+    let rsdp = acpi_setup::install(&plat, identity.as_ref());
     println!("ACPI: RSDP at {rsdp:#x}");
-    let smbios = acpi_setup::install_smbios(plat.cpu_count, total);
+    let smbios = acpi_setup::install_smbios(plat.cpu_count, total, identity.as_ref());
 
     let machine = fwcfg::settings();
     if let Some((s, h)) = &machine {
@@ -121,6 +122,9 @@ pub extern "C" fn fw_main() -> ! {
     let trace = entry.cmdline.contains("sharpnessvm.efi_trace") || option_env!("FW_TRACE").is_some();
     let from_dvd = volumes[volume].disk.borrow().cdrom;
     efi::init(volumes, trace, rsdp);
+    if let Some(id) = &identity {
+        efi::set_vendor(&id.firmware_vendor);
+    }
     efi::block::install_volumes();
     efi::install_config_table(efi::guids::SMBIOS3_TABLE, smbios as *mut core::ffi::c_void);
     let secure = machine.as_ref().map(|(s, _)| s).filter(|s| s.secure_boot);

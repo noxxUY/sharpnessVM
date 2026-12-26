@@ -7471,6 +7471,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "devices",
+ "fwcore",
  "gpu",
  "hv",
  "libc",

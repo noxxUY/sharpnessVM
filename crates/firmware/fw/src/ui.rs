@@ -213,7 +213,7 @@ fn power_off() -> ! {
     crate::port::halt_forever()
 }
 
-fn cpu_name() -> (String, bool) {
+pub fn cpu_name() -> (String, bool) {
     use core::arch::x86_64::__cpuid;
     let amd = __cpuid(0).ebx.to_le_bytes() == *b"Auth";
     let mut name = alloc::vec::Vec::new();

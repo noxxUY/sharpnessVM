@@ -11,7 +11,7 @@ use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::Win32::System::Diagnostics::Etw::*;
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
-use crate::decode::{FILE_KEYWORDS, NETWORK_KEYWORDS, PROCESS_KEYWORDS, Provider, REGISTRY_KEYWORDS, decode};
+use crate::decode::{FILE_EVENTS, FILE_KEYWORDS, NETWORK_KEYWORDS, PROCESS_KEYWORDS, Provider, REGISTRY_KEYWORDS, decode};
 use crate::tracker::Raw;
 
 const NAME: &str = "SharpnessVM-Lab";
@@ -24,6 +24,15 @@ const PROVIDERS: [(GUID, Provider, u64); 4] = [
     (GUID::from_u128(0x70eb4f03_c1de_4f73_a051_33d13d5413bd), Provider::Registry, REGISTRY_KEYWORDS),
     (GUID::from_u128(0x7dd42a49_5329_4832_8dfd_43d979153a88), Provider::Network, NETWORK_KEYWORDS),
 ];
+
+/// `EVENT_FILTER_EVENT_ID` with its list.
+#[repr(C)]
+struct Ids {
+    only_these: u8,
+    reserved: u8,
+    count: u16,
+    ids: [u16; FILE_EVENTS.len()],
+}
 
 type Handler = Box<dyn Fn(u64, Raw) + Send + Sync>;
 
@@ -105,9 +114,18 @@ impl Trace {
                 let _ = CloseTrace(reader);
             }
         }));
+        let ids = Ids { only_these: 1, reserved: 0, count: FILE_EVENTS.len() as u16, ids: FILE_EVENTS };
+        let mut filter = EVENT_FILTER_DESCRIPTOR { Ptr: &ids as *const _ as u64, Size: size_of::<Ids>() as u32, Type: EVENT_FILTER_TYPE_EVENT_ID };
+        let only_ids = ENABLE_TRACE_PARAMETERS {
+            Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+            EnableFilterDesc: &mut filter,
+            FilterDescCount: 1,
+            ..Default::default()
+        };
         for (id, provider, keywords) in PROVIDERS {
-            // SAFETY: the session is open and the id lives through the call.
-            let r = unsafe { EnableTraceEx2(session, &id, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, TRACE_LEVEL_VERBOSE as u8, keywords, 0, 0, None) };
+            let parameters = (provider == Provider::File).then_some(&only_ids as *const _);
+            // SAFETY: the session is open, and the id and the filter live through the call.
+            let r = unsafe { EnableTraceEx2(session, &id, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, TRACE_LEVEL_VERBOSE as u8, keywords, 0, 0, parameters) };
             check(&format!("events of {provider:?}"), r)?;
         }
         Ok(trace)

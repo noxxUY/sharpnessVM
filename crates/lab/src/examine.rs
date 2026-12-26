@@ -31,14 +31,8 @@ pub fn collect(analysis: &Arc<Mutex<Analysis>>) -> impl FnMut(crate::proto::Batc
 /// was seen so far stays in `analysis`, with a note.
 pub fn examine<S: Read + Write>(client: &mut Client<S>, analysis: &Arc<Mutex<Analysis>>, job: &Job) -> Result<(), Error> {
     let command = job.command.map_or_else(|| format!("\"{}\"", job.path), str::to_owned);
-    let hello = client.hello(Duration::from_secs(30))?;
-    {
-        let mut a = analysis.lock().unwrap();
-        a.system = hello.system;
-        a.set_guest_clock(hello.now_us);
-        let sha256 = Sha256::digest(job.data).iter().map(|b| format!("{b:02x}")).collect();
-        a.sample = Sample { name: clean(job.name), size: job.data.len() as u64, sha256, command: clean(&command), ..Sample::default() };
-    }
+    let sha256 = Sha256::digest(job.data).iter().map(|b| format!("{b:02x}")).collect();
+    analysis.lock().unwrap().sample = Sample { name: clean(job.name), size: job.data.len() as u64, sha256, command: clean(&command), ..Sample::default() };
     let result = run(client, analysis, job, &command);
     let mut a = analysis.lock().unwrap();
     if let Err(e) = &result {
@@ -50,6 +44,12 @@ pub fn examine<S: Read + Write>(client: &mut Client<S>, analysis: &Arc<Mutex<Ana
 }
 
 fn run<S: Read + Write>(client: &mut Client<S>, analysis: &Arc<Mutex<Analysis>>, job: &Job, command: &str) -> Result<(), Error> {
+    let hello = client.hello(Duration::from_secs(30))?;
+    {
+        let mut a = analysis.lock().unwrap();
+        a.system = hello.system;
+        a.set_guest_clock(hello.now_us);
+    }
     client.put(job.path, job.data)?;
     let (before, problems) = client.persistence()?;
     client.start_monitor()?;

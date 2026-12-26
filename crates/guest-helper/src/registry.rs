@@ -1,7 +1,7 @@
 //! Reading the registry.
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-use windows::Win32::System::Registry::{HKEY, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW};
+use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW};
 use windows::core::{HSTRING, PWSTR};
 
 use crate::decode::value_text;
@@ -72,4 +72,16 @@ impl Key {
         }
         out
     }
+}
+
+/// The value now, given the name of its key as the events tell it. `None` if it is not there any more.
+pub fn current(key: &str, name: &str) -> Option<String> {
+    let (root, path) = key.split_once('\\')?;
+    let root = match root {
+        "HKLM" => HKEY_LOCAL_MACHINE,
+        "HKU" => HKEY_USERS,
+        _ => return None,
+    };
+    let values = Key::open(root, path).ok()??.values();
+    values.into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v)
 }

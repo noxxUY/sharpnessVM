@@ -18,10 +18,10 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::etw::{Trace, volumes};
 use crate::outbox::Outbox;
-use crate::proto::{CHUNK, Decoder, Hello, Incoming, Item, MAX_TEXT, Reply, Request, ToGuest, clip, encode, parse};
-use crate::registry::Key;
+use crate::proto::{Action, CHUNK, Decoder, Hello, Incoming, Item, MAX_TEXT, Reply, Request, ToGuest, clip, encode, parse};
+use crate::registry::{Key, current};
 use crate::run::{Sample, command};
-use crate::tracker::Tracker;
+use crate::tracker::{Out, Tracker};
 use crate::{persist, proto};
 
 const MAX_TASKS: usize = 4;
@@ -187,6 +187,7 @@ impl Server {
                     let mut out = Vec::new();
                     tracker.lock().unwrap().tick(now_us(), &mut out);
                     if !out.is_empty() {
+                        out.iter_mut().for_each(fill);
                         outbox.events(out);
                     }
                 }
@@ -204,6 +205,7 @@ impl Server {
         let mut out = Vec::new();
         let mut tracker = m.tracker.lock().unwrap();
         tracker.tick(u64::MAX, &mut out);
+        out.iter_mut().for_each(fill);
         self.outbox.events(out);
         Ok(self.outbox.totals(lost, tracker.unnamed))
     }
@@ -248,6 +250,17 @@ impl Server {
         }
         self.outbox.reply(id, Reply::Items(part));
         Reply::ItemsDone { problems }
+    }
+}
+
+/// The kernel tells that a value was set but usually not to what, so it is read, if it is the sample's and is still there.
+fn fill(out: &mut Out) {
+    if let (true, Action::ValueSet { key, name, data }) = (out.event.sample, &mut out.event.action) {
+        if data.starts_with('(') {
+            if let Some(now) = current(key, name) {
+                *data = now;
+            }
+        }
     }
 }
 

@@ -14,6 +14,8 @@ fn cfg() -> Config {
         mmio64_base: 0x80_0000_0000,
         mmio64_size: 0x80_0000_0000,
         com1: true,
+        maker: Maker::default(),
+        sensors: false,
     }
 }
 
@@ -208,7 +210,7 @@ fn walk_terms(b: &[u8], names: &mut Vec<Vec<u8>>) {
         match b[o] {
             0x10 | 0x5B => {
                 let skip = if b[o] == 0x5B {
-                    assert_eq!(b[o + 1], 0x82, "only Device ext-op expected");
+                    assert!([0x82, 0x85].contains(&b[o + 1]), "only Device and ThermalZone ext-ops expected");
                     2
                 } else {
                     1
@@ -243,4 +245,38 @@ fn dsdt_aml_is_well_formed() {
     // _HID of the host bridge is PNP0A08 encoded as a DWord.
     let needle = [0x0C, 0x41, 0xD0, 0x0A, 0x08];
     assert!(d.windows(5).any(|w| w == needle));
+}
+
+/// FNV-1a, to notice any change in the tables ordinary VMs get.
+fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xCBF2_9CE4_8422_2325, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01B3))
+}
+
+#[test]
+fn ordinary_tables_stay_as_they_are() {
+    let blob = build(&cfg(), 0x1234_0000);
+    assert_eq!((blob.len(), fnv(&blob)), (1664, 16036759656926522594));
+}
+
+#[test]
+fn analysis_vms_have_other_ids_and_sensors() {
+    let maker = Maker { oem: *b"OEMOEM", table: *b"TABLEID1", creator: *b"MAKE" };
+    let c = Config { maker, sensors: true, ..cfg() };
+    let base = 0x1234_0000u64;
+    let blob = build(&c, base);
+    assert!(!blob.windows(4).any(|w| w == b"SHAR" || w == b"SHRP"));
+    assert_eq!((&blob[9..15], sum(&blob[..20]), sum(&blob[..36])), (&b"OEMOEM"[..], 0, 0));
+    let xsdt = table(&blob, base, u64at(&blob, 24));
+    let sigs: Vec<_> = (36..xsdt.len())
+        .step_by(8)
+        .map(|o| {
+            let t = table(&blob, base, u64at(xsdt, o));
+            assert_eq!((sum(t), &t[10..24], &t[28..32]), (0, &b"OEMOEMTABLEID1"[..], &b"MAKE"[..]));
+            t[..4].to_vec()
+        })
+        .collect();
+    assert_eq!(sigs, [b"FACP", b"APIC", b"MCFG", b"WSMT"]);
+    let mut names = Vec::new();
+    walk_terms(&build_dsdt(&c)[36..], &mut names);
+    assert!([&b"\\_TZ_"[..], b"TZ00", b"_TMP", b"_CRT"].iter().all(|n| names.iter().any(|x| x == n)));
 }

@@ -16,6 +16,7 @@ pub mod eltorito;
 pub mod fat;
 pub mod font;
 pub mod gpt;
+pub mod identity;
 #[cfg(any(test, feature = "std"))]
 pub mod mkdisk;
 pub mod password;
@@ -24,4 +25,5 @@ pub mod secureboot;
 pub mod settings;
 pub mod setup;
 pub mod smbios;
+pub mod smbios_pc;
 pub mod vars;
