@@ -171,7 +171,7 @@ impl PrefsView {
         v_flex()
             .gap_3()
             .text_sm()
-            .child(svg().path("brand/logo.svg").w(px(188.0)).h(px(22.0)).text_color(cx.theme().foreground))
+            .child(svg().path("brand/saw.svg").size(px(40.0)).text_color(cx.theme().foreground))
             .child(trf!("Versión {}", env!("CARGO_PKG_VERSION")))
             .child(tr("Máquinas virtuales para Windows 11, escritas en Rust, sobre Windows Hypervisor Platform."))
             .into_any_element()

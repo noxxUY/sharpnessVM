@@ -129,7 +129,6 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let own: &'static [u8] = match path {
-            "brand/logo.svg" => include_bytes!("../assets/brand/logo.svg"),
             "brand/saw.svg" => include_bytes!("../assets/brand/saw.svg"),
             "brand/saw-off.svg" => include_bytes!("../assets/brand/saw-off.svg"),
             "brand/saw-pause.svg" => include_bytes!("../assets/brand/saw-pause.svg"),

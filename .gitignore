@@ -6,3 +6,7 @@ target/
 *.vdi
 bench/primebench/target/
 __pycache__/
+
+# Pictures the self-tests save
+/docs/screenshots/gui-*.png
+/docs/screenshots/guest-*.png

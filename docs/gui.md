@@ -46,7 +46,7 @@ menu through the PS/2 keyboard, `--selftest-snapshot <vm>` pause/resume + live s
 ## Aceleración 3D
 
 "Aceleración 3D" (`gpu = true` in `vm.toml`) gives the VM a virtio-gpu with OpenGL on the host's GPU (`docs/gpu.md`). It is on by default for
-Alpine VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). `--autostart <vm>` opens the program and turns that VM on. Screenshot: `docs/screenshots/gui-3d-desktop.png`.
+Alpine VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). `--autostart <vm>` opens the program and turns that VM on. Screenshot: `docs/screenshots/app-vm.png`.
 
 ## Sonido y virtualización
 
@@ -66,7 +66,7 @@ old name) are in the settings, under Sistema, and in the firmware's setup. A PC 
   disks in use before changing anything.
 - `--selftest-snapshot <vm>` (the VM needs a writable data disk as its second disk): logs in on COM1, writes `SNAP_MARK_A`
   to `/dev/vdb`, pauses and resumes, takes a live snapshot, writes `SNAP_MARK_B`, stops, restores and checks that the
-  data disk starts with `SNAP_MARK_A` again. Screenshot: `docs/screenshots/gui-snapshots.png`.
+  data disk starts with `SNAP_MARK_A` again. It saves (not in git) `docs/screenshots/gui-snapshots.png`.
 
 ## Pantalla (guest screen + keyboard)
 

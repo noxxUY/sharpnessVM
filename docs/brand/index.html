@@ -17,9 +17,7 @@ a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:2px;display
 a:hover{background:currentColor}a:hover span{color:var(--negro)}.light a:hover span{color:var(--blanco)}:focus-visible{outline:3px solid currentColor;outline-offset:3px}
 .w{max-width:1280px;margin:0 auto;padding-inline:clamp(20px,5vw,72px)}
 section{padding-block:clamp(56px,8vw,112px);border-top:1px solid var(--linea)}
-.hero .w{display:grid;grid-template-columns:7fr 5fr;gap:48px;align-items:center;padding-block:clamp(48px,7vw,96px)}
-.hero h1{font-size:clamp(36px,5.6vw,80px);line-height:1}.hero p{margin-top:22px;font-size:clamp(18px,1.7vw,24px);line-height:1.35;max-width:28ch}
-.hero svg{width:100%}
+.hero{display:grid;place-items:center;padding:clamp(72px,12vw,168px) 24px}.hero h1{width:min(420px,60vw);line-height:0}.hero svg{width:100%}
 #cut{animation:cut 1.1s cubic-bezier(.6,0,.2,1) .2s both}@keyframes cut{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
 @media(prefers-reduced-motion:reduce){#cut{animation:none}}
 .intro{display:grid;grid-template-columns:5fr 6fr;gap:24px 48px;margin-bottom:48px}
@@ -31,14 +29,13 @@ figcaption a+a{margin-left:18px}.light{background:var(--blanco);color:var(--negr
 .spec{font:800 clamp(44px,8vw,112px)/.92 Anybody,"Arial Black",sans-serif}
 .use{display:grid;gap:56px}.use img{border:1px solid var(--linea)}
 footer{border-top:1px solid var(--linea)}footer .w{display:flex;flex-wrap:wrap;gap:0 32px;padding-block:32px}
-@media(max-width:820px){.hero .w,.intro,.type,.sizes{grid-template-columns:1fr}.hero svg{max-width:280px}.build{grid-template-columns:1fr 1fr}.build figure:last-child{grid-column:span 2}.pal{grid-template-columns:1fr 1fr}.pal>div{min-height:150px}}
+@media(max-width:820px){.intro,.type,.sizes{grid-template-columns:1fr}.build{grid-template-columns:1fr 1fr}.build figure:last-child{grid-column:span 2}.pal{grid-template-columns:1fr 1fr}.pal>div{min-height:150px}}
 </style>
 </head>
 <body>
-<header class="hero"><div class="w">
-  <div><h1>SharpnessVM</h1><p>Una V y una M cortadas en un solo trazo, como los dientes de una sierra.</p></div>
-  <svg viewBox="0 0 16 16" role="img" aria-label="Símbolo de SharpnessVM"><path id="cut" fill="#fff" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/></svg>
-</div></header>
+<header class="hero"><h1>
+  <svg viewBox="0 0 16 16" role="img" aria-label="SharpnessVM"><path id="cut" fill="#fff" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/></svg>
+</h1></header>
 <main>
 <section><div class="w">
   <div class="intro"><h2>Dos letras, una sola sierra</h2><p>La V y la M comparten una pata, así que el trazo nunca se corta. Todos los dientes tienen el mismo ángulo y cada punta cae justo en una grilla de 16 por 16.</p></div>
@@ -49,8 +46,8 @@ footer{border-top:1px solid var(--linea)}footer .w{display:flex;flex-wrap:wrap;g
   </div>
 </div></section>
 <section><div class="w use">
-  <div class="intro" style="margin:0"><h2>El logo</h2><p>Siempre rayas blancas sobre fondo negro. El negro es parte del archivo: sobre un fondo claro, el logo va con su recuadro.</p></div>
-  <figure><img src="svg/logo.svg" width="1140" height="192" alt="Logo de SharpnessVM, blanco sobre negro"><figcaption><a href="svg/logo.svg" download><span>Bajar logo SVG</span></a> <a href="svg/mark.svg" download><span>Bajar símbolo SVG</span></a></figcaption></figure>
+  <div class="intro" style="margin:0"><h2>El logo es solo la sierra</h2><p>Va sin el nombre al lado. Siempre rayas blancas sobre fondo negro. El negro es parte del archivo: sobre un fondo claro, el logo va con su recuadro.</p></div>
+  <figure><img src="svg/mark.svg" width="320" height="320" alt="Logo de SharpnessVM: la sierra en blanco sobre negro"><figcaption><a href="svg/mark.svg" download><span>Bajar logo SVG</span></a> <a href="png/mark.png" download><span>Bajar logo PNG</span></a></figcaption></figure>
 </div></section>
 <section><div class="w">
   <div class="intro"><h2>El ícono</h2><p>Líneas blancas sobre fondo negro. El fondo es parte del ícono, así que se ve igual en una barra de tareas clara u oscura.</p></div>
@@ -64,10 +61,10 @@ footer{border-top:1px solid var(--linea)}footer .w{display:flex;flex-wrap:wrap;g
   <div class="pal"><div><h3>Negro</h3>#000000</div><div class="light"><h3>Blanco</h3>#FFFFFF</div><div style="background:var(--suave);color:#000"><h3>Suave</h3>#A6A6A6</div><div style="background:var(--linea)"><h3>Línea</h3>#3D3D3D</div></div>
 </div></section>
 <section><div class="w type"><div class="spec" aria-hidden="true">Arranca en 1,84 s</div>
-  <div><h2>Tres letras, tres trabajos</h2><p style="margin-top:20px">Anybody, bien pesada, es para el nombre y los títulos. Special Gothic es para leer.</p><p style="margin-top:16px;font-family:'IBM Plex Sans',sans-serif">IBM Plex Sans es la letra de la BIOS.</p></div></div></section>
+  <div><h2>Letras</h2><p style="margin-top:20px">Anybody, bien pesada, es para los títulos. Special Gothic es para leer.</p><p style="margin-top:16px;font-family:'IBM Plex Sans',sans-serif">IBM Plex Sans es la letra de la BIOS.</p></div></div></section>
 <section><div class="w use"><div class="intro" style="margin:0"><h2>En uso</h2><p>El mismo blanco y negro desde que se enciende la máquina.</p></div>
     <figure><img src="../screenshots/bios-setup.png" width="1280" height="720" alt="Configuración de la BIOS de SharpnessVM, en blanco y negro"><figcaption>La configuración de la BIOS</figcaption></figure>
-    <figure><img src="svg/banner.svg" width="1280" height="380" alt="Banner negro con el nombre y el símbolo en blanco"><figcaption>El banner del README. <a href="readme.html"><span>Ver el README completo</span></a></figcaption></figure>
+    <figure><img src="svg/banner.svg" width="1280" height="380" alt="Banner negro con la sierra en blanco"><figcaption>El banner del README. <a href="readme.html"><span>Ver el README completo</span></a></figcaption></figure>
     <figure><img src="svg/social-preview.svg" width="640" height="320" alt="Imagen para compartir el repositorio"><figcaption>La imagen que aparece al compartir el enlace del repo</figcaption></figure>
 </div></section>
 </main>

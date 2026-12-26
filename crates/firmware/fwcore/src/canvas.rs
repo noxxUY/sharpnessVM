@@ -79,11 +79,6 @@ impl Canvas {
         x
     }
 
-    pub fn write_centered(&mut self, font: Font, y: usize, text: &str, color: u32) {
-        let x = self.width.saturating_sub(font.text_width(text)) / 2;
-        self.write(font, x, y, self.width, text, color);
-    }
-
     fn glyph(&mut self, font: Font, x: usize, y: usize, ch: char, color: u32) -> usize {
         let g = font.glyph(ch);
         for gy in 0..g.height {

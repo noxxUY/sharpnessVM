@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es" data-theme="dark">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>README de SharpnessVM, vista previa</title>
@@ -32,115 +32,151 @@ thead:not(:has(th:not(:empty))){display:none}
 <main>
 <h1 style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">SharpnessVM</h1>
 <p align="center">
-  <img src="png/banner.png" alt="SharpnessVM: máquinas virtuales para Windows 11, escritas en Rust de punta a punta">
+  <img src="png/banner.png" alt="SharpnessVM">
 </p>
 
 <p align="center">
-  <a href="#inicio-rápido">Inicio rápido</a> ·
-  <a href="#qué-hace-hoy">Qué hace hoy</a> ·
-  <a href="#rendimiento">Rendimiento</a> ·
-  <a href="#cómo-está-hecho">Cómo está hecho</a> ·
-  <a href="#documentación">Documentación</a>
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#what-it-does-today">What it does today</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#how-it-is-built">How it is built</a> ·
+  <a href="#documentation">Documentation</a>
 </p>
 
-<p>SharpnessVM corre Linux y Windows 11 en una ventana de Windows 11. El monitor de máquinas virtuales, el firmware UEFI, los dispositivos y la app son código propio en Rust. La virtualización del procesador la pone Windows Hypervisor Platform, así que convive con Hyper-V.</p>
+<p>SharpnessVM runs Linux and Windows 11 in a window on Windows 11. The virtual machine monitor, the UEFI firmware, the devices and the app are our own Rust code. Windows Hypervisor Platform does the processor virtualization, so it works alongside Hyper-V.</p>
 <p align="center">
-  <img src="../screenshots/app-dark.png" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
+  <img src="../screenshots/app-dark.png" width="780" alt="The main window: the list of machines on the left, and the details and live preview of the selected one on the right">
 </p>
 
-<p>Cada máquina encendida se abre en su propia ventana:</p>
+<p>Every running machine opens in its own window. This is Alpine Linux with XFCE and 3D acceleration:</p>
 <p align="center">
-  <img src="../screenshots/app-vm.png" width="780" alt="Ventana de una máquina con el escritorio XFCE de Alpine Linux, y arriba una barra con pausar, reiniciar, detener, snapshot, teclas, captura, consola y pantalla completa">
+  <img src="../screenshots/app-vm.png" width="780" alt="Window of a machine showing the XFCE desktop of Alpine Linux, under a bar with pause, reset, stop, snapshot, keys, screenshot, console and full screen">
 </p>
 
-<p>Máquinas nuevas con Alpine, Windows 11 o el sistema que elijas, y todo se configura desde la app:</p>
+<p>Create machines with Alpine, Windows 11 or any system you choose, and set everything up from the app:</p>
 <p align="center">
-  <img src="../screenshots/app-new.png" width="49%" alt="Diálogo Nueva máquina virtual con Windows 11 elegido: ISO, instalación automática, memoria, procesadores, disco y resolución">
-  <img src="../screenshots/app-settings.png" width="49%" alt="Configuración de una máquina, sección Arranque: BIOS, idioma, contraseña, logo, menú de arranque, orden y arranque seguro">
+  <img src="../screenshots/app-new.png" width="49%" alt="New virtual machine dialog with Windows 11 selected">
+  <img src="../screenshots/app-settings.png" width="49%" alt="Settings of a machine, Boot section: BIOS, language, password, logo, boot menu, boot order and Secure Boot">
 </p>
 
-<p>Con F2 al encender se abre la BIOS. Lo que cambies ahí queda en la configuración de la app, y al revés:</p>
+<p>Save named copies of the disks and go back to any of them, or use the machine through its serial console:</p>
 <p align="center">
-  <img src="../screenshots/bios-setup.png" width="780" alt="Configuración de la BIOS, página Avanzado: núcleos, virtualización, memoria, resolución, dispositivos y discos, con la explicación de cada opción a la derecha">
+  <img src="../screenshots/app-snapshots.png" width="49%" alt="Snapshots tab of a machine, with saved copies and buttons to restore or delete each one">
+  <img src="../screenshots/app-console.png" width="49%" alt="Window of a machine showing the serial console of Alpine Linux">
 </p>
 
-<h2 id="rendimiento">Rendimiento</h2>
-<p><img src="svg/bench.svg" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0"></p>
-<p>Medido el 16/12/2026 en un Ryzen 5 7600 con Hyper-V activo, con la misma imagen de Alpine en las dos VMs. En esa PC VirtualBox también corre sobre el hypervisor de Windows. Las pruebas de disco usan la caché de Windows en los dos casos. CPU, memoria y red son un empate. Método, tablas completas y datos crudos: <span class="lnk">bench/RESULTS.md</span>.</p>
-<h2 id="inicio-rápido">Inicio rápido</h2>
-<p>Necesitás Windows 11 con <strong>Windows Hypervisor Platform</strong> habilitado, Rust estable (MSVC) y el target <code>x86_64-unknown-none</code>. Para compilar la app en release también hace falta <code>fxc.exe</code>, que viene con el Windows SDK.</p>
-<pre><code class="language-powershell"># 1. Firmware UEFI (una sola vez)
+<p>Press F2 at power-on to open the BIOS. What you change there shows up in the app's settings, and the other way around:</p>
+<p align="center">
+  <img src="../screenshots/bios-setup.png" width="780" alt="BIOS setup, Advanced page: cores, virtualization, memory, resolution, devices and disks, with help for each option on the right">
+</p>
+
+<p align="center">
+  <img src="../screenshots/bios-security.png" width="49%" alt="BIOS setup, Security page: password and Secure Boot">
+  <img src="../screenshots/boot-menu.png" width="49%" alt="Boot menu with three systems to choose from">
+</p>
+
+<h2 id="performance">Performance</h2>
+<h3 id="against-virtualbox">Against VirtualBox</h3>
+<p><img src="svg/bench.svg" alt="SharpnessVM against VirtualBox 7: 4 KB random read 16.8 times faster, boot 4.2, sequential read 2.2, compiling Lua 1.2, CPU with 4 threads 1.1, internet download 1.0"></p>
+<p>Measured on December 16, 2026 on a Ryzen 5 7600 with Hyper-V on, using the same Alpine image in both VMs. On that PC VirtualBox also runs on the Windows hypervisor. The disk tests use the Windows cache in both cases. CPU, memory and network are a tie. Method, full tables and raw data: <span class="lnk">bench/RESULTS.md</span> (in Spanish).</p>
+<h3 id="ram">RAM</h3>
+<p><img src="svg/ram-uso.svg" alt="Peak RAM in Windows: app open with no machines 66 MB, Linux in the terminal 220 MB, Linux with a screen in the app 318 MB, 3D desktop 692 MB, creating a disk 14 MB"></p>
+<p>A machine's RAM is not taken all at once at power-on: Windows hands it over as the guest uses it.</p>
+<p><img src="svg/ram-tiempo.svg" alt="RAM of a 1 GB Linux machine over 13 seconds: it climbs to 217 MB by the login prompt and stays at 220 MB"></p>
+<h3 id="what-each-function-uses">What each function uses</h3>
+<p>We measured processor time, RAM, calls and size for every function. These use the most.</p>
+<p><img src="svg/cpu-funciones.svg" alt="The 12 functions that use the most processor. The top ones: gui::main 5.05 s, virgl::emit_framebuffer 2.00 s, virgl::queries::signalled 1.91 s and virtio::blk::read_at 1.47 s"></p>
+<p><img src="svg/ram-funciones.svg" alt="The 12 functions that hold the most RAM. The top ones: video memory 39.8 MB, the screen copy 14.7 MB and the serial console 6.6 MB"></p>
+<details>
+<summary>Code size of each module</summary>
+<p><img src="svg/modulos.svg" alt="Compiled code per module: gui 960 KB, devices 221 KB, tgsi 210 KB, virgl 173 KB, and the rest under 125 KB"></p>
+</details>
+<h3 id="before-and-after-optimizing">Before and after optimizing</h3>
+<p><img src="svg/mejoras.svg" alt="Creating an Alpine disk went from 4.98 to 0.41 s, creating an empty one from 1.91 to 0.20 s, and disk file accesses from 138,742 to 22,972"></p>
+<details>
+<summary>How it was measured</summary>
+<ul>
+<li>On December 25, 2026, on a Ryzen 5 7600 with 16 GB of RAM, while other programs were running. Use the per-function times to compare functions with each other, not as final speed.</li>
+<li>We measured the optimized version just before merging it with the rest. Each machine now runs in its own process, so RAM is split between programs differently.</li>
+<li>Processor time is an estimate from two runs. The chart leaves out <code>WhpVcpu::run</code>, which is where the guest system itself runs.</li>
+<li>RAM per function is what the Rust code asks for. It does not include the virtual machine's RAM, the graphics card's, or what Windows and its drivers ask for.</li>
+<li>The numbers behind these charts are in <span class="lnk">charts.json</span>. To browse every function as it was before optimizing, open <code>docs/perf/index.html</code> in a browser (in Spanish).</li>
+</ul>
+</details>
+<h2 id="quick-start">Quick start</h2>
+<p>You need Windows 11 with <strong>Windows Hypervisor Platform</strong> enabled, stable Rust (MSVC) and the <code>x86_64-unknown-none</code> target. Building the app in release mode also needs <code>fxc.exe</code>, which comes with the Windows SDK.</p>
+<pre><code class="language-powershell"># 1. UEFI firmware (only once)
 cd crates\firmware; cargo xtask; cd ..\..
 
-# 2. Disco con Alpine Linux
+# 2. Disk with Alpine Linux
 cargo run --release -p disk --bin sharpnessvm-disk -- alpine-image --out vms\alpine.img
 
-# 3. Arrancar en esta terminal (Ctrl+A y después X para detener)
+# 3. Boot it in this terminal (Ctrl+A, then X to stop)
 cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 4
 </code></pre>
-<p>Para usar la app con ventana:</p>
+<p>To use the app with windows:</p>
 <pre><code class="language-powershell">cargo build --release -p gui -p engine
 target\release\sharpnessvm-gui.exe
 </code></pre>
-<p>Si algo no arranca, <code>cargo run --release -p sharpnessvm -- check</code> te dice si Windows Hypervisor Platform está habilitado.</p>
+<p>If something does not start, <code>cargo run --release -p sharpnessvm -- check</code> tells you whether Windows Hypervisor Platform is enabled.</p>
 <details>
-<summary>Opciones de <code>run</code> y variables de entorno</summary>
+<summary><code>run</code> options and environment variables</summary>
 <div class="t"><table>
 <thead>
 <tr>
-<th>Opción</th>
-<th>Para qué</th>
+<th>Option</th>
+<th>What it is for</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--boot-timeout &lt;ms&gt;</code></td>
-<td>Cuánto espera el menú de arranque</td>
+<td>How long the boot menu waits</td>
 </tr>
 <tr>
 <td><code>--read-only</code></td>
-<td>No escribir en el disco</td>
+<td>Do not write to the disk</td>
 </tr>
 <tr>
 <td><code>--no-display</code></td>
-<td>Sin placa de video (el teclado PS/2 queda)</td>
+<td>No graphics card (the PS/2 keyboard stays)</td>
 </tr>
 <tr>
 <td><code>--gpu</code></td>
-<td>Aceleración 3D</td>
+<td>3D acceleration</td>
 </tr>
 <tr>
 <td><code>--no-sound</code>, <code>--sound-file &lt;wav&gt;</code></td>
-<td>Sin placa de sonido, o grabar lo que suena en un archivo</td>
+<td>No sound card, or record what plays to a file</td>
 </tr>
 <tr>
 <td><code>--nested</code></td>
-<td>Permitir máquinas virtuales adentro (experimental)</td>
+<td>Allow virtual machines inside (experimental)</td>
 </tr>
 <tr>
 <td><code>--doorbells</code>, <code>--no-enlightenments</code></td>
-<td>Ajustes del hypervisor, para medir</td>
+<td>Hypervisor settings, for measuring</td>
 </tr>
 <tr>
-<td><code>--debugcon &lt;archivo&gt;</code></td>
-<td>Guardar los mensajes del firmware</td>
+<td><code>--debugcon &lt;file&gt;</code></td>
+<td>Save the firmware's messages</td>
 </tr>
 <tr>
 <td><code>SHARPNESSVM_STATS=1</code></td>
-<td>Estadísticas de la CPU virtual al terminar</td>
+<td>Virtual CPU statistics at the end</td>
 </tr>
 <tr>
 <td><code>SHARPNESSVM_HOME</code></td>
-<td>Otra carpeta para las máquinas de la app (por defecto, <code>%USERPROFILE%\SharpnessVM</code>)</td>
+<td>Another folder for the app's machines (default: <code>%USERPROFILE%\SharpnessVM</code>)</td>
 </tr>
 <tr>
 <td><code>GPUI_FXC_PATH</code></td>
-<td>Dónde está <code>fxc.exe</code>, si no se encuentra al compilar la app</td>
+<td>Where <code>fxc.exe</code> is, if the app build cannot find it</td>
 </tr>
 </tbody>
 </table></div>
 </details>
-<h2 id="qué-hace-hoy">Qué hace hoy</h2>
+<h2 id="what-it-does-today">What it does today</h2>
 <div class="t"><table>
 <thead>
 <tr>
@@ -151,161 +187,165 @@ target\release\sharpnessvm-gui.exe
 <tbody>
 <tr>
 <td><strong>Windows 11</strong></td>
-<td>Se instala solo desde una ISO en español, sin TPM. Con sonido. Dibuja con la CPU: DirectX anda de entrada y OpenGL con <span class="lnk">un script</span>.</td>
+<td>Installs by itself from a Spanish ISO, without a TPM. With sound. It draws with the CPU: DirectX works out of the box and OpenGL with <span class="lnk">a script</span>.</td>
 </tr>
 <tr>
-<td><strong>Pantalla y teclado</strong></td>
-<td>Una ventana por máquina, de 640×480 a 2560×1440, o en pantalla completa. El mouse funciona sin captura; el teclado capturado incluye Alt+Tab y la tecla Windows. Ctrl derecho lo suelta.</td>
+<td><strong>Screen and keyboard</strong></td>
+<td>One window per machine, from 640×480 to 2560×1440, or full screen. The mouse works without capture; the captured keyboard includes Alt+Tab and the Windows key. Right Ctrl releases it.</td>
 </tr>
 <tr>
-<td><strong>Aceleración 3D</strong></td>
-<td>OpenGL de Linux sobre la placa de video de la PC, con virtio-gpu y Mesa. Sin Vulkan. Probada solo en NVIDIA.</td>
+<td><strong>3D acceleration</strong></td>
+<td>OpenGL for Linux on the PC's graphics card, with virtio-gpu and Mesa. No Vulkan. Tested only on NVIDIA.</td>
 </tr>
 <tr>
 <td><strong>Snapshots</strong></td>
-<td>Copias con nombre de los discos, incluso con la VM encendida. Guardan los discos, no la memoria. Se restauran con la VM apagada.</td>
+<td>Named copies of the disks, even with the VM on. They save the disks, not the memory. Restore them with the VM off.</td>
 </tr>
 <tr>
-<td><strong>Pausar y reanudar</strong></td>
-<td>Congela las CPU y el reloj del invitado: la pausa no cuenta como tiempo perdido.</td>
+<td><strong>Pause and resume</strong></td>
+<td>Freezes the CPUs and the guest's clock: the guest does not see the pause as lost time.</td>
 </tr>
 <tr>
-<td><strong>Discos</strong></td>
-<td>Virtio, SATA y DVD, en imágenes crudas que ocupan solo lo que se escribe.</td>
+<td><strong>Disks</strong></td>
+<td>Virtio, SATA and DVD, in raw images that take only the space that is written.</td>
 </tr>
 <tr>
-<td><strong>Red</strong></td>
-<td>Salida a internet por NAT, sin instalar drivers en Windows, y puertos de la PC hacia la máquina.</td>
+<td><strong>Network</strong></td>
+<td>Internet access through NAT, with no drivers to install in Windows, and ports from the PC to the machine.</td>
 </tr>
 <tr>
 <td><strong>BIOS</strong></td>
-<td>Memoria, núcleos, virtualización anidada, dispositivos, discos, reloj, orden de arranque y contraseña. F12 abre el menú de arranque. No tiene TPM.</td>
+<td>Memory, cores, nested virtualization, devices, disks, clock, boot order and password. F12 opens the boot menu. It has no TPM.</td>
 </tr>
 <tr>
-<td><strong>Arranque seguro</strong></td>
-<td>Bloquea lo que no esté firmado con las claves de Microsoft, y podés permitir un sistema a mano.</td>
+<td><strong>Secure Boot</strong></td>
+<td>Blocks anything not signed with Microsoft's keys, and you can allow a system by hand.</td>
 </tr>
 <tr>
-<td><strong>Idiomas</strong></td>
-<td>Español, inglés, portugués, francés, alemán e italiano, en la app y en la BIOS. Usa el de Windows, o el que elijas.</td>
+<td><strong>Languages</strong></td>
+<td>Spanish, English, Portuguese, French, German and Italian, in the app and in the BIOS. It uses the language of Windows, or the one you choose.</td>
 </tr>
 <tr>
-<td><strong>Temas</strong></td>
-<td>Blanco o negro, según cómo esté Windows o fijo el que elijas.</td>
+<td><strong>Themes</strong></td>
+<td>White or black, following Windows or fixed to the one you choose.</td>
 </tr>
 <tr>
 <td><strong>Terminal</strong></td>
-<td>Las VMs también corren sin ventana, con <code>sharpnessvm run</code>.</td>
+<td>VMs also run without a window, with <code>sharpnessvm run</code>.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Los invitados probados son Alpine Linux y Windows 11.</p>
-<h2 id="cómo-está-hecho">Cómo está hecho</h2>
+<p>The guests tested are Alpine Linux and Windows 11.</p>
+<h2 id="how-it-is-built">How it is built</h2>
 <div class="t"><table>
 <thead>
 <tr>
 <th>Crate</th>
-<th>Qué hace</th>
+<th>What it does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>crates/hv</code></td>
-<td>Abstracción del hypervisor y backend para WHP</td>
+<td>Hypervisor abstraction and WHP backend</td>
 </tr>
 <tr>
 <td><code>crates/vmm</code></td>
-<td>Construye la máquina y corre las CPU virtuales</td>
+<td>Builds the machine and runs the virtual CPUs</td>
 </tr>
 <tr>
 <td><code>crates/devices</code></td>
-<td>Serie, PCI, virtio, pantalla, teclado y relojes</td>
+<td>Serial, PCI, virtio, screen, keyboard and clocks</td>
 </tr>
 <tr>
 <td><code>crates/gpu</code></td>
-<td>Placa de video virtio-gpu</td>
+<td>virtio-gpu graphics card</td>
 </tr>
 <tr>
 <td><code>crates/virgl</code>, <code>crates/tgsi</code></td>
-<td>OpenGL del invitado sobre la GPU de la PC</td>
+<td>The guest's OpenGL on the PC's GPU</td>
 </tr>
 <tr>
 <td><code>crates/firmware</code></td>
-<td>Firmware UEFI <code>no_std</code>, del vector de reset a Linux</td>
+<td><code>no_std</code> UEFI firmware, from the reset vector to Linux</td>
 </tr>
 <tr>
 <td><code>crates/acpi</code></td>
-<td>Tablas ACPI, compartidas con el firmware</td>
+<td>ACPI tables, shared with the firmware</td>
 </tr>
 <tr>
 <td><code>crates/disk</code></td>
-<td>Imágenes de disco y descarga de Alpine</td>
+<td>Disk images and Alpine download</td>
 </tr>
 <tr>
 <td><code>crates/sound</code></td>
-<td>Placa de sonido</td>
+<td>Sound card</td>
 </tr>
 <tr>
 <td><code>crates/net</code></td>
-<td>Red virtio con NAT en modo usuario</td>
+<td>virtio network with user-mode NAT</td>
 </tr>
 <tr>
 <td><code>crates/i18n</code></td>
-<td>Los textos en cada idioma</td>
+<td>The texts in each language</td>
 </tr>
 <tr>
 <td><code>crates/library</code></td>
-<td>Definiciones de las VMs (<code>vm.toml</code>)</td>
+<td>VM definitions (<code>vm.toml</code>)</td>
 </tr>
 <tr>
 <td><code>crates/engine</code></td>
-<td>El motor: un proceso por VM, que sigue aunque cierres la app</td>
+<td>The engine: one process per VM, which keeps going if you close the app</td>
 </tr>
 <tr>
 <td><code>crates/gui</code></td>
-<td>La app, con GPUI</td>
+<td>The app, with GPUI</td>
 </tr>
 <tr>
 <td><code>crates/cli</code></td>
-<td>El comando <code>sharpnessvm</code></td>
+<td>The <code>sharpnessvm</code> command</td>
 </tr>
 </tbody>
 </table></div>
-<h2 id="documentación">Documentación</h2>
+<h2 id="documentation">Documentation</h2>
 <div class="t"><table>
 <thead>
 <tr>
-<th>Quiero</th>
-<th>Leer</th>
+<th>I want to</th>
+<th>Read</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Entender la máquina virtual por dentro</td>
+<td>Understand the virtual machine inside</td>
 <td><span class="lnk">docs/platform.md</span></td>
 </tr>
 <tr>
-<td>Saber cómo funciona la app</td>
+<td>Know how the app works</td>
 <td><span class="lnk">docs/gui.md</span></td>
 </tr>
 <tr>
-<td>Saber cómo corren las VMs en segundo plano</td>
+<td>Know how VMs run in the background</td>
 <td><span class="lnk">docs/engine.md</span></td>
 </tr>
 <tr>
-<td>Instalar Windows 11</td>
+<td>Install Windows 11</td>
 <td><span class="lnk">docs/windows.md</span></td>
 </tr>
 <tr>
-<td>Saber cómo funciona la aceleración 3D</td>
+<td>Know how 3D acceleration works</td>
 <td><span class="lnk">docs/gpu.md</span></td>
 </tr>
 <tr>
-<td>Repetir el benchmark</td>
+<td>See what each function uses</td>
+<td><span class="lnk">docs/perf</span></td>
+</tr>
+<tr>
+<td>Repeat the benchmark</td>
 <td><span class="lnk">bench/README.md</span></td>
 </tr>
 <tr>
-<td>Ver el plan y lo que sigue</td>
+<td>See the plan and what comes next</td>
 <td><span class="lnk">PLAN.md</span></td>
 </tr>
 </tbody>

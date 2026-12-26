@@ -17,6 +17,8 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 from PIL import Image
 
+import charts
+
 HERE = Path(__file__).parent
 FONTS = Path(sys.argv[1])
 SVG, PNG = HERE / "svg", HERE / "png"
@@ -82,18 +84,13 @@ def save(name, w, h, body, title, png=None):
         (PNG / f"{name}.png").write_bytes(bytes(data))
 
 
-# --- símbolo y logo -------------------------------------------------------
+# --- logo: solo la sierra -------------------------------------------------------
 # Siempre blanco sobre negro: el fondo es parte del archivo.
 def black(w, h):
     return f'<path fill="{BLACK}" d="M0 0H{w:g}V{h:g}H0Z"/>'
 
 
 save("mark", 24, 24, black(24, 24) + mark(4, 4, 16, WHITE), "SharpnessVM", 1024)
-M, PAD = 96, 48
-size = 0.66 * M / DISPLAY.cap
-path, tw = DISPLAY.text("SharpnessVM", PAD + M + 26, PAD + M / 2 + DISPLAY.cap * size / 2, size, WHITE)
-W, H = round(2 * PAD + M + 26 + tw), 2 * PAD + M
-save("logo", W, H, black(W, H) + mark(PAD, PAD, M, WHITE) + path, "SharpnessVM", 1600)
 
 # --- ícono de la app: líneas blancas sobre fondo negro -----------------------
 def icon(name, margin, png=None):
@@ -116,47 +113,16 @@ for px in (16, 20, 24, 32, 40, 48, 64, 128, 256):
 frames[-1].save(HERE / "sharpnessvm.ico", append_images=frames[:-1], bitmap_format="bmp", sizes=[f.size for f in frames])
 
 
-# --- banner del README y social preview ------------------------------------
-def poster(name, w, h, big, bx, by, word, tag_size, tags, left):
-    """Fondo negro, líneas blancas."""
-    body = f'<path fill="{BLACK}" d="M0 0H{w}V{h}H0Z"/>' + mark(bx, by, big, WHITE)
-    cap = DISPLAY.cap * word
-    block = cap + 0.62 * word + (len(tags) - 1) * tag_size * 1.3 + BODY.cap * tag_size
-    y = (h - block) / 2 + cap
-    body += DISPLAY.text("SharpnessVM", left, y, word, WHITE)[0]
-    y += 0.62 * word + BODY.cap * tag_size
-    for t in tags:
-        body += BODY.text(t, left, y, tag_size, SOFT)[0]
-        y += tag_size * 1.3
-    save(name, w, h, body, "SharpnessVM: máquinas virtuales para Windows 11, escritas en Rust", w * 2)
+# --- banner del README y social preview: solo la sierra --------------------
+def poster(name, w, h, size):
+    save(name, w, h, black(w, h) + mark((w - size) / 2, (h - size) / 2, size, WHITE), "SharpnessVM", w * 2)
 
 
-TAGS = ["Máquinas virtuales para Windows 11,", "escritas en Rust de punta a punta."]
-poster("banner", 1280, 380, 236, 960, 72, 84, 31, TAGS, 72)
-poster("social-preview", 1280, 640, 320, 876, 160, 84, 33, TAGS, 72)
+poster("banner", 1280, 380, 208)
+poster("social-preview", 1280, 640, 320)
 
-# --- gráfico del benchmark (bench/RESULTS.md, 16/12/2026) -------------------
-ROWS = [  # etiqueta, veces más rápido que VirtualBox, detalle
-    ("Lectura al azar de 4 KB", 68143 / 4063, "68.143 contra 4.063 IOPS"),
-    ("Arranque hasta el login", 7.74 / 1.84, "1,84 contra 7,74 s"),
-    ("Lectura secuencial", 4213 / 1912, "4.213 contra 1.912 MiB/s"),
-    ("Compilar Lua", 11.1 / 9.0, "9,0 contra 11,1 s"),
-    ("CPU, 4 hilos", 9768 / 9101, "9.768 contra 9.101 eventos/s"),
-    ("Descarga de internet", 5.86 / 5.90, "5,90 contra 5,86 s"),
-]
-W, x0, unit, y = 1040, 276, 24.5, 114
-body = BOLD.text("Cuántas veces más rápido que VirtualBox 7", 40, 62, 22, WHITE)[0]
-for label, ratio, detail in ROWS:
-    body += BODY.text(label, 40, y + 20, 18, WHITE)[0]
-    body += f'<path fill="{WHITE}" d="M{x0} {y}H{x0 + ratio * unit:.1f}V{y + 28}H{x0}Z"/>'
-    end = x0 + max(ratio, 1) * unit + 12
-    num, nw = BOLD.text(f"{ratio:.1f}".replace(".", ",") + "×", end, y + 20, 18, WHITE)
-    body += num + BODY.text(detail, end + nw + 12, y + 20, 16, SOFT)[0]
-    y += 44
-x1 = x0 + unit
-body += f'<path stroke="#7A7A7A" stroke-width="1.5" stroke-dasharray="4 4" d="M{x1} 102V{y - 4}"/>'
-body += BODY.text("La línea marca 1×: igual que VirtualBox", x1, y + 16, 15, SOFT)[0]
-save("bench", W, y + 56, black(W, y + 56) + body, "SharpnessVM contra VirtualBox 7: " + "; ".join(f"{l}, {d}" for l, _, d in ROWS))
+# --- gráficos del README ----------------------------------------------------
+charts.draw(sys.modules[__name__])
 
 (HERE / "tokens.css").write_text(f""":root {{
   --negro: {BLACK};  /* fondo */

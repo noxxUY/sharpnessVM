@@ -1,0 +1,900 @@
+{
+ "fuente": "Optimization version v23 (9335e36), measured on 2026-12-25 on a Ryzen 5 7600 busy with other programs. RAM: normal build. Functions: build with a meter in every function; CPU from a separate run. Improvements: times are medians of alternating runs of the old and new versions; counts come from one run of each.",
+ "barras": [
+  {
+   "archivo": "ram-uso",
+   "titulo": "RAM it takes in Windows",
+   "bajada": "Peak of each use. Includes the RAM Linux has touched inside the VM.",
+   "unidad": "bytes",
+   "x0": 430,
+   "filas": [
+    [
+     "App open, no machines",
+     "",
+     66412544
+    ],
+    [
+     "Linux in the terminal, 1 GB VM",
+     "",
+     219955200
+    ],
+    [
+     "Linux with a screen in the app, 1 GB VM",
+     "",
+     317632512
+    ],
+    [
+     "3D desktop in the app, 2 GB VM",
+     "",
+     692355072
+    ],
+    [
+     "Create an Alpine disk",
+     "",
+     13922304
+    ]
+   ]
+  },
+  {
+   "archivo": "cpu-funciones",
+   "titulo": "Functions that use the most processor",
+   "bajada": "Own CPU time, added up over 14 real uses. An estimate.",
+   "unidad": "ms",
+   "filas": [
+    [
+     "gui::main",
+     "Draws the app, with the GPUI engine",
+     5053.2
+    ],
+    [
+     "virgl::emit_framebuffer",
+     "Picks where 3D draws",
+     1998.7
+    ],
+    [
+     "virgl::queries::signalled",
+     "Asks if the graphics card is done",
+     1909.8
+    ],
+    [
+     "virtio::blk::read_at",
+     "Reads from the disk file",
+     1473.6
+    ],
+    [
+     "display::Scanout::eq_opaque",
+     "Checks if the screen changed",
+     374.9
+    ],
+    [
+     "disk::copy_host_file",
+     "Copies files into a new disk",
+     373.7
+    ],
+    [
+     "virgl::Wgl::with_window",
+     "Sets up OpenGL at power-on",
+     265.4
+    ],
+    [
+     "whp::inject_interrupt",
+     "Signals the VM",
+     256.5
+    ],
+    [
+     "gpu::Worker::run",
+     "Serves graphics requests",
+     249.3
+    ],
+    [
+     "whp::map_memory",
+     "Gives the VM its RAM",
+     236.0
+    ],
+    [
+     "disk::RawImage::flush",
+     "Makes sure data is on the SSD",
+     232.7
+    ],
+    [
+     "virgl::Wgl::make_current",
+     "Turns OpenGL on in a thread",
+     202.7
+    ]
+   ],
+   "nota": "Not shown: WhpVcpu::run, with 45 s. That is where the guest system runs."
+  },
+  {
+   "archivo": "ram-funciones",
+   "titulo": "Functions that hold the most RAM",
+   "bajada": "The most each function held at once in any use.",
+   "unidad": "bytes",
+   "filas": [
+    [
+     "display::FbMemory::new",
+     "The VM's video memory",
+     39845888
+    ],
+    [
+     "display::Scanout::copy_opaque",
+     "The screen copy for the app",
+     14745600
+    ],
+    [
+     "gui::TerminalView::new",
+     "A window's serial console",
+     6586001
+    ],
+    [
+     "gui::TerminalView::pump",
+     "The console's history",
+     5858400
+    ],
+    [
+     "gui::main",
+     "What the app keeps loaded",
+     4877691
+    ],
+    [
+     "virtio::blk::transfer",
+     "The data of a disk request",
+     4202496
+    ],
+    [
+     "gui::runner::run_vm",
+     "The firmware and VM setup",
+     4198968
+    ],
+    [
+     "disk::CachedRange::load",
+     "The block in use in a new disk",
+     4198912
+    ],
+    [
+     "cli::real_main",
+     "The firmware, in the terminal",
+     4196216
+    ],
+    [
+     "display::Scanout::copy_packed",
+     "The copy for a screenshot",
+     3686400
+    ],
+    [
+     "virgl::Scratch::get",
+     "Textures on their way to the card",
+     3145728
+    ],
+    [
+     "snapshot::copy_sparse",
+     "One block of the disk being copied",
+     1048700
+    ]
+   ]
+  },
+  {
+   "archivo": "modulos",
+   "titulo": "Code size of each module",
+   "bajada": "Our own compiled code, without libraries.",
+   "unidad": "bytes",
+   "filas": [
+    [
+     "gui",
+     "The app",
+     960331
+    ],
+    [
+     "devices",
+     "Disk, screen, keyboard, network",
+     220888
+    ],
+    [
+     "tgsi",
+     "Translates 3D shaders",
+     209861
+    ],
+    [
+     "virgl",
+     "OpenGL for the VM",
+     172769
+    ],
+    [
+     "disk",
+     "Creates and edits disks",
+     123710
+    ],
+    [
+     "net",
+     "Network and NAT",
+     113539
+    ],
+    [
+     "vmm",
+     "Builds and runs the VM",
+     107854
+    ],
+    [
+     "library",
+     "Settings and snapshots",
+     92207
+    ],
+    [
+     "firmware",
+     "UEFI",
+     87579
+    ],
+    [
+     "cli",
+     "The terminal command",
+     64230
+    ],
+    [
+     "gpu",
+     "Virtual graphics card",
+     63857
+    ],
+    [
+     "fwcore",
+     "Firmware files and Secure Boot",
+     31515
+    ],
+    [
+     "acpi",
+     "ACPI tables",
+     17578
+    ],
+    [
+     "hv",
+     "Talks to the hypervisor",
+     16879
+    ]
+   ]
+  }
+ ],
+ "ram_en_el_tiempo": {
+  "titulo": "RAM while Linux runs",
+  "bajada": "1 GB VM in the terminal. Windows hands over RAM as Linux uses it.",
+  "muestras": [
+   [
+    0.038,
+    1.9
+   ],
+   [
+    0.138,
+    34.4
+   ],
+   [
+    0.239,
+    49.9
+   ],
+   [
+    0.339,
+    69.4
+   ],
+   [
+    0.439,
+    102.3
+   ],
+   [
+    0.539,
+    117.2
+   ],
+   [
+    0.64,
+    122.5
+   ],
+   [
+    0.74,
+    125.9
+   ],
+   [
+    0.84,
+    154.3
+   ],
+   [
+    0.941,
+    165.3
+   ],
+   [
+    1.041,
+    169.9
+   ],
+   [
+    1.142,
+    171.2
+   ],
+   [
+    1.242,
+    174.3
+   ],
+   [
+    1.342,
+    174.6
+   ],
+   [
+    1.442,
+    176.2
+   ],
+   [
+    1.543,
+    179.9
+   ],
+   [
+    1.644,
+    179.9
+   ],
+   [
+    1.744,
+    179.9
+   ],
+   [
+    1.844,
+    179.9
+   ],
+   [
+    1.945,
+    181.5
+   ],
+   [
+    2.045,
+    187.3
+   ],
+   [
+    2.145,
+    201.8
+   ],
+   [
+    2.246,
+    202.2
+   ],
+   [
+    2.346,
+    203.2
+   ],
+   [
+    2.447,
+    209.7
+   ],
+   [
+    2.547,
+    210.9
+   ],
+   [
+    2.648,
+    212.8
+   ],
+   [
+    2.749,
+    212.8
+   ],
+   [
+    2.849,
+    212.8
+   ],
+   [
+    2.949,
+    212.9
+   ],
+   [
+    3.049,
+    214.6
+   ],
+   [
+    3.15,
+    215.5
+   ],
+   [
+    3.25,
+    216.3
+   ],
+   [
+    3.351,
+    216.4
+   ],
+   [
+    3.451,
+    216.8
+   ],
+   [
+    3.551,
+    216.9
+   ],
+   [
+    3.651,
+    216.9
+   ],
+   [
+    3.752,
+    216.9
+   ],
+   [
+    3.852,
+    216.9
+   ],
+   [
+    3.953,
+    216.9
+   ],
+   [
+    4.053,
+    216.9
+   ],
+   [
+    4.153,
+    216.9
+   ],
+   [
+    4.253,
+    216.9
+   ],
+   [
+    4.354,
+    216.9
+   ],
+   [
+    4.454,
+    216.9
+   ],
+   [
+    4.554,
+    217.8
+   ],
+   [
+    4.655,
+    217.8
+   ],
+   [
+    4.755,
+    217.8
+   ],
+   [
+    4.855,
+    217.8
+   ],
+   [
+    4.956,
+    217.8
+   ],
+   [
+    5.056,
+    217.8
+   ],
+   [
+    5.156,
+    217.8
+   ],
+   [
+    5.257,
+    217.8
+   ],
+   [
+    5.357,
+    217.8
+   ],
+   [
+    5.458,
+    217.8
+   ],
+   [
+    5.558,
+    217.8
+   ],
+   [
+    5.658,
+    217.8
+   ],
+   [
+    5.759,
+    217.8
+   ],
+   [
+    5.859,
+    217.8
+   ],
+   [
+    5.96,
+    217.8
+   ],
+   [
+    6.06,
+    218.9
+   ],
+   [
+    6.161,
+    219.5
+   ],
+   [
+    6.261,
+    219.5
+   ],
+   [
+    6.361,
+    219.6
+   ],
+   [
+    6.461,
+    219.8
+   ],
+   [
+    6.562,
+    219.8
+   ],
+   [
+    6.662,
+    219.3
+   ],
+   [
+    6.763,
+    219.3
+   ],
+   [
+    6.863,
+    219.3
+   ],
+   [
+    6.963,
+    219.3
+   ],
+   [
+    7.064,
+    219.3
+   ],
+   [
+    7.164,
+    219.3
+   ],
+   [
+    7.264,
+    219.3
+   ],
+   [
+    7.364,
+    219.3
+   ],
+   [
+    7.465,
+    219.3
+   ],
+   [
+    7.565,
+    219.3
+   ],
+   [
+    7.665,
+    219.3
+   ],
+   [
+    7.766,
+    219.3
+   ],
+   [
+    7.866,
+    219.3
+   ],
+   [
+    7.966,
+    219.3
+   ],
+   [
+    8.067,
+    219.3
+   ],
+   [
+    8.167,
+    219.3
+   ],
+   [
+    8.268,
+    219.3
+   ],
+   [
+    8.368,
+    219.3
+   ],
+   [
+    8.468,
+    219.3
+   ],
+   [
+    8.569,
+    219.3
+   ],
+   [
+    8.669,
+    219.3
+   ],
+   [
+    8.77,
+    219.3
+   ],
+   [
+    8.87,
+    219.3
+   ],
+   [
+    8.971,
+    219.3
+   ],
+   [
+    9.071,
+    219.3
+   ],
+   [
+    9.171,
+    219.3
+   ],
+   [
+    9.272,
+    219.3
+   ],
+   [
+    9.372,
+    219.3
+   ],
+   [
+    9.473,
+    219.3
+   ],
+   [
+    9.573,
+    219.3
+   ],
+   [
+    9.673,
+    219.3
+   ],
+   [
+    9.774,
+    219.3
+   ],
+   [
+    9.874,
+    219.3
+   ],
+   [
+    9.974,
+    219.3
+   ],
+   [
+    10.075,
+    219.3
+   ],
+   [
+    10.175,
+    219.3
+   ],
+   [
+    10.275,
+    219.3
+   ],
+   [
+    10.375,
+    219.3
+   ],
+   [
+    10.476,
+    219.8
+   ],
+   [
+    10.576,
+    219.8
+   ],
+   [
+    10.676,
+    219.9
+   ],
+   [
+    10.776,
+    219.9
+   ],
+   [
+    10.877,
+    219.9
+   ],
+   [
+    10.977,
+    219.9
+   ],
+   [
+    11.078,
+    219.9
+   ],
+   [
+    11.178,
+    219.9
+   ],
+   [
+    11.279,
+    219.9
+   ],
+   [
+    11.379,
+    219.9
+   ],
+   [
+    11.479,
+    219.9
+   ],
+   [
+    11.579,
+    219.9
+   ],
+   [
+    11.68,
+    219.9
+   ],
+   [
+    11.78,
+    219.9
+   ],
+   [
+    11.881,
+    219.9
+   ],
+   [
+    11.981,
+    219.9
+   ],
+   [
+    12.082,
+    219.9
+   ],
+   [
+    12.182,
+    219.9
+   ],
+   [
+    12.282,
+    219.9
+   ],
+   [
+    12.382,
+    219.9
+   ],
+   [
+    12.483,
+    219.9
+   ],
+   [
+    12.583,
+    219.9
+   ],
+   [
+    12.683,
+    219.9
+   ],
+   [
+    12.784,
+    219.9
+   ],
+   [
+    12.884,
+    219.9
+   ],
+   [
+    12.984,
+    44.0
+   ]
+  ],
+  "marcas": [
+   [
+    3.595,
+    "Login prompt",
+    "end"
+   ],
+   [
+    4.437,
+    "Disk and network",
+    "start"
+   ],
+   [
+    6.612,
+    "Idle",
+    "start"
+   ],
+   [
+    9.635,
+    "Power off",
+    "start"
+   ]
+  ]
+ },
+ "mejoras": [
+  [
+   "Create an Alpine disk",
+   "Time, 5 runs each",
+   {
+    "valor": 4.98,
+    "texto": "4.98 s"
+   },
+   {
+    "valor": 0.406,
+    "texto": "0.41 s"
+   }
+  ],
+  [
+   "Create an empty disk",
+   "Time, 5 runs each",
+   {
+    "valor": 1.912,
+    "texto": "1.91 s"
+   },
+   {
+    "valor": 0.204,
+    "texto": "0.20 s"
+   }
+  ],
+  [
+   "Pause and take a snapshot",
+   "CPU of the whole test, 3 runs each",
+   {
+    "valor": 7.156,
+    "texto": "7.2 s"
+   },
+   {
+    "valor": 4.016,
+    "texto": "4.0 s"
+   }
+  ],
+  [
+   "Disk inside the VM",
+   "File accesses",
+   {
+    "valor": 138742,
+    "texto": "138,742"
+   },
+   {
+    "valor": 22972,
+    "texto": "22,972"
+   }
+  ],
+  [
+   "Firmware boot",
+   "Port reads",
+   {
+    "valor": 2758,
+    "texto": "2,758"
+   },
+   {
+    "valor": 461,
+    "texto": "461"
+   }
+  ],
+  [
+   "Firmware boot",
+   "Disk requests",
+   {
+    "valor": 761,
+    "texto": "761"
+   },
+   {
+    "valor": 207,
+    "texto": "207"
+   }
+  ],
+  [
+   "3D acceleration",
+   "RAM asked for per draw request",
+   {
+    "valor": 9840.5,
+    "texto": "9.8 KB"
+   },
+   {
+    "valor": 120.3,
+    "texto": "0.1 KB"
+   }
+  ],
+  [
+   "3D acceleration",
+   "Screen copies per 1,000 requests",
+   {
+    "valor": 515.96,
+    "texto": "516"
+   },
+   {
+    "valor": 100.84,
+    "texto": "101"
+   }
+  ]
+ ]
+}

@@ -920,9 +920,7 @@ fn draw_popup(c: &mut Canvas, p: &Popup) {
 pub fn draw_logo(c: &mut Canvas, hints: bool) {
     c.clear();
     let size = c.height / 6;
-    let y = c.height * 2 / 5 - size / 2;
-    c.mark((c.width - size) / 2, y, size, WHITE);
-    c.write_centered(c.title, y + size + c.title.line, "SharpnessVM", WHITE);
+    c.mark((c.width - size) / 2, (c.height - size) / 2, size, WHITE);
     if hints {
         c.keys(&[("F2", tr("Configuración")), ("F12", tr("Menú de arranque"))]);
     }
