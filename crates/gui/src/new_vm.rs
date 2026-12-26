@@ -20,10 +20,11 @@ use crate::manager::{Manager, footer};
 enum Os {
     Alpine,
     Windows,
+    Macos,
     Other,
 }
 
-const SYSTEMS: [(Os, &str); 3] = [(Os::Alpine, "Alpine Linux"), (Os::Windows, "Windows 11"), (Os::Other, "Otro")];
+const SYSTEMS: [(Os, &str); 4] = [(Os::Alpine, "Alpine Linux"), (Os::Windows, "Windows 11"), (Os::Macos, "macOS"), (Os::Other, "Otro")];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Start {
@@ -41,6 +42,8 @@ struct NewVmForm {
     hardware: Hardware,
     /// ISO or disk image.
     file: Option<PathBuf>,
+    /// Disk with OpenCore, for macOS.
+    opencore: Option<PathBuf>,
     unattended: bool,
     disk_gb: Entity<InputState>,
     /// Names already used.
@@ -56,6 +59,7 @@ impl NewVmForm {
             hardware: Hardware::new(&base, window, cx),
             base,
             file: None,
+            opencore: None,
             unattended: true,
             disk_gb: cx.new(|cx| InputState::new(window, cx).default_value(disk)),
             taken,
@@ -94,12 +98,21 @@ impl NewVmForm {
         let source = match (self.os, self.start) {
             (Os::Alpine, _) => Source::Alpine,
             (Os::Windows, _) => Source::Windows { iso: file(tr("la ISO de Windows 11"))?, unattended: self.unattended },
+            (Os::Macos, _) => Source::Macos {
+                opencore: self.opencore.clone().ok_or_else(|| trf!("Elegí {}", tr("el disco con OpenCore")))?,
+                recovery: file(tr("la imagen de recuperación de macOS"))?,
+            },
             (_, Start::Iso) => Source::Iso(file(tr("la ISO del instalador"))?),
             (_, Start::Image) => Source::Image(file(tr("la imagen de disco"))?),
             (_, Start::Empty) => Source::Empty,
         };
         match &source {
             Source::Windows { iso, .. } | Source::Iso(iso) => library::windows::check_iso(iso).map_err(|e| format!("{e:#}"))?,
+            Source::Macos { opencore, recovery } => {
+                for p in [opencore, recovery] {
+                    library::check_disk_image(p).map_err(|e| format!("{e:#}"))?;
+                }
+            }
             Source::Image(p) => library::check_disk_image(p).map_err(|e| format!("{e:#}"))?,
             _ => {}
         }
@@ -110,13 +123,23 @@ impl NewVmForm {
         if self.os == Os::Windows && disk_size_mib < 52 << 10 {
             return Err(tr("Windows 11 necesita un disco de al menos 52 GB").into());
         }
+        if self.os == Os::Macos && (c.memory_mib < 4096 || c.cpus < 4) {
+            return Err(tr("macOS necesita al menos 4096 MiB de memoria y 4 procesadores").into());
+        }
+        if self.os == Os::Macos && disk_size_mib < library::MACOS_DISK_MIB {
+            return Err(tr("macOS necesita un disco de al menos 48 GB").into());
+        }
         let resolution = c.resolution.is_some().then(|| c.resolution()).transpose().map_err(|e| e.to_string())?;
         Ok(NewVm { name: c.name, memory_mib: c.memory_mib, cpus: c.cpus, source, disk_size_mib, resolution, gpu: c.gpu })
     }
 
     fn file_row(&self, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        self.picker("pick-file", label, |f| &mut f.file, &self.file, cx)
+    }
+
+    fn picker(&self, id: &'static str, label: &'static str, field: fn(&mut Self) -> &mut Option<PathBuf>, now: &Option<PathBuf>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (text, color) = match &self.file {
+        let (text, color) = match now {
             Some(p) => (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), theme.foreground),
             None => (tr("Ningún archivo elegido").to_string(), theme.muted_foreground),
         };
@@ -126,7 +149,7 @@ impl NewVmForm {
                 .gap_2()
                 .items_center()
                 .child(div().flex_1().min_w_0().truncate().text_color(color).child(text))
-                .child(Button::new("pick-file").label(tr("Elegir archivo…")).small().on_click(cx.listener(|_, _, _w, cx| pick_file(cx, |this, path, _| this.file = Some(path))))),
+                .child(Button::new(id).label(tr("Elegir archivo…")).small().on_click(cx.listener(move |_, _, _w, cx| pick_file(cx, move |this, path, _| *field(this) = Some(path))))),
         )
     }
 }
@@ -136,6 +159,7 @@ fn defaults(os: Os, taken: &[String]) -> (VmConfig, &'static str) {
     let (name, memory_mib, cpus, resolution, gpu, disk) = match os {
         Os::Alpine => ("Alpine", 1024, 2, None, true, "1"),
         Os::Windows => ("Windows 11", 4096, 4, Some("1280x720".to_string()), false, "64"),
+        Os::Macos => ("macOS", 4096, 4, None, false, "64"),
         Os::Other => (tr("Máquina"), 2048, 2, None, false, "20"),
     };
     let name = free_name(name, taken);
@@ -193,6 +217,10 @@ impl Render for NewVmForm {
                     },
                     cx,
                 )),
+            Os::Macos => form
+                .child(self.picker("pick-opencore", tr("Disco de OpenCore"), |f| &mut f.opencore, &self.opencore, cx))
+                .child(self.file_row(tr("Recuperación"), cx))
+                .child(help(tr("Experimental y sin aceleración 3D. Las dos imágenes las ponés vos: docs/macos.md explica cómo hacerlas. La licencia de Apple solo permite macOS en computadoras Apple."), cx)),
             Os::Other => {
                 let form = form.child(row(
                     tr("Empezar con"),
@@ -218,6 +246,9 @@ impl Render for NewVmForm {
             form = form
                 .child(row(tr("Disco nuevo"), h_flex().gap_2().items_center().child(div().w(px(80.0)).child(Input::new(&self.disk_gb).small())).child("GB")))
                 .child(help(tr("Ocupa en esta PC solo lo que la máquina vaya escribiendo."), cx));
+        }
+        if self.os == Os::Macos {
+            return form; // its driver picks the resolution
         }
         form = form.child(self.hardware.resolution_row());
         if self.os == Os::Windows {

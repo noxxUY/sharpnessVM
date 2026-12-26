@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use snapshot::copy_sparse;
 
 pub const VM_FILE: &str = "vm.toml";
+/// The UEFI variables of a macOS VM.
+pub const NVRAM_FILE: &str = "nvram.bin";
 pub const FIRMWARE_FILE: &str = "sharpnessvm-fw.bin";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +77,9 @@ pub struct VmConfig {
     /// Lets the guest run virtual machines of its own. Not every PC can.
     #[serde(default, alias = "nested", skip_serializing_if = "std::ops::Not::not")]
     pub virtualization: bool,
+    /// The machine Intel macOS expects (`docs/macos.md`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub macos: bool,
     /// The serial port COM1, which the console of the app uses.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub serial: bool,
@@ -207,7 +212,7 @@ impl VmConfig {
     }
 
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, language: None, virtualization: false, serial: true, net: NetConfig::default(), boot: BootConfig::default(), secure_boot: SecureBootConfig::default(), clock: ClockConfig::default() }
+        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, language: None, virtualization: false, macos: false, serial: true, net: NetConfig::default(), boot: BootConfig::default(), secure_boot: SecureBootConfig::default(), clock: ClockConfig::default() }
     }
 }
 
@@ -404,6 +409,9 @@ pub enum Source {
     Alpine,
     /// An empty SATA disk and the installer of Windows 11, see [`windows::write_answers_iso`].
     Windows { iso: PathBuf, unattended: bool },
+    /// An empty SATA disk and what macOS needs to install itself: raw images of a disk with OpenCore, which is copied,
+    /// and of Apple's recovery system, used where it is.
+    Macos { opencore: PathBuf, recovery: PathBuf },
     /// An empty disk and an installer.
     Iso(PathBuf),
     /// A raw disk image, used where it is.
@@ -411,6 +419,9 @@ pub enum Source {
     /// No disks.
     Empty,
 }
+
+/// The installer and what it unpacks need some 40 GB for a while.
+pub const MACOS_DISK_MIB: u64 = 48 << 10;
 
 /// Refuses the formats of other programs: a disk here is a raw image.
 pub fn check_disk_image(path: &Path) -> Result<()> {
@@ -531,6 +542,17 @@ impl Library {
                     windows::write_answers_iso(&dir.join("respuestas.iso"), *unattended)?;
                     config.disks.push(dvd(iso.clone()));
                     config.disks.push(dvd("respuestas.iso".into()));
+                }
+                Source::Macos { opencore, recovery } => {
+                    check_disk_image(opencore)?;
+                    check_disk_image(recovery)?;
+                    ensure!(opts.disk_size_mib >= MACOS_DISK_MIB, tr("macOS necesita un disco de al menos 48 GB"));
+                    let sata = |path: PathBuf| DiskEntry { path, read_only: false, bus: DiskBus::Sata, connected: true };
+                    copy_sparse(opencore, &dir.join("opencore.img"), &mut |_| {})?;
+                    new_disk(DiskBus::Sata)?;
+                    config.disks.insert(0, sata("opencore.img".into())); // the firmware starts the first one it can
+                    config.disks.push(sata(recovery.clone()));
+                    config.macos = true;
                 }
                 Source::Iso(iso) => {
                     windows::check_iso(iso)?;
@@ -779,6 +801,11 @@ mod tests {
         assert_eq!(b.config.disks[1].path, iso);
         assert_eq!(lib.load("b").unwrap().config, b.config);
         assert!(lib.duplicate(&a, "b", &mut |_, _| {}).is_err());
+        let mac = |disk_size_mib| NewVm { source: Source::Macos { opencore: img.clone(), recovery: img.clone() }, disk_size_mib, ..opts("mac") };
+        assert!(lib.create(mac(1024), &mut |_| {}).is_err());
+        let m = lib.create(mac(MACOS_DISK_MIB), &mut |_| {}).unwrap();
+        assert!(lib.load("mac").unwrap().config.macos && m.config.disks.iter().all(|d| d.bus == DiskBus::Sata));
+        assert_eq!(m.config.disks.iter().map(|d| d.path.clone()).collect::<Vec<_>>(), [PathBuf::from("opencore.img"), "disk0.img".into(), img.clone()]);
         a.config.net.forwards.push(PortForward { host: 2222, guest: 80 });
         assert!(a.save().is_err());
     }

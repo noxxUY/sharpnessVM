@@ -199,6 +199,25 @@ impl<const N: usize> VarStore<N> {
     }
 }
 
+/// A variable as the host keeps it (`devices::nvram`).
+pub struct Saved<'a> {
+    pub attrs: u32,
+    pub guid: &'a [u8; 16],
+    pub name: &'a [u8],
+    pub data: &'a [u8],
+}
+
+/// The first variable of `raw` and what comes after it.
+pub fn saved(raw: &[u8]) -> Option<(Saved<'_>, &[u8])> {
+    let (attrs, rest) = raw.split_first_chunk()?;
+    let (data, rest) = rest.split_first_chunk()?;
+    let (name, rest) = rest.split_first_chunk()?;
+    let (guid, rest) = rest.split_first_chunk()?;
+    let (name, rest) = rest.split_at_checked(u32::from_le_bytes(*name) as usize)?;
+    let (data, rest) = rest.split_at_checked(u32::from_le_bytes(*data) as usize)?;
+    Some((Saved { attrs: u32::from_le_bytes(*attrs), guid, name, data }, rest))
+}
+
 fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
@@ -229,6 +248,14 @@ mod tests {
         s.set(&G, &n("A"), RT, b"", true).unwrap();
         assert_eq!(s.set(&G, &n("A"), RT, b"", true), Err(VarError::NotFound));
         assert_eq!(s.get(&G, &n("A"), false), None);
+    }
+
+    #[test]
+    fn reads_what_the_host_kept() {
+        let raw = [&7u32.to_le_bytes()[..], &3u32.to_le_bytes(), &2u32.to_le_bytes(), &G, b"n\0", b"abc", b"rest"].concat();
+        let (v, rest) = saved(&raw).unwrap();
+        assert_eq!((v.attrs, v.guid, v.name, v.data, rest), (7, &G, &b"n\0"[..], &b"abc"[..], &b"rest"[..]));
+        assert!(saved(&raw[..32]).is_none() && saved(rest).is_none());
     }
 
     #[test]

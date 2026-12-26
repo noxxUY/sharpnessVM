@@ -30,7 +30,7 @@ pub struct FwCfg {
     files: Vec<(String, u16)>,
     selected: u16,
     offset: usize,
-    inbox: Option<Inbox>,
+    inboxes: Vec<Inbox>,
 }
 
 impl FwCfg {
@@ -51,11 +51,11 @@ impl FwCfg {
         self.rebuild_dir();
     }
 
-    /// A file the guest can write up to `limit` bytes to. There is only one.
+    /// A file the guest can write up to `limit` bytes to.
     pub fn add_inbox(&mut self, name: &str, limit: usize, on_write: OnWrite) {
         let select = FIRST_FILE + self.files.len() as u16;
         self.add_file(name, vec![]);
-        self.inbox = Some(Inbox { select, text: vec![], limit, answered: false, on_write });
+        self.inboxes.push(Inbox { select, text: vec![], limit, answered: false, on_write });
     }
 
     fn rebuild_dir(&mut self) {
@@ -78,7 +78,7 @@ impl Device for FwCfg {
             data.fill(0);
             return;
         }
-        if let Some(i) = self.inbox.as_mut().filter(|i| i.select == self.selected && !i.answered) {
+        if let Some(i) = self.inboxes.iter_mut().find(|i| i.select == self.selected && !i.answered) {
             i.answered = true;
             let answer = if i.text.len() > i.limit { "too long".into() } else { (i.on_write)(&i.text) };
             self.offset = 0;
@@ -94,12 +94,12 @@ impl Device for FwCfg {
         if offset == 0 && data.len() >= 2 {
             self.selected = u16::from_le_bytes([data[0], data[1]]);
             self.offset = 0;
-            if let Some(i) = self.inbox.as_mut().filter(|i| i.select == self.selected) {
+            if let Some(i) = self.inboxes.iter_mut().find(|i| i.select == self.selected) {
                 i.text.clear();
                 i.answered = false;
             }
         } else if offset == 1 {
-            if let Some(i) = self.inbox.as_mut().filter(|i| i.select == self.selected && !i.answered && i.text.len() <= i.limit) {
+            if let Some(i) = self.inboxes.iter_mut().find(|i| i.select == self.selected && !i.answered && i.text.len() <= i.limit) {
                 i.text.extend(data);
             }
         }
@@ -137,6 +137,7 @@ mod tests {
         let mut c = FwCfg::new(1);
         c.add_file("a", vec![1]);
         c.add_inbox("in", 8, Box::new(|t| if t == b"hola" { String::new() } else { format!("no {}", t.len()) }));
+        c.add_inbox("other", 8, Box::new(|_| "wrong one".into()));
         let mut send = |text: &[u8]| {
             c.write(0, &0x21u16.to_le_bytes());
             text.iter().for_each(|b| c.write(1, &[*b]));

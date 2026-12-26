@@ -354,4 +354,5 @@ fn define_variables(volume: usize, entry: &Entry, secure: Option<&Settings>, has
     define("PlatformLang", all, b"en-US\0");
     define("PlatformLangCodes", boot_rt, b"en-US\0");
     define("OsIndicationsSupported", boot_rt, &[has_setup as u8, 0, 0, 0, 0, 0, 0, 0]); // restart into the setup
+    efi::runtime::restore();
 }

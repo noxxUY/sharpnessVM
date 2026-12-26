@@ -302,8 +302,15 @@ unsafe extern "efiapi" fn set_variable(name: *mut u16, guid: *mut efi::Guid, att
         return Status::SECURITY_VIOLATION;
     }
     let value: &[u8] = if size == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data as *const u8, size) } };
+    let generation = VARS.get().generation;
     match VARS.get().set(unsafe { &*(guid as *const [u8; 16]) }, n, attrs, value, super::st().exited_boot_services) {
         Ok(()) => {
+            if VARS.get().generation != generation && outlives_restart(key) {
+                let (a, v) = VARS.get().get(key, n, false).unwrap_or((0, &[]));
+                if !crate::fwcfg::save_variable(a, key, n, v) {
+                    return Status::DEVICE_ERROR;
+                }
+            }
             // EFI_OS_INDICATIONS_BOOT_TO_FW_UI: "restart into the firmware settings".
             if global && is_name(n, b"OsIndications") && value.first().is_some_and(|b| b & 1 != 0) {
                 crate::fwcfg::enter_setup_next();
@@ -311,6 +318,29 @@ unsafe extern "efiapi" fn set_variable(name: *mut u16, guid: *mut efi::Guid, att
             Status::SUCCESS
         }
         Err(e) => var_status(e),
+    }
+}
+
+/// The firmware makes the variables of these two at every start, from the settings of the machine.
+fn outlives_restart(guid: &[u8; 16]) -> bool {
+    !same(guid, super::guids::GLOBAL_VARIABLE.as_bytes()) && !same(guid, super::guids::IMAGE_SECURITY.as_bytes())
+}
+
+/// Brings back the variables of the last time.
+pub fn restore() {
+    let raw = crate::fwcfg::variables();
+    let (mut rest, mut count) = (&raw[..], 0);
+    while let Some((record, next)) = fwcore::vars::saved(rest) {
+        rest = next;
+        if record.attrs & AUTHENTICATED == 0 && outlives_restart(record.guid) {
+            match VARS.get().set(record.guid, record.name, record.attrs, record.data, false) {
+                Ok(()) => count += 1,
+                Err(e) => crate::println!("a saved variable is lost: {e:?}"),
+            }
+        }
+    }
+    if count > 0 {
+        crate::println!("{count} UEFI variables from the last time");
     }
 }
 

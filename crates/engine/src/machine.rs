@@ -106,6 +106,12 @@ fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn 
             Err(e) => format!("{e:#}"),
         }
     };
+    let nvram = if cfg.macos {
+        let n = devices::nvram::Nvram::open(Some(vm.dir.join(library::NVRAM_FILE))).with_context(|| trf!("No se pudo abrir {}", library::NVRAM_FILE))?;
+        Some(std::sync::Arc::new(std::sync::Mutex::new(n)))
+    } else {
+        None
+    };
     limit_memory(cfg.memory_mib << 20);
     Machine::new(
         whp,
@@ -132,11 +138,12 @@ fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn 
             net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd, host_access: cfg.net.host_access, ..Default::default() }),
             display: true,
             resolution: Some(resolution),
-            gpu: cfg.gpu,
+            gpu: cfg.gpu && !cfg.macos,
             sound: cfg.sound.then_some(vmm::SoundTarget::Speakers),
             setup: SetupConfig {
-                nested: cfg.virtualization && host.can_virtualize,
-                mac: false,
+                nested: cfg.virtualization && host.can_virtualize && !cfg.macos,
+                mac: cfg.macos,
+                nvram,
                 serial: cfg.serial,
                 clock_offset: cfg.clock.offset_s + if cfg.clock.local { host.utc_offset } else { 0 },
                 channel: Some((setup::encode(vm, host)?, Box::new(on_save))),

@@ -59,6 +59,8 @@ Files (found through the directory):
 | `opt/sharpnessvm/platform` | Present only on SharpnessVM. Packed struct, see below. Absent on QEMU → firmware uses the q35 defaults in this document |
 | `opt/sharpnessvm/setup` | Optional. The settings of the VM for the firmware's setup utility, text (`fwcore::settings`), see "Setup utility" |
 | `opt/sharpnessvm/setup-save` | With the one above. Takes the changed settings: selecting it empties it, writes to `0x511` append, and the first read hands the text to the VMM and returns a u32 LE length and an error text (empty = stored) |
+| `opt/sharpnessvm/nvram` | Optional. The UEFI variables of the last time: records of attributes, data length and name length (u32 LE), GUID, name (UTF-16) and data |
+| `opt/sharpnessvm/nvram-save` | With the one above. Takes one such record per change, with the protocol of `setup-save`; no data = deleted. Variables of the global and image security GUIDs stay out: the firmware makes them at every start |
 | `opt/sharpnessvm/boot-timeout` | Optional. u32 milliseconds for the boot menu |
 | `opt/sharpnessvm/resolution` | Present with the display. Two u32 (little-endian): width, height of the screen the VM is configured for (`--resolution`, `resolution` in `vm.toml`; default 1024x768). The firmware's GOP starts in it |
 

@@ -60,6 +60,9 @@ enum Command {
         /// Build the machine macOS expects (see docs/macos.md).
         #[arg(long, conflicts_with = "nested")]
         mac: bool,
+        /// File that keeps the UEFI variables. Without it `--mac` keeps them until this program ends, other guests until they restart.
+        #[arg(long, value_name = "FILE")]
+        nvram: Option<PathBuf>,
         /// Network backend: `user` (NAT in user mode, no admin rights, the default).
         #[arg(long, default_value = "user", value_parser = ["user"])]
         net: String,
@@ -162,7 +165,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, nested, mac, net: _, no_net, no_host_access, no_display, resolution, gpu, no_sound, sound_file, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, nested, mac, nvram, net: _, no_net, no_host_access, no_display, resolution, gpu, no_sound, sound_file, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
             let virtio = disks.iter().map(|p| (p, vmm::DiskBus::Virtio, read_only, cpus as usize));
             let sata = sata.iter().map(|p| (p, vmm::DiskBus::Sata, read_only, 1));
             let cdroms = cdroms.iter().map(|p| (p, vmm::DiskBus::Cdrom, true, 1));
@@ -185,6 +188,13 @@ fn real_main() -> Result<i32> {
                     std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?,
                 ))),
                 None => None,
+            };
+            let nvram = match (nvram, mac) {
+                (None, false) => None,
+                (path, _) => {
+                    let n = devices::nvram::Nvram::open(path).context("reading the UEFI variables")?;
+                    Some(std::sync::Arc::new(std::sync::Mutex::new(n)))
+                }
             };
             let whp = Whp::new()?;
             let console = console::RawConsole::enable();
@@ -218,7 +228,7 @@ fn real_main() -> Result<i32> {
                         gpu,
                         sound: (!no_sound).then(|| sound_file.clone().map_or(vmm::SoundTarget::Speakers, vmm::SoundTarget::Wav)),
                         net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), host_access: !no_host_access, ..Default::default() }),
-                        setup: vmm::SetupConfig { nested, mac, ..Default::default() },
+                        setup: vmm::SetupConfig { nested, mac, nvram: nvram.clone(), ..Default::default() },
                     },
                 )?;
                 if let (Some(path), Some(display)) = (screenshot.clone(), machine.display()) {

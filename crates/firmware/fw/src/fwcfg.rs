@@ -119,6 +119,34 @@ pub fn save_settings(text: &str) -> Result<(), String> {
     if answer.is_empty() { Ok(()) } else { Err(String::from_utf8_lossy(&answer).into_owned()) }
 }
 
+/// Where changed UEFI variables go; 0 = they are lost at the next restart.
+static NVRAM: Global<u16> = Global::new(0);
+
+/// The UEFI variables of the last time, as [`save_variable`] sent them.
+pub fn variables() -> Vec<u8> {
+    let Some(f) = find("opt/sharpnessvm/nvram") else { return Vec::new() };
+    *NVRAM.get() = find("opt/sharpnessvm/nvram-save").map_or(0, |f| f.select);
+    read_file(&f)
+}
+
+/// Called by the runtime services: no heap, no printing. The record is described in `devices::nvram`.
+pub fn save_variable(attrs: u32, guid: &[u8], name: &[u8], data: &[u8]) -> bool {
+    let item = *NVRAM.get();
+    if item == 0 {
+        return true;
+    }
+    select(item);
+    for v in [attrs, data.len() as u32, name.len() as u32] {
+        v.to_le_bytes().iter().for_each(|b| outb(DATA, *b));
+    }
+    for part in [guid, name, data] {
+        part.iter().for_each(|b| outb(DATA, *b));
+    }
+    let mut len = [0; 4];
+    read_bytes(&mut len);
+    u32::from_le_bytes(len) == 0
+}
+
 /// Asks the host to open the setup after the next reset. Also called by the runtime services: no heap, no printing.
 pub fn enter_setup_next() {
     let item = *SAVE.get();

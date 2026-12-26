@@ -72,6 +72,8 @@ pub struct SetupConfig {
     pub nested: bool,
     /// The machine macOS expects: its processor (`hv::mac_cpu`) and its ACPI devices.
     pub mac: bool,
+    /// Where the UEFI variables live. `None`: they are lost when the machine restarts.
+    pub nvram: Option<Arc<Mutex<devices::nvram::Nvram>>>,
     /// COM1.
     pub serial: bool,
     /// Seconds the clock is ahead of UTC.
@@ -82,7 +84,7 @@ pub struct SetupConfig {
 
 impl Default for SetupConfig {
     fn default() -> Self {
-        Self { nested: false, mac: false, serial: true, clock_offset: 0, channel: None }
+        Self { nested: false, mac: false, nvram: None, serial: true, clock_offset: 0, channel: None }
     }
 }
 
@@ -485,6 +487,11 @@ impl<H: Hypervisor> Machine<H> {
         if let Some((text, on_write)) = cfg.setup.channel {
             fw_cfg.add_file("opt/sharpnessvm/setup", text.into_bytes());
             fw_cfg.add_inbox("opt/sharpnessvm/setup-save", 32 << 10, on_write);
+        }
+        if let Some(nvram) = cfg.setup.nvram {
+            fw_cfg.add_file("opt/sharpnessvm/nvram", nvram.lock().unwrap().bytes());
+            let save = move |record: &[u8]| nvram.lock().unwrap().change(record).err().unwrap_or_default();
+            fw_cfg.add_inbox("opt/sharpnessvm/nvram-save", devices::nvram::LIMIT, Box::new(save));
         }
         pio.insert(0x510, 2, shared(fw_cfg));
 

@@ -13,6 +13,7 @@ pub mod i8042;
 pub mod ioapic;
 pub mod irq;
 pub mod mem;
+pub mod nvram;
 pub mod pci;
 pub mod pit;
 pub mod pm;
