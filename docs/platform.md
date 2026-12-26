@@ -36,8 +36,8 @@ The vCPU starts in the architectural reset state: real mode, `CS.base = 0xFFFF_0
 | `0xCF8` / `0xCFC–0xCFF` | PCI config mechanism #1 |
 | `0xCF9` | Reset control: write `0x06` or `0x0E` → reset VM |
 
-No PIC (8259) and no PIT (8254) are emulated: interrupts go through the IOAPIC/LAPIC, and timing
-uses the TSC, the LAPIC timer and the PM timer. (May be added later if Linux insists.)
+The PIT (8254, ports `0x40–0x43` and `0x61`) is emulated for guests that calibrate their timers with it. There is
+no PIC (8259): interrupts go through the IOAPIC/LAPIC.
 
 ## fw_cfg (QEMU-compatible subset)
 

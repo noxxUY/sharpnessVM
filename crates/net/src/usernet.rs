@@ -51,7 +51,10 @@ const RX_HIGH_WATER: usize = 256;
 const MAX_PINGS: usize = 16;
 /// Frames copied to an e1000e receive ring per lock hold.
 const E1000E_RX_BATCH: usize = 64;
-const E1000E_MAX_BACKLOG: usize = 1024;
+/// Guest frames accepted while its replies pile up; past this, the rest wait in the guest's ring or are dropped.
+const MAX_BACKLOG: usize = 1024;
+/// Datagrams read per flow before the others, and the guest, get their turn.
+const UDP_BATCH: usize = 64;
 /// Interrupt delays shorter than this are waited for without sleeping (the poll timeout has 1 ms steps).
 const E1000E_SPIN: Duration = Duration::from_millis(1);
 
@@ -75,6 +78,8 @@ pub struct UserNetConfig {
     pub gateway: Ipv4Addr,
     pub dns: Ipv4Addr,
     pub hostfwd: Vec<HostFwd>,
+    /// Whether the guest may connect to the programs of this PC. Port forwards and DNS work either way.
+    pub host_access: bool,
     /// Use this upstream resolver instead of the host's (tests, overrides).
     pub dns_upstream: Option<SocketAddr>,
 }
@@ -88,6 +93,7 @@ impl Default for UserNetConfig {
             gateway: Ipv4Addr::new(10, 0, 2, 2),
             dns: Ipv4Addr::new(10, 0, 2, 3),
             hostfwd: Vec::new(),
+            host_access: true,
             dns_upstream: None,
         }
     }
@@ -170,6 +176,20 @@ struct TcpConn {
     want_read: bool,
     write_blocked: bool,
     dead: bool,
+}
+
+impl TcpConn {
+    /// Whether nothing is left to do now that the guest's side is over. What the guest sent before closing may still
+    /// wait for a slow host peer.
+    fn finished(&self, sock: &tcp::Socket) -> bool {
+        match sock.state() {
+            tcp::State::Closed if !self.established => true, // the guest refused the connection
+            tcp::State::Closed | tcp::State::TimeWait => {
+                self.established && (sock.recv_queue() == 0 || !self.host_write_open)
+            }
+            _ => false,
+        }
+    }
 }
 
 struct PendingConnect {
@@ -355,6 +375,9 @@ impl UserNet {
 
     /// How long the caller may sleep before `process` must run again.
     pub fn next_timeout(&mut self) -> Duration {
+        if self.udp.values().any(|f| f.want_read) {
+            return Duration::ZERO; // datagrams left for the next pass
+        }
         let mut t = Duration::from_secs(1);
         if let Some(d) = self.iface.poll_delay(smol_now(), &self.sockets) {
             t = t.min(Duration::from_micros(d.total_micros()));
@@ -495,13 +518,16 @@ impl UserNet {
         if !self.routable(dst) {
             return;
         }
+        if !self.config.host_access && host::is_this_pc(dst) {
+            return;
+        }
         if self.pings.fetch_add(1, Ordering::AcqRel) >= MAX_PINGS {
             self.pings.fetch_sub(1, Ordering::AcqRel);
             return;
         }
         let ep = self.to_guest(src, dst);
         let (tx, waker, pings) = (self.done_tx.clone(), self.waker.clone(), self.pings.clone());
-        thread::spawn(move || {
+        let ping = thread::Builder::new().name("ping".into()).spawn(move || {
             if let host::EchoResult::Reply { data, .. } = host::icmp_echo(dst, &data, ttl, 3000) {
                 let f = frames::icmp_frame(&ep, 0, 0, rest, &data, ident);
                 let _ = tx.send(Done::Frames(f));
@@ -509,6 +535,10 @@ impl UserNet {
             }
             pings.fetch_sub(1, Ordering::AcqRel);
         });
+        if let Err(e) = ping {
+            log::warn!("net: ping: {e}");
+            self.pings.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     // ------------------------------------------------------------ UDP
@@ -536,6 +566,9 @@ impl UserNet {
         if dst == self.config.dns {
             return (dport == 53).then(|| self.resolver());
         }
+        if !self.config.host_access && (dst == self.config.gateway || host::is_this_pc(dst)) {
+            return None;
+        }
         if dst == self.config.gateway {
             return Some(SocketAddr::from((Ipv4Addr::LOCALHOST, dport)));
         }
@@ -548,8 +581,10 @@ impl UserNet {
         }
         let key = UdpKey { src, sport, dst, dport };
         if !self.udp.contains_key(&key) {
-            if self.udp.len() >= MAX_UDP_FLOWS {
-                return;
+            if self.udp.len() >= MAX_UDP_FLOWS
+                && let Some(oldest) = self.udp.values().min_by_key(|f| f.last).map(|f| f.key)
+            {
+                self.remove_flow(oldest);
             }
             let Some(up) = self.upstream(dst, dport) else { return };
             let created = UdpSocket::bind("0.0.0.0:0".parse().unwrap()).and_then(|s| {
@@ -579,14 +614,24 @@ impl UserNet {
         }
     }
 
+    fn remove_flow(&mut self, key: UdpKey) {
+        if let Some(mut f) = self.udp.remove(&key) {
+            let _ = self.poll.registry().deregister(&mut f.sock);
+            self.udp_tokens.retain(|_, v| *v != key);
+        }
+    }
+
     fn read_udp(&mut self) {
+        if self.out.len() >= OUT_LIMIT {
+            return; // the guest is behind: the host's socket buffers hold the rest
+        }
         let mut replies: Vec<(UdpKey, Vec<u8>)> = Vec::new();
         for f in self.udp.values_mut() {
             if !f.want_read {
                 continue;
             }
             let mut errors = 0;
-            loop {
+            for _ in 0..UDP_BATCH {
                 match f.sock.recv(&mut self.scratch) {
                     Ok(n) => {
                         f.last = Instant::now();
@@ -656,11 +701,16 @@ impl UserNet {
         };
         self.pending.insert(key, PendingConnect { frame, seq });
         let (tx, waker) = (self.done_tx.clone(), self.waker.clone());
-        thread::spawn(move || {
+        let connect = thread::Builder::new().name("connect".into()).spawn(move || {
             let result = StdTcpStream::connect_timeout(&up, CONNECT_TIMEOUT);
             let _ = tx.send(Done::Connect { key, result });
             let _ = waker.wake();
         });
+        if let Err(e) = connect {
+            log::warn!("net: connect to {up}: {e}");
+            self.pending.remove(&key);
+            self.rst_syn(src, sport, dst, dport, seq);
+        }
     }
 
     fn drain_done(&mut self) {
@@ -692,7 +742,9 @@ impl UserNet {
             tcp::SocketBuffer::new(vec![0; TCP_BUF]),
         );
         s.set_nagle_enabled(false);
+        // The timeout is for a guest that vanished; without keep-alives it would also end idle connections.
         s.set_timeout(Some(smoltcp::time::Duration::from_secs(120)));
+        s.set_keep_alive(Some(smoltcp::time::Duration::from_secs(30)));
         s
     }
 
@@ -817,7 +869,7 @@ impl UserNet {
                 return;
             }
         }
-        if state == tcp::State::Closed && c.established {
+        if state == tcp::State::Closed && c.finished(sock) {
             c.dead = true;
             return;
         }
@@ -898,9 +950,7 @@ impl UserNet {
     fn reap(&mut self) {
         let mut dead = Vec::new();
         for (k, c) in &self.conns {
-            let st = self.sockets.get::<tcp::Socket>(c.handle).state();
-            let finished = matches!(st, tcp::State::Closed | tcp::State::TimeWait) && c.established;
-            if c.dead || finished {
+            if c.dead || c.finished(self.sockets.get::<tcp::Socket>(c.handle)) {
                 dead.push(*k);
             }
         }
@@ -912,10 +962,7 @@ impl UserNet {
         let expired: Vec<UdpKey> =
             self.udp.iter().filter(|(_, f)| now.duration_since(f.last) > f.idle).map(|(k, _)| *k).collect();
         for k in expired {
-            if let Some(mut f) = self.udp.remove(&k) {
-                let _ = self.poll.registry().deregister(&mut f.sock);
-                self.udp_tokens.retain(|_, v| *v != k);
-            }
+            self.remove_flow(k);
         }
     }
 
@@ -1000,9 +1047,10 @@ pub fn attach(
     let worker_stop = stop.clone();
     let worker = thread::Builder::new().name("sharpnessvm-usernet".into()).spawn(move || {
         while !worker_stop.load(Ordering::Acquire) {
-            let frames: Vec<_> = queue.frames.lock().unwrap().drain(..).collect();
-            for f in frames {
-                net.receive(f);
+            // As with the e1000e: a guest that sends without taking replies must not grow our queues.
+            if net.backlog() < MAX_BACKLOG {
+                let frames = std::mem::take(&mut *queue.frames.lock().unwrap());
+                frames.into_iter().for_each(|f| net.receive(f));
             }
             net.process();
             let mut injected = false;
@@ -1019,7 +1067,7 @@ pub fn attach(
             }
             // While the guest has no RX buffers free, poll for them; otherwise sleep until
             // a socket, the guest or a timer needs us.
-            let wait = if net.has_tx() { Duration::from_millis(1) } else { net.next_timeout() };
+            let wait = if net.has_tx() || net.backlog() > 0 { Duration::from_millis(1) } else { net.next_timeout() };
             net.wait(Some(wait));
         }
     })?;
@@ -1049,7 +1097,7 @@ pub fn attach_e1000e(
             card.begin_work();
             // A guest that sends without taking replies must not grow our queues: leave its frames in its ring.
             // The backlog only builds up while replies wait, so sending resumes when the guest takes them.
-            let mut busy = net.backlog() < E1000E_MAX_BACKLOG && card.with_core(|c| c.transmit(&mut from_guest));
+            let mut busy = net.backlog() < MAX_BACKLOG && card.with_core(|c| c.transmit(&mut from_guest));
             for f in from_guest.drain(..) {
                 net.receive(f);
             }
@@ -1077,6 +1125,9 @@ pub fn attach_e1000e(
             // A frame still held means the ring is full: the guest's next RDT write wakes us.
             busy |= held.is_none() && net.has_tx();
             let mut wait = if busy { Duration::ZERO } else { net.next_timeout() };
+            if held.is_some() {
+                wait = wait.max(Duration::from_millis(1)); // whatever is due cannot be delivered yet
+            }
             if let Some(due) = due {
                 let left = due.saturating_duration_since(Instant::now());
                 wait = wait.min(if left < E1000E_SPIN { Duration::ZERO } else { left });

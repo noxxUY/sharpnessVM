@@ -407,6 +407,10 @@ impl ScreenView {
             return self.hook.take().is_some();
         }
         if self.hook.is_none() && self.hook_error.is_none() {
+            // The screen the user just left lets go at its next round: not an error, try again at ours.
+            if crate::hook::busy() {
+                return false;
+            }
             self.release_all(); // the name-based path must not leave keys down behind the hook's back
             let Some(ps2) = self.ps2.clone() else { return false };
             let send: crate::hook::SendKey = Arc::new(move |code, extended, down| ps2.key(code, extended, down));

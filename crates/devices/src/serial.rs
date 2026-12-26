@@ -149,7 +149,10 @@ impl Device for Serial {
             0 if dlab => self.dll = v,
             0 => {
                 if self.mcr & MCR_LOOP != 0 {
-                    self.shared.lock().unwrap().rx.push_back(v);
+                    let mut s = self.shared.lock().unwrap();
+                    if s.rx.len() < 4096 {
+                        s.rx.push_back(v);
+                    }
                 } else {
                     let _ = self.out.write_all(&[v]);
                     let _ = self.out.flush();

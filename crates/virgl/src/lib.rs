@@ -195,6 +195,7 @@ pub struct Renderer {
     /// Context whose GL context is current; `None` means the root one.
     current: Option<u32>,
     resources: HashMap<u32, Rc<resource::Resource>>,
+    budget: resource::Budget,
     fences: VecDeque<Fence>,
     flights: VecDeque<Flight>,
     spare: Vec<Pbo>,
@@ -253,6 +254,7 @@ impl Renderer {
             contexts: HashMap::new(),
             current: None,
             resources: HashMap::new(),
+            budget: resource::Budget::default(),
             fences: VecDeque::new(),
             flights: VecDeque::new(),
             spare: Vec::new(),
@@ -319,7 +321,7 @@ impl Renderer {
         if res == 0 || self.resources.contains_key(&res) {
             return Err(Error::Invalid("resource id"));
         }
-        let r = resource::Resource::create(args, &self.host.limits, &self.host.formats)?;
+        let r = resource::Resource::create(args, &self.host.limits, &self.host.formats, &self.budget)?;
         self.resources.insert(res, Rc::new(r));
         Ok(())
     }
@@ -334,7 +336,7 @@ impl Renderer {
 
     pub fn attach_backing(&mut self, res: u32, iov: Vec<IoVec>) -> Result<(), Error> {
         let r = self.resources.get(&res).ok_or(Error::NoResource(res))?;
-        *r.backing.borrow_mut() = resource::Backing::new(iov)?;
+        *r.backing.borrow_mut() = resource::Backing::charged(iov, &self.budget)?;
         Ok(())
     }
 

@@ -6,7 +6,8 @@ use crate::caps::Limits;
 use crate::formats::{Desc, Formats, GlFormat, desc};
 use crate::{Box3, Error, IoVec, ResourceCreate, gl};
 use gl::types::{GLenum, GLint, GLsizei, GLuint};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 pub const BUFFER: u32 = 0;
 pub const TEX_1D: u32 = 1;
@@ -24,9 +25,43 @@ const BIND_STAGING: u32 = 1 << 19;
 /// Largest buffer a guest may create; the protocol's offsets and GL's are signed 32-bit in places.
 const MAX_BUFFER: u32 = i32::MAX as u32;
 
+/// Largest query-result buffer; they hold a few numbers.
+const MAX_HOST_BUFFER: u32 = 16 << 20;
+
+/// Everything the resources of one guest may take from the host, in bytes.
+const BUDGET: u64 = 4 << 30;
+/// Counted for each resource on top of its contents: GL objects are not free either.
+const OVERHEAD: u64 = 16 << 10;
+
+/// Host memory in use on behalf of the guest.
+#[derive(Default)]
+pub struct Budget(Rc<Cell<u64>>);
+
+/// A share of the budget, given back when dropped. Resources outlive the guest's handle while views refer to them, so
+/// counting at creation and release would miss them.
+pub struct Charge {
+    used: Rc<Cell<u64>>,
+    bytes: u64,
+}
+
+impl Budget {
+    fn take(&self, bytes: u64) -> Result<Charge, Error> {
+        let used = self.0.get().checked_add(bytes).filter(|&u| u <= BUDGET);
+        self.0.set(used.ok_or(Error::Invalid("the guest uses too much video memory"))?);
+        Ok(Charge { used: self.0.clone(), bytes })
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.used.set(self.used.get() - self.bytes);
+    }
+}
+
 /// Guest memory as a list of host-virtual ranges.
 #[derive(Default)]
 pub struct Backing {
+    charge: Option<Charge>,
     iov: Vec<IoVec>,
     /// Offset of each range within the whole.
     starts: Vec<usize>,
@@ -52,6 +87,13 @@ impl Backing {
             }
             b.len = next;
         }
+        Ok(b)
+    }
+
+    /// Like `new`, for a list that stays: its size is up to the guest.
+    pub fn charged(iov: Vec<IoVec>, budget: &Budget) -> Result<Self, Error> {
+        let mut b = Self::new(iov)?;
+        b.charge = Some(budget.take((b.iov.len() * (size_of::<IoVec>() + size_of::<usize>())) as u64)?);
         Ok(b)
     }
 
@@ -124,6 +166,20 @@ pub struct Resource {
     /// Meaningful for textures only.
     pub gl: Option<GlFormat>,
     pub backing: RefCell<Backing>,
+    _charge: Charge,
+}
+
+/// Bytes of all the texels, more or less: drivers pad and compress.
+fn size_of_contents(a: &ResourceCreate, desc: &Desc) -> u64 {
+    if a.target == BUFFER {
+        return if a.bind == BIND_STAGING { 0 } else { a.width.into() };
+    }
+    let factors = |level| {
+        let (cols, rows) = desc.blocks(minify(a.width, level), minify(a.height, level));
+        [cols, rows, minify(a.depth, level), a.array_size.max(1), a.nr_samples.max(1), desc.block_bytes]
+    };
+    let level = |l| factors(l).iter().fold(1u64, |n, &f| n.saturating_mul(f.into()));
+    (0..=a.last_level.min(31)).fold(0, |n, l| n.saturating_add(level(l)))
 }
 
 pub fn minify(v: u32, level: u32) -> u32 {
@@ -131,7 +187,7 @@ pub fn minify(v: u32, level: u32) -> u32 {
 }
 
 impl Resource {
-    pub fn create(args: &ResourceCreate, limits: &Limits, formats: &Formats) -> Result<Self, Error> {
+    pub fn create(args: &ResourceCreate, limits: &Limits, formats: &Formats, budget: &Budget) -> Result<Self, Error> {
         let desc = desc(args.format).ok_or(Error::Invalid("resource format"))?;
         let mut res = Resource {
             args: *args,
@@ -140,12 +196,14 @@ impl Resource {
             target: gl::NONE,
             gl: None,
             backing: RefCell::default(),
+            _charge: budget.take(size_of_contents(args, desc).saturating_add(OVERHEAD))?,
         };
         if args.target == BUFFER {
             if args.width > MAX_BUFFER || args.last_level != 0 || args.height > 1 || args.depth > 1 {
                 return Err(Error::Invalid("buffer size"));
             }
             res.storage = match args.bind {
+                BIND_CUSTOM if args.width > MAX_HOST_BUFFER => return Err(Error::Invalid("buffer size")),
                 BIND_CUSTOM => Storage::Host(RefCell::new(vec![0; args.width as usize])),
                 BIND_STAGING => Storage::Guest,
                 _ => Storage::Buffer(create_buffer(args.width)?),
@@ -370,6 +428,38 @@ mod tests {
         assert!(back.contiguous(0, 3).is_some());
         assert!(back.contiguous(2, 2).is_none());
         assert!(back.contiguous(4, 2).is_none());
+    }
+
+    #[test]
+    fn the_budget_is_kept_and_given_back() {
+        let args = ResourceCreate {
+            target: TEX_2D,
+            format: 1,
+            bind: 0,
+            width: 16384,
+            height: 16384,
+            depth: 1,
+            array_size: 1,
+            last_level: 14,
+            nr_samples: 0,
+            flags: 0,
+        };
+        let d = desc(1).unwrap(); // B8G8R8A8
+        let bytes = size_of_contents(&args, d);
+        assert!(((1 << 30) * 4 / 3 - 64..=(1 << 30) * 4 / 3).contains(&bytes), "{bytes}");
+        let huge = ResourceCreate { width: u32::MAX, height: u32::MAX, array_size: u32::MAX, ..args };
+        assert_eq!(size_of_contents(&huge, d), u64::MAX);
+
+        let budget = Budget::default();
+        let held: Vec<_> = (0..3).map(|_| budget.take(bytes).unwrap()).collect();
+        assert!(budget.take(bytes).is_err());
+        drop(held);
+        assert_eq!(budget.0.get(), 0);
+        let mut m = [0u8; 8];
+        let back = Backing::charged(vec![iov(&mut m)], &budget).unwrap();
+        assert!(budget.0.get() > 0);
+        drop(back);
+        assert_eq!(budget.0.get(), 0);
     }
 
     #[test]

@@ -42,7 +42,7 @@ impl Queries {
         // SAFETY: a new buffer mapped for its whole life.
         let map = unsafe {
             gl::CreateBuffers(1, &mut buffer);
-            gl::NamedBufferStorage(buffer, size, std::ptr::null(), flags | gl::CLIENT_STORAGE_BIT);
+            gl::NamedBufferStorage(buffer, size, [0u64; SLOTS].as_ptr().cast(), flags | gl::CLIENT_STORAGE_BIT);
             gl::MapNamedBufferRange(buffer, 0, size, flags)
         };
         Queries { buffer, map: map.cast(), pending: VecDeque::new(), next: 0 }

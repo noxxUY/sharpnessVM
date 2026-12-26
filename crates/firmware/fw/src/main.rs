@@ -157,7 +157,7 @@ fn boot_choices(volumes: &mut [disk::Volume]) -> Choices {
             continue;
         }
         let fs = v.fs.as_mut().unwrap();
-        let raw = fs.lookup("\\sharpnessvm\\boot.toml").ok().and_then(|f| fs.read_file(&f).ok());
+        let raw = fs.lookup("\\sharpnessvm\\boot.toml").ok().and_then(|f| fs.read_file(&f, 64 << 10).ok());
         match raw.map(|r| fwcore::bootcfg::parse(&String::from_utf8_lossy(&r))) {
             Some(Ok(c)) if !c.entries.is_empty() => {
                 if disks == 0 {
@@ -189,7 +189,7 @@ fn boot_choices(volumes: &mut [disk::Volume]) -> Choices {
 /// True for the loader of Windows DVDs, which waits for a key and gives up if none comes.
 fn asks_for_a_key(volume: usize, path: &str) -> bool {
     let fs = efi::files::volume_fs(volume);
-    let Some(raw) = fs.lookup(path).ok().and_then(|f| fs.read_file(&f).ok()) else { return false };
+    let Some(raw) = fs.lookup(path).ok().and_then(|f| fs.read_file(&f, 8 << 20).ok()) else { return false };
     let needle: Vec<u8> = "bootmgr".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     raw.windows(needle.len()).any(|w| w == needle)
 }

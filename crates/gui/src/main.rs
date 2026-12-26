@@ -118,7 +118,10 @@ fn main() {
             return;
         }
         match app::serve(&home) {
-            Ok(rx) => requests = Some(rx),
+            Ok(rx) => {
+                requests = Some(rx);
+                library::Library::new(&home).remove_leftovers();
+            }
             Err(e) => log::warn!("other programs cannot reach this one: {e}"),
         }
     }

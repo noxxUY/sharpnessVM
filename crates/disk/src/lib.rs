@@ -1,8 +1,15 @@
+use anyhow::Context;
 use std::{
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
 };
+
+const ALPINE_ROOT: &str = "https://dl-cdn.alpinelinux.org/alpine";
+
+/// Boots the disk of [`alpine_disk`]. The console goes to the screen (`tty0`) and to COM1; the serial port is listed
+/// last so it stays `/dev/console`.
+const ALPINE_CMDLINE: &str = "console=tty0 console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
 
 #[derive(serde::Deserialize)]
 struct ReleaseRecord {
@@ -12,80 +19,101 @@ struct ReleaseRecord {
     sha256: String,
 }
 
-#[derive(serde::Deserialize)]
-struct IsoReleaseRecord {
-    flavor: String,
+/// A file of an Alpine release and the hash Alpine publishes for it.
+struct Release {
     version: String,
     file: String,
+    url: String,
     sha256: String,
 }
 
-/// Downloads and verifies the official Alpine virt ISO, caching it by full version.
-pub fn fetch_alpine_iso(
-    dest_dir: impl AsRef<Path>,
-    version: Option<&str>,
-) -> anyhow::Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-    use std::io::{Read, Write};
-    const ROOT: &str = "https://dl-cdn.alpinelinux.org/alpine";
-    let yaml = ureq::get(&format!(
-        "{ROOT}/latest-stable/releases/x86_64/latest-releases.yaml"
-    ))
-    .call()?
-    .body_mut()
-    .read_to_string()?;
-    let releases: Vec<IsoReleaseRecord> = serde_yaml::from_str(&yaml)?;
+/// Starts a download. Without the time limits a dead connection would wait forever.
+fn get(url: &str) -> anyhow::Result<impl io::Read + use<>> {
+    use std::time::Duration;
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let agent = AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
+            .build()
+            .into()
+    });
+    let response = agent.get(url).call().with_context(|| format!("downloading {url}"))?;
+    Ok(response.into_parts().1.into_reader())
+}
+
+/// Text files here are small; the limit is for a server that sends something else.
+fn get_text(url: &str) -> anyhow::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    get(url)?.take(4 << 20).read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// Finds `flavor` in the list of current releases: `version`, or the latest one.
+fn find_release(flavor: &str, extension: &str, version: Option<&str>) -> anyhow::Result<Release> {
+    let yaml = get_text(&format!("{ALPINE_ROOT}/latest-stable/releases/x86_64/latest-releases.yaml"))?;
+    let releases: Vec<ReleaseRecord> = serde_yaml::from_str(&yaml)?;
     let latest = releases
         .iter()
-        .find(|r| r.flavor == "alpine-virt")
-        .ok_or_else(|| anyhow::anyhow!("latest-releases.yaml has no Alpine virt record"))?;
-    let requested = version.unwrap_or(&latest.version);
-    anyhow::ensure!(
-        requested.split('.').count() == 3 && requested.split('.').all(|n| n.parse::<u32>().is_ok()),
-        "version must be a full release version such as 3.25.1"
-    );
-    let rec = releases
-        .iter()
-        .find(|r| r.flavor == "alpine-virt" && requested == r.version);
-    let file_name = rec
-        .map(|r| r.file.clone())
-        .unwrap_or_else(|| format!("alpine-virt-{requested}-x86_64.iso"));
-    let branch = requested.split('.').take(2).collect::<Vec<_>>().join(".");
-    let url = format!("{ROOT}/v{branch}/releases/x86_64/{file_name}");
-    let expected_sha = if let Some(r) = rec {
-        r.sha256.clone()
-    } else {
-        let mut reader = ureq::get(&format!("{url}.sha256"))
-            .call()?
-            .into_parts()
-            .1
-            .into_reader();
-        let mut contents = String::new();
-        reader.read_to_string(&mut contents)?;
-        contents
-            .split_whitespace()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("empty SHA-256 sidecar for {file_name}"))?
-            .to_owned()
+        .find(|r| r.flavor == flavor)
+        .ok_or_else(|| anyhow::anyhow!("latest-releases.yaml has no {flavor} record"))?;
+    let version = version.unwrap_or(&latest.version).to_owned();
+    anyhow::ensure!(is_release_version(&version), "version must be a full release version such as 3.25.1");
+    let record = releases.iter().find(|r| r.flavor == flavor && r.version == version);
+    let file = record.map_or_else(|| format!("{flavor}-{version}-x86_64.{extension}"), |r| r.file.clone());
+    ensure_file_name(&file)?;
+    let branch = version.split('.').take(2).collect::<Vec<_>>().join(".");
+    let url = format!("{ALPINE_ROOT}/v{branch}/releases/x86_64/{file}");
+    let sha256 = match record {
+        Some(r) => r.sha256.clone(),
+        None => {
+            let sidecar = get_text(&format!("{url}.sha256"))?;
+            let sha = sidecar.split_whitespace().next();
+            sha.ok_or_else(|| anyhow::anyhow!("empty SHA-256 sidecar for {file}"))?.to_owned()
+        }
     };
-    let out_dir = dest_dir.as_ref().join(requested);
-    let out = out_dir.join(&file_name);
-    if out.is_file()
-        && std::fs::read_to_string(out_dir.join(".verified-iso-sha256"))
-            .is_ok_and(|sha| sha.trim().eq_ignore_ascii_case(&expected_sha))
-    {
-        return Ok(out);
-    }
-    std::fs::create_dir_all(&out_dir)?;
-    let _ = std::fs::remove_file(out_dir.join(".verified-iso-sha256"));
-    let mut response = ureq::get(&url).call()?.into_parts().1.into_reader();
-    let tmp = out.with_extension("iso.download");
+    Ok(Release { version, file, url, sha256 })
+}
+
+fn is_release_version(version: &str) -> bool {
+    version.split('.').count() == 3 && version.split('.').all(|n| n.parse::<u32>().is_ok())
+}
+
+/// Names that come from a server or an image must not lead out of the directory they are put in.
+fn ensure_file_name(name: &str) -> anyhow::Result<()> {
+    let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
+    anyhow::ensure!(plain, "invalid file name {name:?}");
+    Ok(())
+}
+
+/// The version in `cache` (`wanted`, or else the newest) that has `marker`, which is written after everything else.
+fn cached_version(cache: &Path, marker: &str, wanted: Option<&str>) -> Option<PathBuf> {
+    let number = |v: &str| v.split('.').map(|n| n.parse::<u32>().ok()).collect::<Vec<_>>();
+    std::fs::read_dir(cache)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|v| is_release_version(v) && wanted.is_none_or(|w| w == v) && cache.join(v).join(marker).is_file())
+        .max_by_key(|v| number(v))
+        .map(|v| cache.join(v))
+}
+
+/// Downloads `url` to `dest`, which only exists afterwards if the hash is right.
+fn download_verified(url: &str, sha256: &str, dest: &Path) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let mut body = get(url)?;
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".download");
+    let tmp = PathBuf::from(tmp);
     let result = (|| -> anyhow::Result<()> {
         let mut file = File::create(&tmp)?;
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 128 * 1024];
         loop {
-            let n = response.read(&mut buf)?;
+            let n = body.read(&mut buf)?;
             if n == 0 {
                 break;
             }
@@ -93,18 +121,48 @@ pub fn fetch_alpine_iso(
             file.write_all(&buf[..n])?;
         }
         file.sync_all()?;
-        anyhow::ensure!(
-            format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(&expected_sha),
-            "Alpine virt ISO SHA-256 mismatch"
-        );
-        std::fs::rename(&tmp, &out)?;
-        std::fs::write(out_dir.join(".verified-iso-sha256"), &expected_sha)?;
+        drop(file);
+        let right = format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(sha256);
+        anyhow::ensure!(right, "SHA-256 mismatch in {url}");
+        std::fs::rename(&tmp, dest)?;
         Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result?;
+    result
+}
+
+const ISO_MARKER: &str = ".verified-iso-sha256";
+const NETBOOT_MARKER: &str = ".verified-archive-sha256";
+
+fn marker_says(marker: &Path, sha256: &str) -> bool {
+    std::fs::read_to_string(marker).is_ok_and(|sha| sha.trim().eq_ignore_ascii_case(sha256))
+}
+
+/// Downloads and verifies the official Alpine virt ISO, caching it by full version. Without internet, a cached one.
+pub fn fetch_alpine_iso(
+    dest_dir: impl AsRef<Path>,
+    version: Option<&str>,
+) -> anyhow::Result<PathBuf> {
+    let cache = dest_dir.as_ref();
+    let release = match find_release("alpine-virt", "iso", version) {
+        Ok(r) => r,
+        Err(e) => {
+            let dir = cached_version(cache, ISO_MARKER, version).ok_or(e)?;
+            let mut files = std::fs::read_dir(&dir)?.flatten().map(|e| e.path());
+            return files.find(|p| p.extension().is_some_and(|x| x == "iso")).context("the cached ISO is gone");
+        }
+    };
+    let out_dir = cache.join(&release.version);
+    let (out, marker) = (out_dir.join(&release.file), out_dir.join(ISO_MARKER));
+    if out.is_file() && marker_says(&marker, &release.sha256) {
+        return Ok(out);
+    }
+    std::fs::create_dir_all(&out_dir)?;
+    let _ = std::fs::remove_file(&marker);
+    download_verified(&release.url, &release.sha256, &out)?;
+    std::fs::write(&marker, &release.sha256)?;
     Ok(out)
 }
 
@@ -268,6 +326,7 @@ impl Iso9660 {
             std::fs::create_dir_all(host)?;
             for child in self.children(entry)? {
                 let name = child.name.split(';').next().unwrap_or(&child.name);
+                ensure_file_name(name)?;
                 self.extract_tree(&child, &host.join(name))?;
             }
         } else {
@@ -280,17 +339,30 @@ impl Iso9660 {
     }
 }
 
+/// A disk with a complete Alpine that starts without internet, from the official ISO (cached in `cache`).
+pub fn alpine_disk(cache: impl AsRef<Path>, version: Option<&str>, out: impl Into<PathBuf>, size: u64) -> anyhow::Result<BootDiskSpec> {
+    let iso = fetch_alpine_iso(cache, version)?;
+    let root = extract_alpine_iso(&iso, iso.with_file_name("iso-root"))?;
+    let mut spec = BootDiskSpec::new(out, size);
+    spec.kernel = Some(root.join("boot/vmlinuz-virt"));
+    spec.initrd = Some(root.join("boot/initramfs-virt"));
+    spec.modloop = Some(root.join("boot/modloop-virt"));
+    spec.alpine_root = Some(root);
+    spec.kernel_esp_path = "\\alpine\\vmlinuz-virt".into();
+    spec.initrd_esp_path = "\\alpine\\initramfs-virt".into();
+    spec.cmdline = ALPINE_CMDLINE.into();
+    Ok(spec)
+}
+
 /// Extracts the boot payload, APK repository, and release metadata from an Alpine ISO.
 pub fn extract_alpine_iso(
     iso_path: impl AsRef<Path>,
     dest_dir: impl AsRef<Path>,
 ) -> anyhow::Result<PathBuf> {
     let dest = dest_dir.as_ref();
-    if dest.join("apks/x86_64/APKINDEX.tar.gz").is_file()
-        && dest.join("boot/vmlinuz-virt").is_file()
-        && dest.join("boot/initramfs-virt").is_file()
-        && dest.join("boot/modloop-virt").is_file()
-    {
+    // Written last: the files alone do not tell a complete extraction from one that was interrupted.
+    let marker = dest.join(".extracted");
+    if marker.is_file() {
         return Ok(dest.to_path_buf());
     }
     std::fs::create_dir_all(dest)?;
@@ -311,6 +383,7 @@ pub fn extract_alpine_iso(
         dest.join("apks/x86_64/APKINDEX.tar.gz").is_file(),
         "Alpine ISO APK repository index is missing"
     );
+    File::create(&marker)?;
     Ok(dest.to_path_buf())
 }
 
@@ -343,121 +416,71 @@ fn parse_iso_record(record: &[u8], joliet: bool) -> anyhow::Result<IsoEntry> {
     })
 }
 
-/// Downloads and verifies the official Alpine netboot release archive, caching its boot files.
+/// Downloads and verifies the official Alpine netboot release archive, caching its boot files. Without internet, cached
+/// ones.
 pub fn fetch_alpine(dest_dir: impl AsRef<Path>, version: Option<&str>) -> anyhow::Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-    use std::{
-        io::Read,
-        time::{SystemTime, UNIX_EPOCH},
+    const FILES: [&str; 3] = ["vmlinuz-virt", "initramfs-virt", "modloop-virt"];
+    let cache = dest_dir.as_ref();
+    let release = match find_release("alpine-netboot", "tar.gz", version) {
+        Ok(r) => r,
+        Err(e) => return cached_version(cache, NETBOOT_MARKER, version).ok_or(e),
     };
-    const ROOT: &str = "https://dl-cdn.alpinelinux.org/alpine";
-    let yaml = ureq::get(&format!(
-        "{ROOT}/latest-stable/releases/x86_64/latest-releases.yaml"
-    ))
-    .call()?
-    .body_mut()
-    .read_to_string()?;
-    let releases: Vec<ReleaseRecord> = serde_yaml::from_str(&yaml)?;
-    let latest = releases
-        .iter()
-        .find(|r| r.flavor == "alpine-netboot")
-        .ok_or_else(|| anyhow::anyhow!("latest-releases.yaml has no Alpine netboot record"))?;
-    let requested = version.unwrap_or(&latest.version);
-    anyhow::ensure!(
-        requested.split('.').count() == 3 && requested.split('.').all(|n| n.parse::<u32>().is_ok()),
-        "version must be a full release version such as 3.25.1"
-    );
-    let rec = releases
-        .iter()
-        .find(|r| r.flavor == "alpine-netboot" && requested == r.version);
-    let file_name = rec
-        .map(|r| r.file.clone())
-        .unwrap_or_else(|| format!("alpine-netboot-{requested}-x86_64.tar.gz"));
-    let out = dest_dir.as_ref().join(requested);
-    let files = ["vmlinuz-virt", "initramfs-virt", "modloop-virt"];
-    let branch = requested.split('.').take(2).collect::<Vec<_>>().join(".");
-    let release_dir = format!("{ROOT}/v{branch}/releases/x86_64");
-    let archive_url = format!("{release_dir}/{file_name}");
-    let expected_sha = if let Some(r) = rec {
-        r.sha256.clone()
-    } else {
-        let mut checksum = ureq::get(&format!("{archive_url}.sha256"))
-            .call()?
-            .into_parts()
-            .1
-            .into_reader();
-        let mut contents = String::new();
-        std::io::Read::read_to_string(&mut checksum, &mut contents)?;
-        contents
-            .split_whitespace()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("empty SHA-256 sidecar for {file_name}"))?
-            .to_owned()
-    };
-    if files.iter().all(|n| out.join(n).is_file())
-        && std::fs::read_to_string(out.join(".verified-archive-sha256"))
-            .is_ok_and(|sha| sha.trim().eq_ignore_ascii_case(&expected_sha))
-    {
+    let out = cache.join(&release.version);
+    let marker = out.join(NETBOOT_MARKER);
+    if FILES.iter().all(|n| out.join(n).is_file()) && marker_says(&marker, &release.sha256) {
         return Ok(out);
     }
     std::fs::create_dir_all(&out)?;
-    let _ = std::fs::remove_file(out.join(".verified-archive-sha256"));
-    let mut response = ureq::get(&archive_url).call()?.into_parts().1.into_reader();
-    let tmp = std::env::temp_dir().join(format!(
-        "sharpnessvm-alpine-{}-{}.tar.gz",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-    ));
+    let _ = std::fs::remove_file(&marker);
+    let archive = out.join(&release.file);
+    download_verified(&release.url, &release.sha256, &archive)?;
     let result = (|| -> anyhow::Result<()> {
-        let mut file = File::create(&tmp)?;
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 128 * 1024];
-        loop {
-            let n = response.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            std::io::Write::write_all(&mut file, &buf[..n])?;
-        }
-        file.sync_all()?;
-        anyhow::ensure!(
-            format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(&expected_sha),
-            "Alpine netboot archive SHA-256 mismatch"
-        );
-        let decoder = flate2::read::GzDecoder::new(File::open(&tmp)?);
-        let mut archive = tar::Archive::new(decoder);
         let mut found = std::collections::HashSet::new();
-        for item in archive.entries()? {
+        for item in tar::Archive::new(flate2::read::GzDecoder::new(File::open(&archive)?)).entries()? {
             let mut item = item?;
-            let Some(name) = item
-                .path()?
-                .file_name()
-                .and_then(|x| x.to_str())
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            if files.contains(&name.as_str()) {
-                let mut dest = File::create(out.join(&name))?;
-                std::io::copy(&mut item, &mut dest)?;
-                dest.sync_all()?;
-                found.insert(name);
-            }
+            let path = item.path()?.into_owned();
+            let Some(name) = FILES.into_iter().find(|n| path.file_name().is_some_and(|f| f == *n)) else { continue };
+            let mut dest = File::create(out.join(name))?;
+            io::copy(&mut item, &mut dest)?;
+            dest.sync_all()?;
+            found.insert(name);
         }
-        for name in files {
-            anyhow::ensure!(
-                found.contains(name),
-                "{} missing from Alpine release archive",
-                name
-            );
+        for name in FILES {
+            anyhow::ensure!(found.contains(name), "{name} missing from Alpine release archive");
         }
-        std::fs::write(out.join(".verified-archive-sha256"), &expected_sha)?;
         Ok(())
     })();
-    let _ = std::fs::remove_file(tmp);
+    let _ = std::fs::remove_file(&archive);
     result?;
+    std::fs::write(&marker, &release.sha256)?;
     Ok(out)
+}
+
+/// The file system of the EFI System Partition of an image.
+fn open_esp(img: &RawImage) -> anyhow::Result<fatfs::FileSystem<ImageRange>> {
+    let mut header = [0; 512];
+    img.read_at(&mut header, SECTOR)?;
+    anyhow::ensure!(
+        &header[..8] == b"EFI PART",
+        "image has no primary GPT header"
+    );
+    let entries_lba = u64::from_le_bytes(header[72..80].try_into().unwrap());
+    anyhow::ensure!(entries_lba < img.len() / SECTOR, "the GPT does not fit the image");
+    let mut entries = vec![0u8; 128 * 128];
+    img.read_at(&mut entries, entries_lba * SECTOR)?;
+    let entry = entries
+        .chunks_exact(128)
+        .find(|e| e[..16] == ESP_GUID)
+        .ok_or_else(|| anyhow::anyhow!("image has no EFI System Partition"))?;
+    let (first, last) = (u64::from_le_bytes(entry[32..40].try_into().unwrap()), u64::from_le_bytes(entry[40..48].try_into().unwrap()));
+    anyhow::ensure!(first <= last && last < img.len() / SECTOR, "the EFI System Partition does not fit the image");
+    let range = ImageRange {
+        file: img.file.try_clone()?,
+        start: first * SECTOR,
+        len: (last - first + 1) * SECTOR,
+        pos: 0,
+    };
+    Ok(fatfs::FileSystem::new(range, fatfs::FsOptions::new())?)
 }
 
 /// Lists entries in a directory on the EFI System Partition.
@@ -466,28 +489,7 @@ pub fn list_esp(
     path: &str,
 ) -> anyhow::Result<Vec<(String, u64, bool)>> {
     let img = RawImage::open(image_path, true)?;
-    let mut header = [0; 512];
-    img.read_at(&mut header, SECTOR)?;
-    anyhow::ensure!(
-        &header[..8] == b"EFI PART",
-        "image has no primary GPT header"
-    );
-    let entries_lba = u64::from_le_bytes(header[72..80].try_into().unwrap());
-    let mut entries = vec![0u8; 128 * 128];
-    img.read_at(&mut entries, entries_lba * SECTOR)?;
-    let entry = entries
-        .chunks_exact(128)
-        .find(|e| e[..16] == ESP_GUID)
-        .ok_or_else(|| anyhow::anyhow!("image has no EFI System Partition"))?;
-    let start = u64::from_le_bytes(entry[32..40].try_into().unwrap()) * SECTOR;
-    let end = u64::from_le_bytes(entry[40..48].try_into().unwrap()) * SECTOR;
-    let range = ImageRange {
-        file: img.file.try_clone()?,
-        start,
-        len: end - start + SECTOR,
-        pos: 0,
-    };
-    let fs = fatfs::FileSystem::new(range, fatfs::FsOptions::new())?;
+    let fs = open_esp(&img)?;
     let mut dir = fs.root_dir();
     for part in path
         .trim_matches('\\')
@@ -510,28 +512,7 @@ pub fn list_esp(
 /// Reads one file from the ESP, primarily for diagnostics and round-trip verification.
 pub fn read_esp_file(image_path: impl AsRef<Path>, path: &str) -> anyhow::Result<Vec<u8>> {
     let img = RawImage::open(image_path, true)?;
-    let mut header = [0; 512];
-    img.read_at(&mut header, SECTOR)?;
-    anyhow::ensure!(
-        &header[..8] == b"EFI PART",
-        "image has no primary GPT header"
-    );
-    let entries_lba = u64::from_le_bytes(header[72..80].try_into().unwrap());
-    let mut entries = vec![0u8; 128 * 128];
-    img.read_at(&mut entries, entries_lba * SECTOR)?;
-    let entry = entries
-        .chunks_exact(128)
-        .find(|e| e[..16] == ESP_GUID)
-        .ok_or_else(|| anyhow::anyhow!("image has no EFI System Partition"))?;
-    let start = u64::from_le_bytes(entry[32..40].try_into().unwrap()) * SECTOR;
-    let end = u64::from_le_bytes(entry[40..48].try_into().unwrap()) * SECTOR;
-    let range = ImageRange {
-        file: img.file.try_clone()?,
-        start,
-        len: end - start + SECTOR,
-        pos: 0,
-    };
-    let fs = fatfs::FileSystem::new(range, fatfs::FsOptions::new())?;
+    let fs = open_esp(&img)?;
     let normalized = path.trim_matches('\\');
     let (parent, name) = normalized.rsplit_once('\\').unwrap_or(("", normalized));
     let mut dir = fs.root_dir();
@@ -548,28 +529,7 @@ pub fn read_esp_file(image_path: impl AsRef<Path>, path: &str) -> anyhow::Result
 pub fn put_esp_file(image_path: impl AsRef<Path>, dest: &str, data: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     let img = RawImage::open(image_path, false)?;
-    let mut header = [0; 512];
-    img.read_at(&mut header, SECTOR)?;
-    anyhow::ensure!(
-        &header[..8] == b"EFI PART",
-        "image has no primary GPT header"
-    );
-    let entries_lba = u64::from_le_bytes(header[72..80].try_into().unwrap());
-    let mut entries = vec![0u8; 128 * 128];
-    img.read_at(&mut entries, entries_lba * SECTOR)?;
-    let entry = entries
-        .chunks_exact(128)
-        .find(|e| e[..16] == ESP_GUID)
-        .ok_or_else(|| anyhow::anyhow!("image has no EFI System Partition"))?;
-    let start = u64::from_le_bytes(entry[32..40].try_into().unwrap()) * SECTOR;
-    let end = u64::from_le_bytes(entry[40..48].try_into().unwrap()) * SECTOR;
-    let range = ImageRange {
-        file: img.file.try_clone()?,
-        start,
-        len: end - start + SECTOR,
-        pos: 0,
-    };
-    let fs = fatfs::FileSystem::new(range, fatfs::FsOptions::new())?;
+    let fs = open_esp(&img)?;
     let normalized = dest.trim_matches('\\');
     let (parent, name) = normalized.rsplit_once('\\').unwrap_or(("", normalized));
     let dir = ensure_dir(&fs.root_dir(), parent)?;
@@ -589,7 +549,16 @@ pub struct RawImage {
 
 impl RawImage {
     pub fn open(path: impl AsRef<Path>, read_only: bool) -> io::Result<Self> {
-        let file = OpenOptions::new().read(true).write(!read_only).open(path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(!read_only);
+        // To change an image nobody else may be writing to it, least of all a running VM.
+        #[cfg(windows)]
+        if !read_only {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            options.share_mode(FILE_SHARE_READ);
+        }
+        let file = options.open(path)?;
         let len = file.metadata()?.len();
         Ok(Self {
             file,
@@ -1081,7 +1050,7 @@ fn set_sparse(file: &File) -> io::Result<()> {
     let handle = windows::Win32::Foundation::HANDLE(file.as_raw_handle() as _);
     unsafe {
         DeviceIoControl(handle, FSCTL_SET_SPARSE, None, 0, None, 0, None, None)
-            .map_err(|e| io::Error::from_raw_os_error(e.code().0 as i32))?;
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
     }
     Ok(())
 }

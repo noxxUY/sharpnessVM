@@ -25,8 +25,8 @@ Machines run in their own processes, not in the app: see [engine.md](engine.md).
 - **Nueva máquina** (`new_vm.rs`): Alpine Linux (downloaded), Windows 11 (an ISO; the unattended install uses the answers of `docs/windows/autounattend.xml`,
   the manual one only skips the TPM/Secure Boot checks) or another system (ISO, raw disk image, or no disks). An ISO with holes, which is what an
   unfinished download leaves, is refused before anything is created.
-- **Configuración** (`settings.rs`, machine off): General, Sistema, Pantalla, Almacenamiento (new disk, image, DVD, bus, read-only, order), Red (NAT on/off
-  and TCP ports of 127.0.0.1 forwarded to the guest) and Avanzado (firmware, Hyper-V clocks). New disks are created on *Guardar*; removing a disk keeps its file.
+- **Configuración** (`settings.rs`, machine off): General, Sistema, Pantalla, Almacenamiento (new disk, image, DVD, bus, read-only, order), Red (NAT on/off,
+  whether the guest may connect to programs of this PC, and TCP ports of 127.0.0.1 forwarded to the guest) and Avanzado (firmware, Hyper-V clocks). New disks are created on *Guardar*; removing a disk keeps its file.
 - **Preferencias** (`prefs_dialog.rs`): theme, what closing a machine's window does, hypervisor and folder, keyboard, about.
 - **Duplicar** copies the configuration and the disks, not the snapshots. Read-only disks and DVDs outside the folder are shared, not copied.
 - *Detener* and *Reiniciar* are the power and reset buttons, not a shutdown of the guest, so they ask first.

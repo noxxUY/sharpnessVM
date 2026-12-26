@@ -100,10 +100,8 @@ impl KeyboardHook {
             *active = Some(shared.clone());
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let join = std::thread::Builder::new()
-            .name("keyboard-hook".into())
-            .spawn(move || win::hook_thread(tx))
-            .context("no se pudo crear el hilo del gancho")?;
+        let thread = std::thread::Builder::new().name("keyboard-hook".into()).spawn(move || win::hook_thread(tx));
+        let join = thread.context("no se pudo crear el hilo del gancho").inspect_err(|_| *ACTIVE.lock().unwrap() = None)?;
         match rx.recv() {
             Ok(Ok(thread_id)) => {
                 HOOK_THREAD.store(thread_id, Ordering::SeqCst);
@@ -152,6 +150,11 @@ impl Drop for KeyboardHook {
         // The guest must not keep keys the user can no longer release.
         self.shared.release_all();
     }
+}
+
+/// True while a screen of this program has the keyboard.
+pub fn busy() -> bool {
+    ACTIVE.lock().unwrap().is_some()
 }
 
 /// Asks the hook thread (if any) to remove the hook. Safe to call from a panic hook.

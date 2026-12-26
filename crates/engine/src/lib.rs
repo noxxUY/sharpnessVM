@@ -1,6 +1,6 @@
 //! Every running VM lives in a process of its own, `sharpnessvm-engine run <VM directory>`, so it outlives the
 //! window and a crash takes down one VM only. Programs that show or drive a VM (the app, the tray icon) are
-//! clients: they talk to it over a named pipe and see its screen through shared memory. See `docs/engine.md`.
+//! clients: they talk to it over a named pipe and see its screen through shared memory.
 
 pub mod app;
 pub mod client;

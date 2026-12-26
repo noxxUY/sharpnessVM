@@ -1,6 +1,7 @@
 //! The GPU thread: executes virtio-gpu commands in order and completes them.
 
 use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::time::Duration;
@@ -45,6 +46,10 @@ const BATCH: usize = 64;
 /// How long a wait for the host GPU may delay new commands.
 const BUSY_WAIT: Duration = Duration::from_micros(100);
 const MAX_CURSOR: u32 = 256;
+/// Largest side of what the screen shows. Several frames are kept, so textures may be larger than this.
+const MAX_SCANOUT: u32 = 8192;
+/// Largest list of guest memory ranges: 1 GiB in 4 KiB pages.
+const MAX_BACKING: usize = 1 << 18;
 const CURSOR_TAG: u64 = 1 << 63;
 const READBACKS: usize = 2;
 
@@ -85,6 +90,8 @@ struct Worker {
     epoch: u64,
     /// Queues with completions to announce.
     touched: [bool; 2],
+    /// The request being executed: (queue, head).
+    current: Option<(usize, u16)>,
 }
 
 pub fn run(s: Setup, rx: Receiver<Msg>, info_tx: SyncSender<WorkerInfo>) {
@@ -103,7 +110,7 @@ pub fn run(s: Setup, rx: Receiver<Msg>, info_tx: SyncSender<WorkerInfo>) {
         None => Backend::Soft(Soft::default()),
     };
     let _ = info_tx.send(info.clone());
-    Worker {
+    let mut w = Worker {
         s,
         backend,
         info,
@@ -118,12 +125,40 @@ pub fn run(s: Setup, rx: Receiver<Msg>, info_tx: SyncSender<WorkerInfo>) {
         next_fence: 1,
         epoch: 0,
         touched: [false; 2],
+        current: None,
+    };
+    if catch_unwind(AssertUnwindSafe(|| w.run(&rx))).is_err() {
+        log::error!("virtio-gpu: internal error; the screen stays off until the VM restarts");
+        w.refuse_all(&rx);
     }
-    .run(rx);
 }
 
 impl Worker {
-    fn run(&mut self, rx: Receiver<Msg>) {
+    /// After a bug in the renderer: the rest of the VM goes on, and gets its requests back instead of waiting forever.
+    fn refuse_all(&mut self, rx: &Receiver<Msg>) {
+        self.s.screen.blank();
+        let unfinished: Vec<_> = self.fenced.drain(..).map(|f| (f.1, f.2)).chain(self.current.take()).collect();
+        for (queue, head) in unfinished {
+            self.complete(queue, head, 0);
+        }
+        self.announce();
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                Msg::Shutdown => return,
+                Msg::Notifier(n) => self.notifier = Some(n),
+                Msg::Reset(ack) => {
+                    self.epoch += 1;
+                    self.touched = [false; 2];
+                    let _ = ack.send(());
+                }
+                Msg::Chain { queue, chain, epoch } if epoch == self.epoch => self.complete(queue, chain.head, 0),
+                Msg::Chain { .. } => {}
+            }
+            self.announce();
+        }
+    }
+
+    fn run(&mut self, rx: &Receiver<Msg>) {
         loop {
             let first = if self.busy() {
                 match rx.try_recv() {
@@ -209,6 +244,10 @@ impl Worker {
             }
         }
         self.refresh_screen();
+        self.announce();
+    }
+
+    fn announce(&mut self) {
         for q in 0..self.touched.len() {
             if std::mem::take(&mut self.touched[q]) {
                 if let Some(n) = &self.notifier {
@@ -279,6 +318,12 @@ impl Worker {
     }
 
     fn chain(&mut self, queue: usize, chain: &DescChain) {
+        self.current = Some((queue, chain.head));
+        self.execute(queue, chain);
+        self.current = None;
+    }
+
+    fn execute(&mut self, queue: usize, chain: &DescChain) {
         let request = self.read_request(chain);
         let hdr = request.as_deref().and_then(Header::parse);
         let (Some(request), Some(hdr)) = (request.as_deref(), hdr) else {
@@ -417,6 +462,7 @@ impl Worker {
                 self.resources.remove(&id);
                 if self.scanout.is_some_and(|s| s.0 == id) {
                     self.scanout = None;
+                    self.dirty = false;
                     self.s.screen.blank();
                 }
                 if self.cursor.res == id {
@@ -441,7 +487,7 @@ impl Worker {
                 }
                 let (rw, rh) = self.size_of(res)?;
                 let fits = |a: u32, len: u32, max: u32| len > 0 && a.checked_add(len).is_some_and(|e| e <= max);
-                if !fits(x, w, rw) || !fits(y, h, rh) {
+                if !fits(x, w, rw) || !fits(y, h, rh) || w > MAX_SCANOUT || h > MAX_SCANOUT {
                     return Err(bad);
                 }
                 if (x, y) != (0, 0) {
@@ -474,6 +520,9 @@ impl Worker {
                 let [id, n] = body.array(0).ok_or(bad)?;
                 self.size_of(id)?;
                 let entries = body.0.get(8..).and_then(|b| b.get(..(n as usize).checked_mul(16)?)).ok_or(bad)?;
+                if n as usize > MAX_BACKING {
+                    return Err(proto::RESP_ERR_OUT_OF_MEMORY);
+                }
                 let mut iov = Vec::with_capacity(n as usize);
                 for e in entries.chunks_exact(16).map(Reader) {
                     let (addr, len) = (e.u64(0).ok_or(bad)?, e.u32(8).ok_or(bad)? as usize);

@@ -36,14 +36,22 @@ struct GpuQueue {
     tx: Mutex<Sender<Msg>>,
     done: Completions,
     epoch: Arc<AtomicU64>,
+    /// Chains handed to the GPU thread and not returned yet, and the epoch they belong to.
+    in_flight: Mutex<(u64, usize)>,
 }
 
 impl QueueProcessor for GpuQueue {
     fn process(&self, queue: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
         let epoch = self.epoch.load(Ordering::Acquire);
-        loop {
+        let mut in_flight = self.in_flight.lock().unwrap();
+        if in_flight.0 != epoch {
+            *in_flight = (epoch, 0);
+        }
+        // A driver cannot have more requests pending than descriptors; one that reuses them would fill our memory.
+        while in_flight.1 < queue.size as usize {
             match queue.pop(mem) {
                 Ok(Some(chain)) => {
+                    in_flight.1 += 1;
                     if self.tx.lock().unwrap().send(Msg::Chain { queue: self.index, chain, epoch }).is_err() {
                         break;
                     }
@@ -56,6 +64,7 @@ impl QueueProcessor for GpuQueue {
             }
         }
         let done = std::mem::take(&mut *self.done[self.index].lock().unwrap());
+        in_flight.1 = in_flight.1.saturating_sub(done.len());
         for (head, len) in &done {
             if let Err(e) = queue.push_used(mem, *head, *len) {
                 log::warn!("virtio-gpu: queue {}: {e}", self.index);
@@ -101,7 +110,7 @@ impl VirtioDevice for VirtioGpu {
     }
 
     fn queue_processor(&self, index: usize) -> Option<Arc<dyn QueueProcessor>> {
-        Some(Arc::new(GpuQueue { index, tx: Mutex::new(self.tx.clone()), done: self.done.clone(), epoch: self.epoch.clone() }))
+        Some(Arc::new(GpuQueue { index, tx: Mutex::new(self.tx.clone()), done: self.done.clone(), epoch: self.epoch.clone(), in_flight: Default::default() }))
     }
 
     /// Returns once the GPU thread has let go of every guest buffer.

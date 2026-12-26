@@ -22,11 +22,9 @@ fn main() {
         vm.map_memory(0x1_0000_0000 - size as u64, rom, size as u64, MemFlags::ROM).expect("map rom");
     }
     let mut vcpu = vm.create_vcpu(0).expect("vcpu");
-    loop {
-        match vcpu.run().expect("run") {
-            Exit::IoOut { .. } => { let r = vcpu.regs().unwrap(); let s = |v: u64| String::from_utf8_lossy(&(v as u32).to_le_bytes()).to_string(); println!("eax={:#x} ebx={:#x} ecx={:#x} edx={:#x} | {}{}{}", r.rax as u32, r.rbx as u32, r.rcx as u32, r.rdx as u32, s(r.rbx), s(r.rcx), s(r.rdx)); break; }
-            Exit::Halt => { println!("halt, regs: {:x?}", vcpu.regs().unwrap()); break; }
-            other => { println!("exit {other:?}"); break; }
-        }
+    match vcpu.run().expect("run") {
+        Exit::IoOut { .. } => { let r = vcpu.regs().unwrap(); let s = |v: u64| String::from_utf8_lossy(&(v as u32).to_le_bytes()).to_string(); println!("eax={:#x} ebx={:#x} ecx={:#x} edx={:#x} | {}{}{}", r.rax as u32, r.rbx as u32, r.rcx as u32, r.rdx as u32, s(r.rbx), s(r.rcx), s(r.rdx)); }
+        Exit::Halt => { println!("halt, regs: {:x?}", vcpu.regs().unwrap()); }
+        other => { println!("exit {other:?}"); }
     }
 }

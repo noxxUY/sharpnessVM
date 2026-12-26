@@ -4,6 +4,7 @@
 //! `sharpnessvm-engine tray`: the icon by the clock, for as long as any VM is on.
 
 use std::fs::File;
+use std::io::{self, Write};
 use std::path::Path;
 
 use engine::{launch, server, tray};
@@ -25,10 +26,40 @@ fn full_speed() {
     }
 }
 
+/// A guest that misbehaves on purpose can cause a message per request; the log must not fill the disk of the host.
+const MAX_LOG: usize = 16 << 20;
+
+struct CappedLog<W> {
+    out: W,
+    left: usize,
+}
+
+impl<W: Write> CappedLog<W> {
+    fn new(out: W, left: usize) -> Self {
+        Self { out, left }
+    }
+}
+
+impl<W: Write> Write for CappedLog<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.left > 0 {
+            self.left = self.left.saturating_sub(buf.len());
+            self.out.write_all(buf)?;
+            if self.left == 0 {
+                self.out.write_all(b"[the log is full, nothing more is written]\n")?;
+            }
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 fn log_to(file: Option<File>) {
     let mut log = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     if let Some(f) = file {
-        log.target(env_logger::Target::Pipe(Box::new(f)));
+        log.target(env_logger::Target::Pipe(Box::new(CappedLog::new(f, MAX_LOG))));
     }
     log.init();
     let previous = std::panic::take_hook();
@@ -71,5 +102,20 @@ fn main() {
     if let Err(e) = result {
         log::error!("{e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_stops_growing() {
+        let mut log = CappedLog::new(Vec::new(), 100);
+        for _ in 0..1000 {
+            log.write_all(&[b'x'; 30]).unwrap();
+        }
+        assert!(log.out.starts_with(&[b'x'; 120]));
+        assert!(log.out.ends_with(b"nothing more is written]\n") && log.out.len() < 200);
     }
 }

@@ -9,6 +9,9 @@ use crate::proto::{self, bgr_offsets};
 /// Largest side of a 2D resource, and the budget for all of them together.
 const MAX_SIDE: u32 = 16384;
 const MAX_TOTAL: usize = 512 << 20;
+const MAX_RESOURCES: usize = 4096;
+/// Guest memory ranges of all resources together.
+const MAX_RANGES: usize = 1 << 20;
 
 struct Resource {
     bgr: [usize; 3],
@@ -34,7 +37,7 @@ impl Soft {
             return Err(proto::RESP_ERR_INVALID_PARAMETER);
         }
         let len = width as usize * height as usize * 4;
-        if self.total + len > MAX_TOTAL {
+        if self.total + len > MAX_TOTAL || self.resources.len() >= MAX_RESOURCES {
             return Err(proto::RESP_ERR_OUT_OF_MEMORY);
         }
         self.total += len;
@@ -49,6 +52,9 @@ impl Soft {
     }
 
     pub fn attach(&mut self, id: u32, iov: Vec<IoVec>) -> Result<(), u32> {
+        if self.resources.values().map(|r| r.backing.len()).sum::<usize>() + iov.len() > MAX_RANGES {
+            return Err(proto::RESP_ERR_OUT_OF_MEMORY);
+        }
         self.resources.get_mut(&id).ok_or(proto::RESP_ERR_INVALID_RESOURCE_ID)?.backing = iov;
         Ok(())
     }

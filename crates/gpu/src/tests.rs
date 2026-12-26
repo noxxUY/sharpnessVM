@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use devices::display::{Display, Scanout};
 use devices::mem::{GuestMemoryAccess, GuestMemoryExt};
-use devices::virtio::queue::{DescChain, Descriptor};
+use devices::virtio::QueueProcessor;
+use devices::virtio::queue::{DescChain, Descriptor, Queue};
 
 use crate::Completions;
 use crate::proto::*;
@@ -19,6 +20,7 @@ unsafe impl Send for Ram {}
 unsafe impl Sync for Ram {}
 impl GuestMemoryAccess for Ram {
     fn host_ptr(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+        assert_ne!(gpa, BUG, "a stand-in for a bug in the renderer");
         let v = unsafe { &mut *self.0.get() };
         let end = usize::try_from(gpa).ok()?.checked_add(len)?;
         (end <= v.len()).then(|| unsafe { v.as_mut_ptr().add(gpa as usize) })
@@ -45,6 +47,8 @@ struct Rig {
 
 const REQ: u64 = 0x1000;
 const RESP: u64 = 0x8000;
+/// Touching this address panics.
+const BUG: u64 = 0xBAD0_0000;
 
 impl Rig {
     fn new() -> Self {
@@ -159,4 +163,42 @@ fn chains_from_before_a_reset_are_dropped() {
     r.tx.send(Msg::Chain { queue: 0, chain, epoch: 0 }).unwrap();
     r.epoch = 1;
     assert_eq!(r.send(0, CMD_GET_DISPLAY_INFO, &[]).0, RESP_OK_DISPLAY_INFO);
+}
+
+#[test]
+fn after_an_internal_error_requests_still_come_back() {
+    let r = Rig::new();
+    let chain = DescChain { head: 5, descs: vec![Descriptor { addr: BUG, len: 24, write: false }] };
+    r.tx.send(Msg::Chain { queue: 0, chain, epoch: 0 }).unwrap();
+    let t = Instant::now();
+    while r.done[0].lock().unwrap().pop() != Some((5, 0)) {
+        assert!(t.elapsed() < Duration::from_secs(5), "the request that failed never came back");
+        std::thread::yield_now();
+    }
+    assert_eq!(r.send(0, CMD_GET_DISPLAY_INFO, &[]), (0, 0));
+    let (ack, wait) = sync_channel(1);
+    r.tx.send(Msg::Reset(ack)).unwrap();
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn a_driver_cannot_queue_more_than_its_ring() {
+    let mem = Ram(UnsafeCell::new(vec![0; 1 << 16]));
+    let (tx, rx) = channel();
+    let done: Completions = Default::default();
+    let gpu = crate::GpuQueue { index: 0, tx: tx.into(), done: done.clone(), epoch: Default::default(), in_flight: Default::default() };
+    let mut q = Queue::new(8);
+    (q.desc_table, q.avail_ring, q.used_ring, q.ready) = (0x1000, 0x2000, 0x3000, true);
+    // The same descriptor over and over, without waiting for it.
+    for i in 1..=10 {
+        mem.write_u16(0x2002, i * 8).unwrap();
+        gpu.process(&mut q, &mem);
+    }
+    assert_eq!(rx.try_iter().count(), 8);
+    done[0].lock().unwrap().extend([(0, 0); 3]);
+    gpu.process(&mut q, &mem);
+    assert_eq!(mem.read_u16(0x3002).unwrap(), 3);
+    mem.write_u16(0x2002, 12).unwrap();
+    gpu.process(&mut q, &mem);
+    assert_eq!(rx.try_iter().count(), 3);
 }

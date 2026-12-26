@@ -263,7 +263,10 @@ impl Controller {
     }
 
     fn event(&self, s: &mut State, event: Trb) {
-        s.waiting.push_back(event);
+        // Only a driver that never takes its events gets here.
+        if s.waiting.len() < 2 * MAX_TRBS {
+            s.waiting.push_back(event);
+        }
         self.flush_events(s);
     }
 
@@ -707,7 +710,8 @@ impl Controller {
         let Some(mut ring) = self.ready(s, slot, DCI_REPORTS) else { return };
         while let Some(report) = s.tablet.reports.front().map(Report::bytes) {
             let (mut sent, mut short, mut reported) = (0usize, false, false);
-            loop {
+            // Bounded: the links of a broken ring can make a chain without end.
+            for _ in 0..MAX_TRBS {
                 let Some((at, (param, status, control))) = self.next_trb(&mut ring) else { return };
                 let length = status & 0x1_FFFF;
                 let mut left = 0;
@@ -1164,6 +1168,18 @@ mod tests {
         r.w(DOORBELLS + 4, DCI_REPORTS as u32);
         r.tablet.buttons(0);
         assert_eq!(r.event().unwrap().3, REPORTS + 48);
+    }
+
+    #[test]
+    fn an_endless_chain_does_not_hang_the_host() {
+        let mut r = Rig::new();
+        r.enumerate();
+        r.configure();
+        r.put(REPORTS, DATA, 6, TRB_NORMAL << 10 | TRB_CHAIN | 1);
+        r.put(REPORTS + 16, REPORTS, 0, TRB_LINK << 10 | TRB_CHAIN | 1);
+        r.tablet.buttons(1);
+        r.w(DOORBELLS + 4, DCI_REPORTS as u32);
+        assert_eq!(r.tablet.pending(), 0);
     }
 
     #[test]

@@ -9,6 +9,8 @@ const F_MAC: u64 = 1 << 5;
 const F_STATUS: u64 = 1 << 16;
 const STATUS_LINK_UP: u16 = 1;
 const NET_HDR_LEN: usize = 12;
+/// Longest frame taken from the guest: Ethernet header, VLAN tag and 1500 bytes. No segmentation offload is offered.
+const MAX_FRAME: usize = 1518;
 
 /// Link used by the device to deliver transmitted frames to a backend.
 pub trait FrameBackend: Send + Sync {
@@ -34,25 +36,20 @@ impl VirtioNet {
 
     fn tx(&self, q: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
         let mut changed = false;
-        loop {
-            match q.pop(mem) {
-                Ok(Some(chain)) => {
-                    let mut packet = Vec::new();
-                    let mut valid = true;
-                    for d in &chain.descs {
-                        if d.write { valid = false; break; }
-                        let mut bytes = vec![0; d.len as usize];
-                        if mem.read_bytes(d.addr, &mut bytes).is_err() { valid = false; break; }
-                        packet.extend_from_slice(&bytes);
-                    }
-                    if valid && packet.len() >= NET_HDR_LEN {
-                        self.backend.send_frame(packet.split_off(NET_HDR_LEN));
-                    }
-                    if q.push_used(mem, chain.head, 0).is_err() { break; }
-                    changed = true;
-                }
-                Ok(None) | Err(_) => break,
+        while let Ok(Some(chain)) = q.pop(mem) {
+            let mut packet = Vec::new();
+            let mut valid = true;
+            for d in &chain.descs {
+                let (at, len) = (packet.len(), d.len as usize);
+                if d.write || len > NET_HDR_LEN + MAX_FRAME - at { valid = false; break; }
+                packet.resize(at + len, 0);
+                if mem.read_bytes(d.addr, &mut packet[at..]).is_err() { valid = false; break; }
             }
+            if valid && packet.len() >= NET_HDR_LEN {
+                self.backend.send_frame(packet.split_off(NET_HDR_LEN));
+            }
+            if q.push_used(mem, chain.head, 0).is_err() { break; }
+            changed = true;
         }
         changed
     }
@@ -148,6 +145,16 @@ mod tests {
         m.write_u16(0x2004,0).unwrap(); m.write_u16(0x2002,1).unwrap();
         assert!(dev.tx(&mut q,&m)); assert_eq!(sink.0.lock().unwrap()[0],vec![1,2,3]);
         assert_eq!(m.read_u16(0x3002).unwrap(),1);
+    }
+    #[test]
+    fn oversized_frames_are_dropped() {
+        let m=Mem::new(0x10000); let sink=Arc::new(Sink::default());
+        let dev=VirtioNet::new(VirtioNet::default_mac(), sink.clone()); let mut q=Queue::new(8);
+        setup(&m,&mut q,0x1000,0x2000,0x3000); desc(&m,0x1000,0,0x4000,(NET_HDR_LEN+MAX_FRAME+1) as u32,0,0);
+        desc(&m,0x1000,1,0x4000,(NET_HDR_LEN+MAX_FRAME) as u32,0,0);
+        m.write_u16(0x2004,0).unwrap(); m.write_u16(0x2006,1).unwrap(); m.write_u16(0x2002,2).unwrap();
+        assert!(dev.tx(&mut q,&m)); assert_eq!(m.read_u16(0x3002).unwrap(),2);
+        let sent=sink.0.lock().unwrap(); assert_eq!((sent.len(),sent[0].len()),(1,MAX_FRAME));
     }
     #[test]
     fn rx_copies_header_and_frame() {

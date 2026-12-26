@@ -76,6 +76,10 @@ pub fn read_partitions<D: BlockRead + ?Sized>(dev: &mut D) -> Result<Vec<GptPart
         if e[..16].iter().all(|&b| b == 0) {
             continue;
         }
+        let (first_lba, last_lba) = (u64le(e, 32), u64le(e, 40));
+        if last_lba < first_lba || last_lba == u64::MAX {
+            continue;
+        }
         let units: Vec<u16> = e[56..128]
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
@@ -85,8 +89,8 @@ pub fn read_partitions<D: BlockRead + ?Sized>(dev: &mut D) -> Result<Vec<GptPart
             index: i as u32,
             type_guid: e[0..16].try_into().unwrap(),
             unique_guid: e[16..32].try_into().unwrap(),
-            first_lba: u64le(e, 32),
-            last_lba: u64le(e, 40),
+            first_lba,
+            last_lba,
             name: char::decode_utf16(units).map(|r| r.unwrap_or('?')).collect(),
         });
     }

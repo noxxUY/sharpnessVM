@@ -63,6 +63,9 @@ enum Command {
         /// Start the VM without a network card.
         #[arg(long)]
         no_net: bool,
+        /// Keep the guest from connecting to the programs of this PC.
+        #[arg(long)]
+        no_host_access: bool,
         /// Start the VM without the std-VGA display (the guest is serial-only).
         #[arg(long)]
         no_display: bool,
@@ -133,7 +136,8 @@ fn parse_size(s: &str) -> Result<u64, String> {
         Some('G' | 'g') => (&s[..s.len() - 1], 1 << 30),
         _ => (s, 1),
     };
-    num.parse::<u64>().map(|n| n * mult).map_err(|e| format!("invalid size `{s}`: {e}"))
+    let n = num.parse::<u64>().map_err(|e| format!("invalid size `{s}`: {e}"))?;
+    n.checked_mul(mult).ok_or_else(|| format!("size `{s}` is too large"))
 }
 
 fn main() {
@@ -155,7 +159,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, nested, net: _, no_net, no_display, resolution, gpu, no_sound, sound_file, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, nested, net: _, no_net, no_host_access, no_display, resolution, gpu, no_sound, sound_file, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
             let virtio = disks.iter().map(|p| (p, vmm::DiskBus::Virtio, read_only, cpus as usize));
             let sata = sata.iter().map(|p| (p, vmm::DiskBus::Sata, read_only, 1));
             let cdroms = cdroms.iter().map(|p| (p, vmm::DiskBus::Cdrom, true, 1));
@@ -211,7 +215,7 @@ fn real_main() -> Result<i32> {
                         resolution,
                         gpu,
                         sound: (!no_sound).then(|| sound_file.clone().map_or(vmm::SoundTarget::Speakers, vmm::SoundTarget::Wav)),
-                        net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
+                        net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), host_access: !no_host_access, ..Default::default() }),
                     },
                 )?;
                 if let (Some(path), Some(display)) = (screenshot.clone(), machine.display()) {
