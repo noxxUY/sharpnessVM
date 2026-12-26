@@ -60,6 +60,7 @@ impl VirtioNet {
             let frame = match self.rx.lock().unwrap().front().cloned() { Some(f) => f, None => break };
             let chain = match q.pop(mem) { Ok(Some(c)) => c, _ => break };
             let mut payload = vec![0; NET_HDR_LEN];
+            payload[10] = 1; // num_buffers: always 1 without mergeable buffers
             payload.extend_from_slice(&frame);
             let mut offset = 0usize;
             let mut valid = true;
@@ -163,6 +164,6 @@ mod tests {
         setup(&m,&mut q,0x1000,0x2000,0x3000); desc(&m,0x1000,0,0x4000,64,DESC_F_WRITE,0);
         m.write_u16(0x2004,0).unwrap();m.write_u16(0x2002,1).unwrap();
         assert!(dev.rx(&mut q,&m)); let mut out=[0u8;15]; m.read_bytes(0x4000,&mut out).unwrap();
-        assert_eq!(&out[..12],&[0;12]); assert_eq!(&out[12..],&[9,8,7]);
+        assert_eq!(&out[..12],&[0,0,0,0,0,0,0,0,0,0,1,0]); assert_eq!(&out[12..],&[9,8,7]);
     }
 }

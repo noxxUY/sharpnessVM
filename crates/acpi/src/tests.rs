@@ -14,6 +14,7 @@ fn cfg() -> Config {
         mmio64_base: 0x80_0000_0000,
         mmio64_size: 0x80_0000_0000,
         com1: true,
+        mac: false,
     }
 }
 

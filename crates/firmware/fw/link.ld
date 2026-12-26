@@ -30,7 +30,9 @@ SECTIONS
         __got_end = .;
     } > RAM AT> ROM
 
-    .data : ALIGN(64) {
+    /* From here on the operating system may write: it maps the pages before as read-only code. */
+    .data : ALIGN(4096) {
+        __fw_data_start = .;
         *(.data .data.*)
         . = ALIGN(4);
         __payload_end = .;

@@ -17,6 +17,7 @@ pub mod pci;
 pub mod pit;
 pub mod pm;
 pub mod serial;
+pub mod usb_keyboard;
 pub mod virtio;
 pub mod xhci;
 

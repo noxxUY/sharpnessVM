@@ -10,7 +10,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let vm = whp.create_vm(&VmConfig { cpu_count: 1, enlightenments: false, nested: false }).expect("create vm");
+    let vm = whp.create_vm(&VmConfig { cpu_count: 1, enlightenments: false, nested: false, mac_cpu: false }).expect("create vm");
     let size = 64 * 1024;
     let rom = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as *mut u8;
     let leaf: u32 = std::env::args().nth(1).map(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).unwrap()).unwrap_or(0x4000_0000);

@@ -4,6 +4,7 @@
 //! are MSI only. Each port has a worker thread for commands that cannot safely run on a vCPU thread.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -99,9 +100,28 @@ struct Hba {
     signatures: Vec<u32>,
     mem: Arc<dyn GuestMemoryAccess>,
     irq: Arc<dyn InterruptSink>,
+    /// The guest did not enable message interrupts: the controller drives its INTA# line (macOS uses only that).
+    legacy: AtomicBool,
+    line: Mutex<bool>,
+    gsi: u32,
 }
 
 impl Hba {
+    /// Sets the interrupt line to what the registers say. Not with the registers locked.
+    fn update_line(&self) {
+        if !self.legacy.load(Ordering::Acquire) {
+            return;
+        }
+        // Held to the end, so that two threads cannot leave the line at the older of their two levels.
+        let mut line = self.line.lock().unwrap_or_else(|e| e.into_inner());
+        let r = self.lock();
+        let level = r.ghc & GHC_IE != 0 && r.is != 0 && !r.msi.enabled;
+        drop(r);
+        if level != std::mem::replace(&mut *line, level) {
+            self.irq.set_gsi(self.gsi, level);
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Regs> {
         self.regs.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -265,6 +285,7 @@ impl Hba {
         if let Some((addr, data)) = msi {
             self.irq.msi(addr, data);
         }
+        self.update_line();
     }
 }
 
@@ -279,12 +300,12 @@ pub struct Ahci {
 }
 
 impl Ahci {
-    /// A controller with one port per drive, in order.
-    pub fn new(drives: Vec<Drive>, mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>) -> Self {
+    /// A controller with one port per drive, in order. `gsi`: where its INTA# line goes.
+    pub fn new(drives: Vec<Drive>, mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>, gsi: u32) -> Self {
         assert!(!drives.is_empty() && drives.len() <= MAX_DRIVES, "1 to {MAX_DRIVES} SATA drives");
         let signatures: Vec<u32> = drives.iter().map(|d| if matches!(d.kind, DriveKind::Cdrom) { 0xEB14_0101 } else { 0x101 }).collect();
         let regs = Regs { ghc: 0, is: 0, msi: Msi::default(), ports: drives.iter().map(|_| Port::default()).collect(), stop: false };
-        let hba = Arc::new(Hba { regs: Mutex::new(regs), work: (0..drives.len()).map(|_| Condvar::new()).collect(), signatures, mem, irq });
+        let hba = Arc::new(Hba { regs: Mutex::new(regs), work: (0..drives.len()).map(|_| Condvar::new()).collect(), signatures, mem, irq, legacy: AtomicBool::new(true), line: Mutex::new(false), gsi });
         {
             let mut r = hba.lock();
             (0..drives.len()).for_each(|i| hba.reset_port(&mut r, i));
@@ -396,6 +417,14 @@ impl PciFunction for Ahci {
                 _ => {}
             }
         }
+        let legacy = !r.msi.enabled;
+        drop(r);
+        // The line goes down before message interrupts take over, and may go up after they end.
+        if legacy {
+            self.hba.legacy.store(true, Ordering::Release);
+        }
+        self.hba.update_line();
+        self.hba.legacy.store(legacy, Ordering::Release);
     }
 
     fn bar_read(&mut self, _bar: u8, offset: u64, data: &mut [u8]) {
@@ -731,6 +760,7 @@ impl Worker {
                 if let Some((addr, data)) = msi {
                     hba.irq.msi(addr, data);
                 }
+                hba.update_line();
                 return;
             }
             Done::Reset(released) => {
@@ -796,6 +826,7 @@ impl Worker {
         if let Some((addr, data)) = msi {
             hba.irq.msi(addr, data);
         }
+        hba.update_line();
     }
 }
 
@@ -1347,6 +1378,7 @@ mod tests {
             }],
             mem.clone(),
             Arc::new(Msis::default()),
+            17,
         );
         dev.hba.write(0x100, 0x1000);
         dev.hba.write(0x108, 0x2000);
@@ -1368,12 +1400,15 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Msis(Mutex<Vec<(u64, u32)>>);
+    struct Msis(Mutex<Vec<(u64, u32)>>, Mutex<Vec<bool>>);
     impl InterruptSink for Msis {
         fn msi(&self, a: u64, d: u32) {
             self.0.lock().unwrap().push((a, d));
         }
-        fn set_gsi(&self, _: u32, _: bool) {}
+        fn set_gsi(&self, gsi: u32, level: bool) {
+            assert_eq!(gsi, 17);
+            self.1.lock().unwrap().push(level);
+        }
     }
 
     #[derive(Default)]
@@ -1440,7 +1475,7 @@ mod tests {
             let mem = Arc::new(TestMemory::new(1 << 20));
             let msis = Arc::new(Msis::default());
             let drive = Drive { kind, backend: Arc::new(Ram(Mutex::new(data))), serial: "T1".into() };
-            let mut dev = Ahci::new(vec![drive], mem.clone(), msis.clone());
+            let mut dev = Ahci::new(vec![drive], mem.clone(), msis.clone(), 17);
             dev.config_write(0x84, &0xFEE0_0000u32.to_le_bytes());
             dev.config_write(0x8C, &0x41u16.to_le_bytes());
             dev.config_write(0x82, &0x81u16.to_le_bytes());
@@ -1557,6 +1592,28 @@ mod tests {
     }
 
     #[test]
+    fn without_msi_the_line_follows_the_status() {
+        let mut r = Rig::new(DriveKind::Disk { read_only: false }, vec![0; 4096]);
+        r.dev.config_write(0x82, &0x80u16.to_le_bytes());
+        let line = |r: &Rig| r.msis.1.lock().unwrap().clone();
+        assert!(line(&r).is_empty());
+        r.dev.hba.lock().ports[0].is = IS_DHRS;
+        r.w(PORT + 0x14, IS_DHRS);
+        assert_eq!(line(&r), [true]);
+        // Clearing only the controller's bit is not enough while the port has a cause.
+        r.w(8, 1);
+        assert_eq!(line(&r), [true]);
+        r.w(PORT + 0x10, IS_DHRS);
+        r.w(8, 1);
+        assert_eq!(line(&r), [true, false]);
+        r.dev.hba.lock().ports[0].is = IS_DHRS;
+        r.w(PORT + 0x14, IS_DHRS);
+        r.dev.config_write(0x82, &0x81u16.to_le_bytes());
+        assert_eq!(line(&r), [true, false, true, false]);
+        assert!(r.msis.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn msi_sink_runs_after_hba_unlock() {
         let sink = Arc::new(LockCheckingMsis::default());
         let dev = Ahci::new(
@@ -1567,6 +1624,7 @@ mod tests {
             }],
             Arc::new(TestMemory::new(4096)),
             sink.clone(),
+            17,
         );
         *sink.0.lock().unwrap() = Some(Arc::downgrade(&dev.hba));
         let mut dev = dev;

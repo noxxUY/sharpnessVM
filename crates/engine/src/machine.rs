@@ -136,6 +136,7 @@ fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn 
             sound: cfg.sound.then_some(vmm::SoundTarget::Speakers),
             setup: SetupConfig {
                 nested: cfg.virtualization && host.can_virtualize,
+                mac: false,
                 serial: cfg.serial,
                 clock_offset: cfg.clock.offset_s + if cfg.clock.local { host.utc_offset } else { 0 },
                 channel: Some((setup::encode(vm, host)?, Box::new(on_save))),

@@ -449,12 +449,21 @@ impl Device for I8042Port {
 
 /// Host-side handle to inject keyboard and mouse events.
 #[derive(Clone)]
-pub struct Ps2Input(Arc<Mutex<I8042>>);
+pub struct Ps2Input(Arc<Mutex<I8042>>, Option<crate::xhci::UsbKeyboard>);
 
 impl Ps2Input {
+    /// Sends the keys to this keyboard too: the firmware reads the PS/2 one, and the guest may only have a driver for
+    /// the other.
+    pub fn with_keyboard(self, keyboard: crate::xhci::UsbKeyboard) -> Self {
+        Self(self.0, Some(keyboard))
+    }
+
     /// A key by its PC/XT (set 1) scancode: `code` is the make code, `extended` adds the `E0` prefix.
     pub fn key(&self, code: u8, extended: bool, pressed: bool) {
         self.0.lock().unwrap().key(code, extended, pressed);
+        if let Some(k) = &self.1 {
+            k.key(code, extended, pressed);
+        }
     }
 
     /// Relative mouse motion; `dy` positive = down. `buttons`: bit 0 left, 1 right, 2 middle.
@@ -471,7 +480,7 @@ pub fn controller(
     let dev = Arc::new(Mutex::new(I8042::new(irq, on_reset)));
     let data: SharedDevice = Arc::new(Mutex::new(I8042Port { dev: dev.clone(), port: DATA_PORT }));
     let status: SharedDevice = Arc::new(Mutex::new(I8042Port { dev: dev.clone(), port: STATUS_PORT }));
-    (Ps2Input(dev), data, status)
+    (Ps2Input(dev, None), data, status)
 }
 
 #[cfg(test)]

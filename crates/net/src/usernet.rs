@@ -443,6 +443,14 @@ impl UserNet {
             return;
         }
         if u16::from_be_bytes([frame[12], frame[13]]) != frames::ETHERTYPE_IPV4 {
+            // Nobody else is on this network: a guest that asks whether its own address is taken must hear nothing
+            // (macOS gives the address up).
+            if let Some(&[0x08, 0x06, .., a, b, c, d]) = frame.get(12..42) {
+                let asked = Ipv4Addr::new(a, b, c, d);
+                if self.in_guest_subnet(asked) && !self.routable(asked) {
+                    return;
+                }
+            }
             // ARP is answered by smoltcp (proxy ARP via any-IP); anything else is dropped there.
             self.device.incoming.push_back(frame);
             return;

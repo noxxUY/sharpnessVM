@@ -1,7 +1,8 @@
 //! USB 3 host controller (xHCI 1.0) with one device plugged in for good: an absolute-pointer "tablet" (USB HID).
 //!
 //! It is the pointer of guests without virtio drivers: Windows has drivers for both ends in the box. Everything runs
-//! on the thread that rings a doorbell or injects input. One interrupter, MSI only.
+//! on the thread that rings a doorbell or injects input. Four interrupters (macOS asks
+//! for three) that share one MSI message.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -10,6 +11,7 @@ use std::time::Instant;
 use crate::bus::{from_u64, to_u64};
 use crate::irq::InterruptSink;
 use crate::mem::{GuestMemoryAccess, GuestMemoryExt, barrier};
+use crate::usb_keyboard::{self, Keyboard};
 use crate::pci::{BarSpec, PciFunction, PciIds};
 
 const BAR_SIZE: u64 = 0x4000;
@@ -23,6 +25,7 @@ const RUNTIME: u64 = 0x1000;
 const INTERRUPTER: u64 = RUNTIME + 0x20;
 const DOORBELLS: u64 = 0x2000;
 
+const INTERRUPTERS: usize = 4;
 const MAX_SLOTS: usize = 8;
 /// Port 1 is USB 2 and holds the tablet, port 2 is USB 3 and stays empty.
 const PORT_COUNT: usize = 2;
@@ -93,9 +96,11 @@ const SLOT_DEFAULT: u32 = 1;
 const SLOT_ADDRESSED: u32 = 2;
 const SLOT_CONFIGURED: u32 = 3;
 
-/// Endpoint contexts by "device context index": the control endpoint and the tablet's interrupt endpoint.
+/// Endpoint contexts by "device context index": the control endpoint and the interrupt endpoints of the tablet
+/// and of the keyboard.
 const DCI_CONTROL: usize = 1;
 const DCI_REPORTS: usize = 3;
+const DCI_KEYS: usize = 5;
 
 /// A ring that never ends would keep a vCPU thread busy forever; this is far above what drivers queue.
 const MAX_TRBS: usize = 4096;
@@ -127,6 +132,25 @@ struct Msi {
     data: u32,
 }
 
+/// An event ring and its interrupt.
+struct Interrupter {
+    iman: u32,
+    imod: u32,
+    erstsz: u32,
+    erstba: u64,
+    erdp: u64,
+    /// Where the next event goes: segment, entry, cycle.
+    enqueue: (u32, u32, bool),
+    /// Events that did not fit in the guest's ring.
+    waiting: VecDeque<Trb>,
+}
+
+impl Default for Interrupter {
+    fn default() -> Self {
+        Interrupter { iman: 0, imod: 4000, erstsz: 0, erstba: 0, erdp: 0, enqueue: (0, 0, true), waiting: VecDeque::new() }
+    }
+}
+
 struct State {
     msi: Msi,
     cmd: u32,
@@ -138,15 +162,7 @@ struct State {
     dcbaap: u64,
     config: u32,
     ports: [u32; PORT_COUNT],
-    iman: u32,
-    imod: u32,
-    erstsz: u32,
-    erstba: u64,
-    erdp: u64,
-    /// Where the next event goes: segment, entry, cycle.
-    enqueue: (u32, u32, bool),
-    /// Events that did not fit in the guest's ring.
-    waiting: VecDeque<Trb>,
+    interrupters: [Interrupter; INTERRUPTERS],
     slots: [Slot; MAX_SLOTS + 1],
     tablet: Tablet,
 }
@@ -167,13 +183,7 @@ impl State {
             dcbaap: 0,
             config: 0,
             ports: std::array::from_fn(port_after_reset),
-            iman: 0,
-            imod: 4000,
-            erstsz: 0,
-            erstba: 0,
-            erdp: 0,
-            enqueue: (0, 0, true),
-            waiting: VecDeque::new(),
+            interrupters: Default::default(),
             slots: Default::default(),
             tablet: Tablet::default(),
         }
@@ -194,16 +204,39 @@ pub struct Xhci(Arc<Controller>);
 #[derive(Clone)]
 pub struct UsbTablet(Arc<Controller>);
 
+/// The keyboard on the same device, see [`tablet_with_keyboard`].
+#[derive(Clone)]
+pub struct UsbKeyboard(Arc<Controller>);
+
 pub fn tablet(mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>) -> (Xhci, UsbTablet) {
     let c = Arc::new(Controller { state: Mutex::new(State::new()), mem, irq, start: Instant::now() });
     (Xhci(c.clone()), UsbTablet(c))
+}
+
+/// The tablet is also a keyboard. Not for guests that read the PS/2 one: every key would arrive twice.
+pub fn tablet_with_keyboard(mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>) -> (Xhci, UsbTablet, UsbKeyboard) {
+    let (function, tablet) = tablet(mem, irq);
+    tablet.0.lock().tablet.keyboard = Some(Keyboard::default());
+    let keyboard = UsbKeyboard(tablet.0.clone());
+    (function, tablet, keyboard)
+}
+
+impl UsbKeyboard {
+    /// Same contract as [`crate::i8042::Ps2Input::key`].
+    pub fn key(&self, code: u8, extended: bool, pressed: bool) {
+        let mut s = self.0.lock();
+        if let Some(k) = &mut s.tablet.keyboard {
+            k.key(code, extended, pressed);
+        }
+        self.0.send_reports(&mut s, DCI_KEYS);
+    }
 }
 
 impl UsbTablet {
     fn input(&self, change: impl FnOnce(&mut Tablet)) {
         let mut s = self.0.lock();
         change(&mut s.tablet);
-        self.0.send_reports(&mut s);
+        self.0.send_reports(&mut s, DCI_REPORTS);
     }
     /// Same contract as [`crate::virtio::input::PointerInput`].
     pub fn abs(&self, x: u32, y: u32) {
@@ -251,42 +284,45 @@ impl Controller {
         None
     }
 
-    fn segment(&self, s: &State, index: u32) -> Option<(u64, u32)> {
-        let entry = (s.erstba & !0x3F) + u64::from(index) * 16;
+    fn segment(&self, i: &Interrupter, index: u32) -> Option<(u64, u32)> {
+        let entry = (i.erstba & !0x3F) + u64::from(index) * 16;
         let size = self.mem.read_u32(entry + 8).ok()? & 0xFFFF;
         (size != 0).then_some((self.mem.read_u64(entry).ok()? & !0x3F, size))
     }
 
     /// Address where the next event goes.
-    fn enqueue_address(&self, s: &State) -> Option<u64> {
-        Some(self.segment(s, s.enqueue.0)?.0 + u64::from(s.enqueue.1) * 16)
+    fn enqueue_address(&self, i: &Interrupter) -> Option<u64> {
+        Some(self.segment(i, i.enqueue.0)?.0 + u64::from(i.enqueue.1) * 16)
     }
 
-    fn event(&self, s: &mut State, event: Trb) {
+    /// `target`: the interrupter that reports it. Commands and ports always use the first one.
+    fn event(&self, s: &mut State, target: usize, event: Trb) {
         // Only a driver that never takes its events gets here.
-        if s.waiting.len() < 2 * MAX_TRBS {
-            s.waiting.push_back(event);
+        let waiting = &mut s.interrupters[target].waiting;
+        if waiting.len() < 2 * MAX_TRBS {
+            waiting.push_back(event);
         }
-        self.flush_events(s);
+        self.flush_events(s, target);
     }
 
-    fn flush_events(&self, s: &mut State) {
+    fn flush_events(&self, s: &mut State, target: usize) {
         let mut posted = false;
-        while let Some(&(param, status, control)) = s.waiting.front() {
-            if s.erstsz == 0 {
+        let i = &mut s.interrupters[target];
+        while let Some(&(param, status, control)) = i.waiting.front() {
+            if i.erstsz == 0 {
                 break;
             }
-            let (segment, entry, cycle) = s.enqueue;
-            let Some((base, size)) = self.segment(s, segment) else { break };
+            let (segment, entry, cycle) = i.enqueue;
+            let Some((base, size)) = self.segment(i, segment) else { break };
             let next = if entry + 1 < size {
                 (segment, entry + 1, cycle)
-            } else if segment + 1 < s.erstsz {
+            } else if segment + 1 < i.erstsz {
                 (segment + 1, 0, cycle)
             } else {
                 (0, 0, !cycle)
             };
-            let Some((next_base, _)) = self.segment(s, next.0) else { break };
-            if next_base + u64::from(next.1) * 16 == s.erdp & !0xF {
+            let Some((next_base, _)) = self.segment(i, next.0) else { break };
+            if next_base + u64::from(next.1) * 16 == i.erdp & !0xF {
                 break; // full: goes on when the driver moves ERDP
             }
             let at = base + u64::from(entry) * 16;
@@ -296,25 +332,34 @@ impl Controller {
                 log::warn!("xhci: event ring outside guest memory");
                 break;
             }
-            s.enqueue = next;
-            s.waiting.pop_front();
+            i.enqueue = next;
+            i.waiting.pop_front();
             posted = true;
         }
         if posted {
-            self.raise(s);
+            self.raise(s, target);
         }
     }
 
-    fn raise(&self, s: &mut State) {
-        s.iman |= IMAN_IP;
+    fn raise(&self, s: &mut State, target: usize) {
+        s.interrupters[target].iman |= IMAN_IP;
         s.sts |= STS_EINT;
         self.deliver(s);
     }
 
     fn deliver(&self, s: &mut State) {
-        if s.iman & (IMAN_IP | IMAN_IE) == IMAN_IP | IMAN_IE && s.cmd & CMD_INTE != 0 && s.erdp & ERDP_EHB == 0 && s.msi.enabled {
-            s.erdp |= ERDP_EHB;
-            s.iman &= !IMAN_IP; // a message interrupt clears it
+        if s.cmd & CMD_INTE == 0 || !s.msi.enabled {
+            return;
+        }
+        let mut send = false;
+        for i in &mut s.interrupters {
+            if i.iman & (IMAN_IP | IMAN_IE) == IMAN_IP | IMAN_IE && i.erdp & ERDP_EHB == 0 {
+                i.erdp |= ERDP_EHB;
+                i.iman &= !IMAN_IP; // a message interrupt clears it
+                send = true;
+            }
+        }
+        if send {
             self.irq.msi(s.msi.addr, s.msi.data);
         }
     }
@@ -322,7 +367,7 @@ impl Controller {
     fn port_event(&self, s: &mut State, port: usize) {
         s.sts |= STS_PCD;
         if s.cmd & CMD_RUN != 0 {
-            self.event(s, ((port as u64 + 1) << 24, CC_SUCCESS << 24, EV_PORT << 10));
+            self.event(s, 0, ((port as u64 + 1) << 24, CC_SUCCESS << 24, EV_PORT << 10));
         }
     }
 
@@ -332,7 +377,7 @@ impl Controller {
         let s = self.lock();
         match offset {
             0x00 => 0x0100 << 16 | OPERATIONAL as u32,
-            0x04 => (PORT_COUNT as u32) << 24 | 1 << 8 | MAX_SLOTS as u32,
+            0x04 => (PORT_COUNT as u32) << 24 | (INTERRUPTERS as u32) << 8 | MAX_SLOTS as u32,
             0x08 => 4 << 4, // up to 16 event ring segments, no scratchpad
             0x10 => ((EXTENDED_CAPS / 4) as u32) << 16 | 1, // 64-bit addresses, 32-byte contexts
             0x14 => DOORBELLS as u32,
@@ -354,16 +399,20 @@ impl Controller {
             _ if (PORTS..PORTS + 16 * PORT_COUNT as u64).contains(&offset) && offset % 16 == 0 => {
                 s.ports[((offset - PORTS) / 16) as usize]
             }
-            _ => match offset.wrapping_sub(INTERRUPTER) {
-                0x00 => s.iman,
-                0x04 => s.imod,
-                0x08 => s.erstsz,
-                0x10 => s.erstba as u32,
-                0x14 => (s.erstba >> 32) as u32,
-                0x18 => s.erdp as u32,
-                0x1C => (s.erdp >> 32) as u32,
-                _ => 0,
-            },
+            _ => {
+                let Some((index, register)) = interrupter_register(offset) else { return 0 };
+                let i = &s.interrupters[index];
+                match register {
+                    0x00 => i.iman,
+                    0x04 => i.imod,
+                    0x08 => i.erstsz,
+                    0x10 => i.erstba as u32,
+                    0x14 => (i.erstba >> 32) as u32,
+                    0x18 => i.erdp as u32,
+                    0x1C => (i.erdp >> 32) as u32,
+                    _ => 0,
+                }
+            }
         }
     }
 
@@ -376,7 +425,8 @@ impl Controller {
             0x40 => {
                 if v & CMD_RESET != 0 {
                     let msi = std::mem::take(&mut s.msi);
-                    *s = State { msi, ..State::new() };
+                    let keyboard = s.tablet.keyboard.as_ref().map(|_| Keyboard::default());
+                    *s = State { msi, tablet: Tablet { keyboard, ..Tablet::default() }, ..State::new() };
                     return;
                 }
                 let started = s.cmd & CMD_RUN == 0 && v & CMD_RUN != 0;
@@ -418,44 +468,49 @@ impl Controller {
                     match ((offset - DOORBELLS) / 4, v as usize & 0xFF) {
                         (0, _) => self.run_commands(s),
                         (slot, DCI_CONTROL) => self.run_control(s, slot as usize),
-                        (_, DCI_REPORTS) => self.send_reports(s),
+                        (_, dci @ (DCI_REPORTS | DCI_KEYS)) => self.send_reports(s, dci),
                         _ => {}
                     }
                 }
             }
-            _ => match offset.wrapping_sub(INTERRUPTER) {
-                0x00 => {
-                    s.iman = v & IMAN_IE | s.iman & !v & IMAN_IP;
-                    self.deliver(s);
+            _ => {
+                let Some((index, register)) = interrupter_register(offset) else { return };
+                let i = &mut s.interrupters[index];
+                match register {
+                    0x00 => {
+                        i.iman = v & IMAN_IE | i.iman & !v & IMAN_IP;
+                        self.deliver(s);
+                    }
+                    0x04 => i.imod = v,
+                    0x08 => i.erstsz = (v & 0xFFFF).min(16),
+                    0x10 | 0x14 => {
+                        i.erstba = if register == 0x10 { low(i.erstba) & !0x3F } else { high(i.erstba) };
+                        i.enqueue = (0, 0, true);
+                    }
+                    0x18 => {
+                        let busy = i.erdp & ERDP_EHB & !u64::from(v);
+                        i.erdp = low(i.erdp) & !ERDP_EHB | busy;
+                        self.dequeue_moved(s, index);
+                    }
+                    0x1C => {
+                        i.erdp = high(i.erdp);
+                        self.dequeue_moved(s, index);
+                    }
+                    _ => {}
                 }
-                0x04 => s.imod = v,
-                0x08 => s.erstsz = (v & 0xFFFF).min(16),
-                o @ (0x10 | 0x14) => {
-                    s.erstba = if o == 0x10 { low(s.erstba) & !0x3F } else { high(s.erstba) };
-                    s.enqueue = (0, 0, true);
-                }
-                0x18 => {
-                    let busy = s.erdp & ERDP_EHB & !u64::from(v);
-                    s.erdp = low(s.erdp) & !ERDP_EHB | busy;
-                    self.dequeue_moved(s);
-                }
-                0x1C => {
-                    s.erdp = high(s.erdp);
-                    self.dequeue_moved(s);
-                }
-                _ => {}
-            },
+            }
         }
     }
 
     /// The driver consumed events: there may be room for more, or some it has not seen yet.
-    fn dequeue_moved(&self, s: &mut State) {
+    fn dequeue_moved(&self, s: &mut State, index: usize) {
         if s.cmd & CMD_RUN == 0 {
             return;
         }
-        self.flush_events(s);
-        if s.erdp & ERDP_EHB == 0 && self.enqueue_address(s).is_some_and(|a| a != s.erdp & !0xF) {
-            self.raise(s);
+        self.flush_events(s, index);
+        let i = &s.interrupters[index];
+        if i.erdp & ERDP_EHB == 0 && self.enqueue_address(i).is_some_and(|a| a != i.erdp & !0xF) {
+            self.raise(s, index);
         }
     }
 
@@ -513,7 +568,7 @@ impl Controller {
                     CC_TRB_ERROR
                 }
             };
-            self.event(s, (at, code << 24, EV_COMMAND << 10 | (slot as u32) << 24));
+            self.event(s, 0, (at, code << 24, EV_COMMAND << 10 | (slot as u32) << 24));
         }
     }
 
@@ -612,7 +667,7 @@ impl Controller {
                 self.set_endpoint(s, slot, dci, EP_STOPPED)?;
                 if let Some((at, (_, length, _))) = armed {
                     let status = CC_STOPPED << 24 | length & 0x1_FFFF;
-                    self.event(s, (at, status, transfer_control(slot, dci)));
+                    self.event(s, target(length), (at, status, transfer_control(slot, dci)));
                 }
             }
             16 if matches!(s.slots[slot].endpoints[dci].state, EP_STOPPED | 4) => {
@@ -682,12 +737,12 @@ impl Controller {
             if answer.is_none() && matches!(trb_type(control), TRB_DATA | TRB_NORMAL | TRB_STATUS) {
                 s.slots[slot].endpoints[DCI_CONTROL].ring = before;
                 self.set_endpoint(s, slot, DCI_CONTROL, EP_HALTED);
-                self.event(s, (at, CC_STALL << 24 | length, transfer_control(slot, DCI_CONTROL)));
+                self.event(s, target(status), (at, CC_STALL << 24 | length, transfer_control(slot, DCI_CONTROL)));
                 return;
             }
             if !reported && (control & TRB_IOC != 0 || short && control & TRB_ISP != 0) {
                 let code = if short { CC_SHORT_PACKET } else { CC_SUCCESS } << 24;
-                self.event(s, if trb_type(control) == TRB_EVENT_DATA {
+                self.event(s, target(status), if trb_type(control) == TRB_EVENT_DATA {
                     (param, code | event_length, transfer_control(slot, DCI_CONTROL) | 1 << 2)
                 } else {
                     (at, code | left, transfer_control(slot, DCI_CONTROL))
@@ -701,14 +756,14 @@ impl Controller {
         }
     }
 
-    /// Hands queued tablet reports to the transfers the driver has waiting.
-    fn send_reports(&self, s: &mut State) {
+    /// Hands queued reports of the tablet or the keyboard to the transfers the driver has waiting.
+    fn send_reports(&self, s: &mut State, dci: usize) {
         if s.cmd & CMD_RUN == 0 {
             return;
         }
-        let Some(slot) = (1..=MAX_SLOTS).find(|&i| s.slots[i].endpoints[DCI_REPORTS].state != EP_DISABLED) else { return };
-        let Some(mut ring) = self.ready(s, slot, DCI_REPORTS) else { return };
-        while let Some(report) = s.tablet.reports.front().map(Report::bytes) {
+        let Some(slot) = (1..=MAX_SLOTS).find(|&i| s.slots[i].endpoints[dci].state != EP_DISABLED) else { return };
+        let Some(mut ring) = self.ready(s, slot, dci) else { return };
+        while let Some(report) = s.tablet.next_report(dci) {
             let (mut sent, mut short, mut reported) = (0usize, false, false);
             // Bounded: the links of a broken ring can make a chain without end.
             for _ in 0..MAX_TRBS {
@@ -726,10 +781,10 @@ impl Controller {
                 }
                 if !reported && (control & TRB_IOC != 0 || short && control & TRB_ISP != 0) {
                     let code = if short { CC_SHORT_PACKET } else { CC_SUCCESS } << 24;
-                    self.event(s, if trb_type(control) == TRB_EVENT_DATA {
-                        (param, code | sent as u32, transfer_control(slot, DCI_REPORTS) | 1 << 2)
+                    self.event(s, target(status), if trb_type(control) == TRB_EVENT_DATA {
+                        (param, code | sent as u32, transfer_control(slot, dci) | 1 << 2)
                     } else {
-                        (at, code | left, transfer_control(slot, DCI_REPORTS))
+                        (at, code | left, transfer_control(slot, dci))
                     });
                     reported = true;
                 }
@@ -737,10 +792,22 @@ impl Controller {
                     break;
                 }
             }
-            s.slots[slot].endpoints[DCI_REPORTS].ring = ring;
-            s.tablet.reports.pop_front();
+            s.slots[slot].endpoints[dci].ring = ring;
+            s.tablet.report_taken(dci);
         }
     }
+}
+
+/// Which interrupter a register belongs to, and its offset there.
+fn interrupter_register(offset: u64) -> Option<(usize, u64)> {
+    let at = offset.checked_sub(INTERRUPTER)?;
+    let index = (at / 32) as usize;
+    (index < INTERRUPTERS).then_some((index, at % 32))
+}
+
+/// The interrupter a transfer asks to be reported on.
+fn target(status: u32) -> usize {
+    ((status >> 22) as usize).min(INTERRUPTERS - 1)
 }
 
 fn trb_type(control: u32) -> u32 {
@@ -780,6 +847,7 @@ struct Tablet {
     configuration: u8,
     idle: u8,
     protocol: u8,
+    keyboard: Option<Keyboard>,
 }
 
 /// Three buttons, X and Y in 0..=32767, wheel.
@@ -799,11 +867,19 @@ const DEVICE_DESCRIPTOR: [u8; 18] = [18, 1, 0x10, 0x01, 0, 0, 0, 64, 0x09, 0x12,
 
 const HID_DESCRIPTOR: [u8; 9] = [9, 0x21, 0x11, 0x01, 0, 1, 0x22, REPORT_DESCRIPTOR.len() as u8, 0];
 
-fn configuration_descriptor() -> Vec<u8> {
-    let mut d = vec![9, 2, 34, 0, 1, 1, 0, 0xC0, 0]; // one interface, self powered
+const KEYBOARD_HID_DESCRIPTOR: [u8; 9] = [9, 0x21, 0x11, 0x01, 0, 1, 0x22, usb_keyboard::REPORT_DESCRIPTOR.len() as u8, 0];
+
+fn configuration_descriptor(keyboard: bool) -> Vec<u8> {
+    let (length, interfaces) = if keyboard { (59, 2) } else { (34, 1) };
+    let mut d = vec![9, 2, length, 0, interfaces, 1, 0, 0xC0, 0]; // self powered
     d.extend([9, 4, 0, 0, 1, 3, 0, 0, 0]); // HID, no boot protocol
     d.extend(HID_DESCRIPTOR);
     d.extend([7, 5, 0x81, 3, 8, 0, 4]); // interrupt IN, 8 bytes, every 4 ms
+    if keyboard {
+        d.extend([9, 4, 1, 0, 1, 3, 1, 1, 0]); // HID, boot protocol, keyboard
+        d.extend(KEYBOARD_HID_DESCRIPTOR);
+        d.extend([7, 5, 0x82, 3, 8, 0, 4]);
+    }
     d
 }
 
@@ -821,6 +897,20 @@ fn string_descriptor(index: u8) -> Option<Vec<u8>> {
 }
 
 impl Tablet {
+    fn next_report(&self, dci: usize) -> Option<Vec<u8>> {
+        match &self.keyboard {
+            Some(k) if dci == DCI_KEYS => k.reports.front().map(|r| r.to_vec()),
+            _ => self.reports.front().map(|r| r.bytes().to_vec()),
+        }
+    }
+
+    fn report_taken(&mut self, dci: usize) {
+        match &mut self.keyboard {
+            Some(k) if dci == DCI_KEYS => drop(k.reports.pop_front()),
+            _ => drop(self.reports.pop_front()),
+        }
+    }
+
     fn push(&mut self, motion: bool) {
         self.now.motion = motion;
         let queued = self.reports.len();
@@ -861,12 +951,23 @@ impl Tablet {
 
     /// Answers a request on the control endpoint; `None` = stall.
     fn control(&mut self, setup: [u8; 8]) -> Option<Vec<u8>> {
-        let [kind, request, value_low, value_high, _, _, length_low, length_high] = setup;
+        let [kind, request, value_low, value_high, index, _, length_low, length_high] = setup;
+        // The keyboard, if the request is for its interface.
+        let keyboard = self.keyboard.as_ref().filter(|_| index == 1);
         let mut data = match (kind, request) {
             (0x80, 6) => match value_high {
-                1 => DEVICE_DESCRIPTOR.to_vec(),
-                2 if value_low == 0 => configuration_descriptor(),
+                1 => {
+                    let mut d = DEVICE_DESCRIPTOR;
+                    d[10] = if self.keyboard.is_some() { 2 } else { 1 }; // another product
+                    d.to_vec()
+                }
+                2 if value_low == 0 => configuration_descriptor(self.keyboard.is_some()),
                 3 => string_descriptor(value_low)?,
+                _ => return None,
+            },
+            (0x81, 6) if keyboard.is_some() => match value_high {
+                0x21 => KEYBOARD_HID_DESCRIPTOR.to_vec(),
+                0x22 => usb_keyboard::REPORT_DESCRIPTOR.to_vec(),
                 _ => return None,
             },
             (0x81, 6) => match value_high {
@@ -881,11 +982,14 @@ impl Tablet {
             (0x00, 9) => {
                 self.configuration = value_low;
                 self.reports.clear(); // whatever happened before the driver came up is stale
+                if let Some(k) = &mut self.keyboard {
+                    k.reports.clear();
+                }
                 vec![]
             }
             // Set address and interface, clear and set feature: nothing to do.
             (0x00, 5) | (0x01, 11) | (0x00..=0x02, 1 | 3) => vec![],
-            (0xA1, 1) => self.now.bytes().to_vec(),
+            (0xA1, 1) => keyboard.map_or(self.now.bytes().to_vec(), |k| k.now.to_vec()),
             (0xA1, 2) => vec![self.idle],
             (0xA1, 3) => vec![self.protocol],
             (0x21, 9) => vec![],
@@ -1180,6 +1284,59 @@ mod tests {
         r.tablet.buttons(1);
         r.w(DOORBELLS + 4, DCI_REPORTS as u32);
         assert_eq!(r.tablet.pending(), 0);
+    }
+
+    #[test]
+    fn the_keyboard_is_a_second_interface() {
+        const KEYS: u64 = 0x6800;
+        let mut r = Rig::new();
+        assert_eq!(configuration_descriptor(false).len(), 34);
+        let configuration = configuration_descriptor(true);
+        assert_eq!((configuration.len(), configuration[2]), (59, 59));
+        let keyboard = UsbKeyboard(r.dev.0.clone());
+        r.dev.0.lock().tablet.keyboard = Some(Keyboard::default());
+        r.enumerate();
+        assert_eq!(r.get([0x81, 6, 0, 0x22, 1, 0, 63, 0]).1, usb_keyboard::REPORT_DESCRIPTOR);
+        assert_eq!(r.get([0x81, 6, 0, 0x22, 0, 0, 72, 0]).1, REPORT_DESCRIPTOR);
+        r.configure();
+        // Its endpoint, added by a second "configure endpoint".
+        r.mem.write_u32(INPUT + 4, 0b10_0001).unwrap();
+        r.mem.write_u32(INPUT + 0x20, 5 << 27 | 1 << 20).unwrap();
+        r.mem.write_u32(INPUT + 0xC4, 8 << 16 | 7 << 3).unwrap();
+        r.mem.write_bytes(INPUT + 0xC8, &(KEYS | 1).to_le_bytes()).unwrap();
+        assert_eq!(r.command(12, INPUT, 1 << 24), (CC_SUCCESS, 1));
+        r.put(KEYS, DATA, 8, TRB_NORMAL << 10 | TRB_IOC | TRB_ISP | 1);
+        r.w(DOORBELLS + 4, DCI_KEYS as u32);
+        keyboard.key(0x1E, false, true);
+        assert_eq!(r.event().unwrap(), (EV_TRANSFER, CC_SUCCESS, 0, KEYS, 1));
+        let mut report = [0; 8];
+        r.mem.read_bytes(DATA, &mut report).unwrap();
+        assert_eq!(report, [0, 0, 4, 0, 0, 0, 0, 0]);
+        r.w(0x40, CMD_RESET);
+        assert!(r.dev.0.lock().tablet.keyboard.is_some());
+    }
+
+    #[test]
+    fn transfers_choose_their_interrupter() {
+        let mut r = Rig::new();
+        r.enumerate();
+        r.configure();
+        const SECOND: u64 = 0x8000;
+        let second = INTERRUPTER + 2 * 32;
+        r.mem.write_bytes(0x940, &SECOND.to_le_bytes()).unwrap();
+        r.mem.write_u32(0x948, EVENT_RING_SIZE as u32).unwrap();
+        r.w(second + 8, 1);
+        r.w64(second + 0x18, SECOND);
+        r.w64(second + 0x10, 0x940);
+        r.w(second, IMAN_IE);
+        r.put(REPORTS, DATA, 2 << 22 | 8, TRB_NORMAL << 10 | TRB_IOC | TRB_ISP | 1);
+        r.w(DOORBELLS + 4, DCI_REPORTS as u32);
+        let before = *r.msis.0.lock().unwrap();
+        r.tablet.buttons(1);
+        assert_eq!(*r.msis.0.lock().unwrap(), before + 1);
+        assert!(r.event().is_none());
+        assert_eq!(r.mem.read_u64(SECOND).unwrap(), REPORTS);
+        assert_eq!(r.r(second + 0x18) as u64 & ERDP_EHB, ERDP_EHB);
     }
 
     #[test]

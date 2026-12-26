@@ -106,6 +106,16 @@ pub fn device(n: &str, body: &[u8]) -> Vec<u8> {
     package(&[0x5B, 0x82], &name(n), body)
 }
 /// `Name (n, value)` where `value` is an already encoded data object.
+/// `Processor (n, id, 0, 0) {}`: how processors were declared before ACPI 6.
+pub fn processor(n: &str, id: u8) -> Vec<u8> {
+    let mut body = name(n);
+    body.extend([id, 0, 0, 0, 0, 0]);
+    let mut v = alloc::vec![0x5B, 0x83];
+    v.extend(pkg_length(body.len()));
+    v.extend(body);
+    v
+}
+
 pub fn name_obj(n: &str, value: &[u8]) -> Vec<u8> {
     let mut out = alloc::vec![0x08];
     out.extend(name(n));

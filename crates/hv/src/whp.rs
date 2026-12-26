@@ -8,7 +8,8 @@ use std::sync::Arc;
 use iced_x86::Register;
 use windows::Win32::System::Hypervisor::*;
 
-use crate::mmio::{self, MmioOp, Source};
+use crate::mac_cpu;
+use crate::mmio::{self, Alu, MmioOp, Source, Target};
 use crate::{Doorbell, Error, Exit, Hypervisor, Interrupt, MemFlags, Regs, Result, Vcpu, VcpuKicker, Vm, VmConfig};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
@@ -26,7 +27,7 @@ pub struct Whp;
 impl Whp {
     /// Whether this PC lets a guest run virtual machines of its own. Setting it up is the only way to know.
     pub fn can_nest(&self) -> bool {
-        self.create_vm(&VmConfig { cpu_count: 1, enlightenments: false, nested: true }).is_ok()
+        self.create_vm(&VmConfig { cpu_count: 1, enlightenments: false, nested: true, mac_cpu: false }).is_ok()
     }
 
     /// Checks that the Windows Hypervisor Platform feature is enabled.
@@ -82,22 +83,37 @@ impl Hypervisor for Whp {
         if config.enlightenments {
             enable_enlightenments(handle);
         }
-        let topology = one_package(config.cpu_count);
+        let topology = if config.mac_cpu { Vec::new() } else { one_package(config.cpu_count) };
         if !topology.is_empty() {
             let size = std::mem::size_of_val(topology.as_slice());
             if let Err(e) = set(WHvPartitionPropertyCodeCpuidResultList2, topology.as_ptr().cast(), size, "set CpuidResultList2") {
                 log::warn!("{e}: every vCPU is its own processor package");
             }
-            // The core number differs per vCPU, which the list above cannot say before the vCPUs exist.
-            let exits = WHV_EXTENDED_VM_EXITS { AsUINT64: 1 }; // CPUID
+        }
+        // Leaves whose answer depends on the vCPU, or on what the host says.
+        let leaves: &[u32] = if config.mac_cpu {
+            &mac_cpu::LEAVES
+        } else if !topology.is_empty() {
+            &[CORE_LEAF]
+        } else {
+            &[]
+        };
+        if !leaves.is_empty() {
+            let exits = WHV_EXTENDED_VM_EXITS { AsUINT64: if config.mac_cpu { CPUID_EXIT | EXCEPTION_EXIT } else { CPUID_EXIT } };
             set(WHvPartitionPropertyCodeExtendedVmExits, (&raw const exits).cast(), size_of_val(&exits), "set ExtendedVmExits")?;
-            let leaves = [CORE_LEAF];
-            set(WHvPartitionPropertyCodeCpuidExitList, leaves.as_ptr().cast(), size_of_val(&leaves), "set CpuidExitList")?;
+            set(WHvPartitionPropertyCodeCpuidExitList, leaves.as_ptr().cast(), size_of_val(leaves) as _, "set CpuidExitList")?;
+        }
+        if config.mac_cpu {
+            let vectors = 1u64 << GENERAL_PROTECTION;
+            set(WHvPartitionPropertyCodeExceptionExitBitmap, (&raw const vectors).cast(), size_of_val(&vectors), "set ExceptionExitBitmap")?;
         }
         // Model-specific MSRs the hypervisor doesn't implement (e.g. AMD HWCR/NB_CFG, which
-        // Linux probes on Zen) read as zero and ignore writes instead of raising #GP.
+        // Linux probes on Zen) read as zero and ignore writes instead of raising #GP. For macOS they fault, and
+        // `handle_exception` answers.
         let msr_action = WHvMsrActionIgnoreWriteReadZero;
-        if let Err(e) = set(
+        if config.mac_cpu {
+            // The default is the fault.
+        } else if let Err(e) = set(
             WHvPartitionPropertyCodeUnimplementedMsrAction,
             &msr_action as *const _ as *const c_void,
             size_of::<WHV_MSR_ACTION>(),
@@ -105,9 +121,22 @@ impl Hypervisor for Whp {
         ) {
             log::debug!("{e} (older Windows build?), unknown MSRs will #GP");
         }
+        let mac_cpu = match config.mac_cpu {
+            true => Some(mac_cpu::MacCpu { cpus: config.cpu_count, tsc_khz: (tsc_frequency()? / 1000) as u32 }),
+            false => None,
+        };
         api("WHvSetupPartition", unsafe { WHvSetupPartition(handle) })?;
-        Ok(WhpVm { partition })
+        Ok(WhpVm { partition, mac_cpu })
     }
+}
+
+/// Hz of the time stamp counter, the same for the host and its guests.
+fn tsc_frequency() -> Result<u64> {
+    let mut cap = WHV_CAPABILITY::default();
+    api("read the processor frequency", unsafe {
+        WHvGetCapability(WHvCapabilityCodeProcessorClockFrequency, (&raw mut cap).cast(), size_of::<WHV_CAPABILITY>() as u32, None)
+    })?;
+    Ok(unsafe { cap.ProcessorClockFrequency })
 }
 
 /// CPUID overrides that make the vCPUs the cores of one processor with a common L3 cache. By default WHP describes
@@ -142,6 +171,11 @@ fn one_package(cpus: u32) -> Vec<WHV_X64_CPUID_RESULT2> {
 /// AMD: APIC ID, core number and threads per core. Answered by [`WhpVcpu::handle_cpuid`].
 const CORE_LEAF: u32 = 0x8000_001E;
 
+/// Bits of WHV_EXTENDED_VM_EXITS.
+const CPUID_EXIT: u64 = 1;
+const EXCEPTION_EXIT: u64 = 1 << 2;
+const GENERAL_PROTECTION: u8 = 13;
+
 struct Partition(WHV_PARTITION_HANDLE);
 
 // WHP partition handles may be used from any thread; per-VP calls are serialized by
@@ -159,6 +193,8 @@ impl Drop for Partition {
 
 pub struct WhpVm {
     partition: Arc<Partition>,
+    /// What its processors look like, if they are the ones for macOS.
+    mac_cpu: Option<mac_cpu::MacCpu>,
 }
 
 impl Vm for WhpVm {
@@ -209,7 +245,7 @@ impl Vm for WhpVm {
 
     fn create_vcpu(&self, index: u32) -> Result<WhpVcpu> {
         api("WHvCreateVirtualProcessor", unsafe { WHvCreateVirtualProcessor(self.partition.0, index, 0) })?;
-        let vcpu = WhpVcpu { partition: self.partition.clone(), index, pending: None };
+        let vcpu = WhpVcpu { partition: self.partition.clone(), index, pending: None, write_back: None, mac_cpu: self.mac_cpu };
         if index == 0 {
             // WHP's initial state uses the legacy alias CS.base = 0xF0000. Use the real
             // architectural reset state so the first fetch is at 0xFFFF_FFF0 (top of the ROM).
@@ -244,12 +280,16 @@ enum PendingRead {
     Mmio { dst: Register, size: u8, sign_extend: bool, next_rip: u64 },
     Copy { size: u8, rep: bool, next_rip: u64 },
     IoString { size: u8, rep: bool, next_rip: u64 },
+    Compute { alu: Alu, other: u64, size: u8, to: Target, gpa: u64, next_rip: u64 },
 }
 
 pub struct WhpVcpu {
     partition: Arc<Partition>,
     index: u32,
     pending: Option<PendingRead>,
+    /// Second half of an instruction that reads and writes the device: address, size and data.
+    write_back: Option<(u64, u8, u64)>,
+    mac_cpu: Option<mac_cpu::MacCpu>,
 }
 
 const GPR_NAMES: [WHV_REGISTER_NAME; 16] = [
@@ -325,15 +365,55 @@ impl WhpVcpu {
 
     fn handle_cpuid(&self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
         let c = unsafe { &ctx.Anonymous.CpuidAccess };
-        // Core number in the low byte, then "threads per core - 1".
-        let ebx = if c.Rax as u32 == CORE_LEAF { u64::from(self.index & 0xFF) } else { c.DefaultResultRbx };
+        let leaf = c.Rax as u32;
+        let mut out = [c.DefaultResultRax, c.DefaultResultRbx, c.DefaultResultRcx, c.DefaultResultRdx].map(|r| r as u32);
+        if let Some(cpu) = &self.mac_cpu {
+            out = cpu.cpuid(leaf, c.Rcx as u32, out, self.index);
+        } else if leaf == CORE_LEAF {
+            // Core number in the low byte, then "threads per core - 1".
+            out[1] = self.index & 0xFF;
+        }
         self.set(&[
-            (WHvX64RegisterRax, c.DefaultResultRax),
-            (WHvX64RegisterRbx, ebx),
-            (WHvX64RegisterRcx, c.DefaultResultRcx),
-            (WHvX64RegisterRdx, c.DefaultResultRdx),
+            (WHvX64RegisterRax, out[0].into()),
+            (WHvX64RegisterRbx, out[1].into()),
+            (WHvX64RegisterRcx, out[2].into()),
+            (WHvX64RegisterRdx, out[3].into()),
             (WHvX64RegisterRip, ctx.VpContext.Rip + (ctx.VpContext._bitfield & 0xF) as u64),
         ])?;
+        Ok(Exit::Canceled)
+    }
+
+    /// macOS expects the model-specific registers of an Intel processor; Hyper-V answers some of them with a fault,
+    /// and which ones depends on the host's processor. Such an access reads a fixed value, or writes nothing.
+    /// Every other fault goes to the guest.
+    fn handle_exception(&self, ctx: &WHV_RUN_VP_EXIT_CONTEXT) -> Result<Exit> {
+        const WRMSR: [u8; 2] = [0x0F, 0x30];
+        const RDMSR: [u8; 2] = [0x0F, 0x32];
+        let e = unsafe { &ctx.Anonymous.VpException };
+        let rip = ctx.VpContext.Rip;
+        if let (GENERAL_PROTECTION, Some(cpu), true) = (e.ExceptionType, &self.mac_cpu, unsafe { ctx.VpContext.Cs.Anonymous.Attributes } & (1 << 13) != 0) {
+            let mut code = [0u8; 2];
+            let in_kernel = unsafe { ctx.VpContext.Cs.Anonymous.Attributes } & 0x60 == 0;
+            if in_kernel && self.guest_memory(rip, &mut code, false).is_ok() && (code == WRMSR || code == RDMSR) {
+                let msr = self.get64(WHvX64RegisterRcx)? as u32;
+                if std::env::var_os("SHARPNESSVM_MSR_LOG").is_some() {
+                    eprintln!("msr {msr:#x} {} at {rip:#x}", if code == RDMSR { "read" } else { "written" });
+                }
+                if code == RDMSR {
+                    let value = cpu.msr(msr);
+                    self.set(&[(WHvX64RegisterRax, value & 0xFFFF_FFFF), (WHvX64RegisterRdx, value >> 32)])?;
+                }
+                self.set(&[(WHvX64RegisterRip, rip + code.len() as u64)])?;
+                return Ok(Exit::Canceled);
+            }
+        }
+        // WHV_X64_PENDING_EXCEPTION_EVENT: pending, type 0 (exception), "deliver the error code", vector, error code.
+        let has_code = unsafe { e.ExceptionInfo.AsUINT32 } & 1;
+        let low = 1 | u64::from(has_code) << 8 | u64::from(e.ExceptionType) << 16 | u64::from(e.ErrorCode) << 32;
+        let event = Regs16([WHV_REGISTER_VALUE { Reg128: WHV_UINT128 { Anonymous: WHV_UINT128_0 { Low64: low, High64: e.ExceptionParameter } } }]);
+        api("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(self.partition.0, self.index, &WHvRegisterPendingEvent, 1, event.0.as_ptr())
+        })?;
         Ok(Exit::Canceled)
     }
 
@@ -494,6 +574,14 @@ impl WhpVcpu {
                 self.pending = Some(PendingRead::Mmio { dst, size, sign_extend, next_rip });
                 Ok(Exit::MmioRead { gpa: mem.Gpa, size })
             }
+            MmioOp::Compute { alu, other, size, to } => {
+                let other = match other {
+                    Source::Imm(v) => v,
+                    Source::Reg(r) => mmio::read_register(r, self.get64(gpr_name(r)?)?),
+                };
+                self.pending = Some(PendingRead::Compute { alu, other, size, to, gpa: mem.Gpa, next_rip });
+                Ok(Exit::MmioRead { gpa: mem.Gpa, size })
+            }
             MmioOp::Copy { size, rep } if access_type == 0 => {
                 self.pending = Some(PendingRead::Copy { size, rep, next_rip });
                 Ok(Exit::MmioRead { gpa: mem.Gpa, size })
@@ -518,6 +606,9 @@ impl Vcpu for WhpVcpu {
         if let Some(p) = self.pending {
             return Err(Error::Unsupported(format!("run() called with an uncompleted read: {p:?}")));
         }
+        if let Some((gpa, size, data)) = self.write_back.take() {
+            return Ok(Exit::MmioWrite { gpa, size, data });
+        }
         let mut ctx = WHV_RUN_VP_EXIT_CONTEXT::default();
         api("WHvRunVirtualProcessor", unsafe {
             WHvRunVirtualProcessor(
@@ -531,6 +622,7 @@ impl Vcpu for WhpVcpu {
             WHvRunVpExitReasonX64IoPortAccess => self.handle_io(&ctx),
             WHvRunVpExitReasonMemoryAccess => self.handle_mmio(&ctx),
             WHvRunVpExitReasonX64Cpuid => self.handle_cpuid(&ctx),
+            WHvRunVpExitReasonException => self.handle_exception(&ctx),
             WHvRunVpExitReasonX64ApicEoi => Ok(Exit::Eoi { vector: unsafe { ctx.Anonymous.ApicEoi.InterruptVector } as u8 }),
             WHvRunVpExitReasonX64Halt => Ok(Exit::Halt),
             WHvRunVpExitReasonCanceled => Ok(Exit::Canceled),
@@ -565,6 +657,20 @@ impl Vcpu for WhpVcpu {
             Some(PendingRead::IoString { size, rep, next_rip }) => {
                 self.guest_memory(self.get64(WHvX64RegisterRdi)?, &mut value.to_le_bytes()[..size as usize], true)?;
                 self.next_element(size, rep, false, true, next_rip)
+            }
+            Some(PendingRead::Compute { alu, other, size, to, gpa, next_rip }) => {
+                let reversed = matches!(to, Target::Register(_) | Target::FlagsReversed);
+                let (a, b) = if reversed { (other, value) } else { (value, other) };
+                let (result, flags) = mmio::compute(alu, a, b, size, self.get64(WHvX64RegisterRflags)?);
+                match to {
+                    Target::Register(dst) => {
+                        let name = gpr_name(dst)?;
+                        self.set(&[(name, mmio::merge_register(dst, self.get64(name)?, result))])?;
+                    }
+                    Target::Memory => self.write_back = Some((gpa, size, result)),
+                    Target::Flags | Target::FlagsReversed => {}
+                }
+                self.set(&[(WHvX64RegisterRflags, flags), (WHvX64RegisterRip, next_rip)])
             }
             None => Err(Error::Unsupported("complete_read without a pending read".into())),
         }

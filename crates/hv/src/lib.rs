@@ -8,6 +8,7 @@
 //! need a value back (port reads, MMIO reads) the VMM calls [`Vcpu::complete_read`]
 //! before the next `run`. Instruction decoding and RIP advancement are the backend's job.
 
+pub mod mac_cpu;
 pub mod whp;
 
 mod mmio;
@@ -50,6 +51,8 @@ pub struct VmConfig {
     pub enlightenments: bool,
     /// Let the guest run virtual machines of its own (WSL2, Docker), with the processor's SVM or VT-x. An error if this PC cannot.
     pub nested: bool,
+    /// Show the guest the processor macOS needs ([`mac_cpu`]) instead of the one of this PC.
+    pub mac_cpu: bool,
 }
 
 /// An interrupt to inject into the guest's local APIC(s), as produced by the IOAPIC or an MSI.

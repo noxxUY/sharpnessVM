@@ -165,7 +165,7 @@ pub fn init_protocols() -> (*mut sti::Protocol, *mut sto::Protocol) {
         mode: MODE.get() as *mut sto::Mode,
     }));
     // The WaitForKey event is a special event the event code polls the serial port for.
-    let ev = super::boot_services::new_event(0x0000_0100, None, core::ptr::null_mut(), true);
+    let ev = super::events::new_key_event();
     let inp = Box::leak(Box::new(sti::Protocol { reset: in_reset, read_key_stroke: in_read_key, wait_for_key: ev as Event }));
     (inp, out)
 }

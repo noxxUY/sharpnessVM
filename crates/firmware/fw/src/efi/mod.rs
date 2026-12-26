@@ -1,4 +1,4 @@
-//! UEFI environment: what the Linux EFI stub, GRUB and the Windows boot manager need.
+//! UEFI environment: what the Linux EFI stub, GRUB, the Windows boot manager and OpenCore need.
 //!
 //! Every Boot/Runtime Service that is not implemented logs `[efi] UNIMPLEMENTED: <name>` on the
 //! serial console and returns `EFI_UNSUPPORTED`. Add `sharpnessvm.efi_trace` to a boot entry's
@@ -13,6 +13,8 @@ pub mod block;
 pub mod boot_services;
 pub mod console;
 pub mod devpath;
+pub mod drivers;
+pub mod events;
 pub mod files;
 pub mod gop;
 pub mod guids;
@@ -21,22 +23,30 @@ pub mod protocols;
 pub mod runtime;
 
 pub struct HandleRec {
-    pub protocols: Vec<(Guid, *mut c_void)>,
+    pub protocols: Vec<ProtocolRec>,
 }
 
-pub struct EventRec {
-    pub ty: u32,
-    pub notify: Option<efi::EventNotify>,
-    pub ctx: *mut c_void,
-    pub signaled: bool,
-    pub deadline_us: Option<u64>,
-    pub period_us: u64,
-    pub is_key: bool,
+pub struct ProtocolRec {
+    pub guid: Guid,
+    pub iface: *mut c_void,
+    /// Who opened it as a driver, as the parent of a child, or exclusively.
+    pub opens: Vec<Open>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Open {
+    pub agent: Handle,
+    pub controller: Handle,
+    pub attributes: u32,
+}
+
+const MAX_CONF_TABLES: usize = 32;
 
 pub struct State {
     pub handles: Vec<*mut HandleRec>,
-    pub events: Vec<*mut EventRec>,
+    pub events: Vec<*mut events::EventRec>,
+    pub tpl: usize,
+    pub notifies: Vec<*mut protocols::Registration>,
     pub images: Vec<image::ImageRec>,
     pub run_stack: Vec<usize>,
     pub mono_count: u64,
@@ -48,7 +58,7 @@ pub struct State {
     pub volume_handles: Vec<Handle>,
     /// Volume and file.
     pub initrd: Option<(usize, fwcore::fat::DirEntry)>,
-    pub conf_tables: [efi::ConfigurationTable; 8],
+    pub conf_tables: [efi::ConfigurationTable; MAX_CONF_TABLES],
     pub conf_count: usize,
     pub con_out_handle: Handle,
 }
@@ -72,6 +82,23 @@ static FW_VENDOR: [u16; 12] = {
     }
     v
 };
+
+/// Programs built with EDK II insist on a hand-off block list, though they find nothing they need in it: the first
+/// block (type 1, 56 bytes, version 9) without addresses, and the end of the list.
+static HOBS: [u64; 8] = [1 | 56 << 16, 9, 0, 0, 0, 0, 0, 0xFFFF | 8 << 16];
+
+/// The same programs look for this table too. There is no such thing as a memory space to manage here: every service
+/// says that it is not supported, and their callers do without.
+#[repr(C)]
+struct DxeServices {
+    hdr: efi::TableHeader,
+    services: [unsafe extern "efiapi" fn() -> Status; 18],
+}
+
+unsafe extern "efiapi" fn dxe_service() -> Status {
+    trace("a DXE service");
+    Status::UNSUPPORTED
+}
 
 pub fn system_table() -> *mut efi::SystemTable {
     SYSTEM_TABLE.get().as_mut_ptr()
@@ -119,18 +146,28 @@ pub fn set_crc(hdr: *mut efi::TableHeader, size: usize) {
     }
 }
 
-pub fn install_config_table(guid: Guid, table: *mut c_void) {
+/// Adds or replaces a configuration table; a null `table` removes it.
+pub fn install_config_table(guid: Guid, table: *mut c_void) -> Status {
     let s = st();
-    if let Some(e) = s.conf_tables[..s.conf_count].iter_mut().find(|e| guids::eq(&e.vendor_guid, &guid)) {
+    let old = s.conf_tables[..s.conf_count].iter().position(|e| guids::eq(&e.vendor_guid, &guid));
+    if table.is_null() {
+        let Some(i) = old else { return Status::NOT_FOUND };
+        s.conf_tables.copy_within(i + 1..s.conf_count, i);
+        s.conf_count -= 1;
+    } else if let Some(e) = s.conf_tables[..s.conf_count].iter_mut().find(|e| guids::eq(&e.vendor_guid, &guid)) {
         e.vendor_table = table;
     } else {
-        assert!(s.conf_count < s.conf_tables.len());
+        if s.conf_count == s.conf_tables.len() {
+            return Status::OUT_OF_RESOURCES;
+        }
         s.conf_tables[s.conf_count] = efi::ConfigurationTable { vendor_guid: guid, vendor_table: table };
         s.conf_count += 1;
     }
     let sys = unsafe { &mut *system_table() };
     sys.number_of_table_entries = s.conf_count;
     sys.configuration_table = s.conf_tables.as_mut_ptr();
+    set_crc(&mut sys.hdr, core::mem::size_of::<efi::SystemTable>());
+    Status::SUCCESS
 }
 
 /// Builds the system table, boot/runtime services and the console handles.
@@ -138,6 +175,8 @@ pub fn init(volumes: Vec<crate::disk::Volume>, trace: bool, rsdp: u64) {
     *STATE.get() = Some(State {
         handles: Vec::new(),
         events: Vec::new(),
+        tpl: efi::TPL_APPLICATION,
+        notifies: Vec::new(),
         images: Vec::new(),
         run_stack: Vec::new(),
         mono_count: 0,
@@ -150,7 +189,7 @@ pub fn init(volumes: Vec<crate::disk::Volume>, trace: bool, rsdp: u64) {
         conf_tables: [efi::ConfigurationTable {
             vendor_guid: Guid::from_fields(0, 0, 0, 0, 0, &[0; 6]),
             vendor_table: core::ptr::null_mut(),
-        }; 8],
+        }; MAX_CONF_TABLES],
         conf_count: 0,
         con_out_handle: core::ptr::null_mut(),
     });
@@ -185,6 +224,13 @@ pub fn init(volumes: Vec<crate::disk::Volume>, trace: bool, rsdp: u64) {
             configuration_table: core::ptr::null_mut(),
         });
     }
+    install_config_table(guids::HOB_LIST, HOBS.as_ptr() as *mut c_void);
+    let dxe = alloc::boxed::Box::leak(alloc::boxed::Box::new(DxeServices {
+        hdr: efi::TableHeader { signature: u64::from_le_bytes(*b"DXE_SERV"), revision: efi::BOOT_SERVICES_REVISION, header_size: core::mem::size_of::<DxeServices>() as u32, crc32: 0, reserved: 0 },
+        services: [dxe_service; 18],
+    }));
+    set_crc(&mut dxe.hdr, core::mem::size_of::<DxeServices>());
+    install_config_table(guids::DXE_SERVICES, dxe as *mut _ as *mut c_void);
     install_config_table(efi::ACPI_20_TABLE_GUID, rsdp as *mut c_void);
     set_crc(system_table() as *mut efi::TableHeader, core::mem::size_of::<efi::SystemTable>());
 }

@@ -17,6 +17,7 @@ pub fn install(plat: &Platform) -> u64 {
         mmio64_base: plat.mmio64_base,
         mmio64_size: plat.mmio64_size,
         com1: crate::console::present(),
+        mac: crate::fwcfg::find("opt/sharpnessvm/mac").is_some(),
     };
     let size = acpi::build(&cfg, 0).len() as u64;
     let pages = size.div_ceil(PAGE);

@@ -57,6 +57,10 @@ pub const FW_REGIONS: [(u64, u64); 3] = [
     (crate::heap::HEAP_BASE, crate::heap::HEAP_SIZE),       // heap
 ];
 
+unsafe extern "C" {
+    static __fw_data_start: u8;
+}
+
 pub fn init_map(ram: &[Range]) {
     let mut m = MemMap::new();
     for r in ram {
@@ -64,10 +68,15 @@ pub fn init_map(ram: &[Range]) {
     }
     m.set(0, 16, T_RESERVED, 0); // 0..64 KiB: real-mode leftovers
     m.set(0xA_0000, 0x60, T_RESERVED, 0); // legacy VGA/option ROM/BIOS area
-    for (i, &(start, len)) in FW_REGIONS.iter().enumerate() {
-        // The firmware image holds the runtime services code when runtime regions are enabled.
-        let ty = if i == 1 && crate::ENABLE_RUNTIME_REGIONS { T_RT_CODE } else { T_BS_DATA };
-        m.set(start, len / PAGE, ty, ATTR_WB);
+    for (start, len) in FW_REGIONS {
+        m.set(start, len / PAGE, T_BS_DATA, ATTR_WB);
+    }
+    if crate::ENABLE_RUNTIME_REGIONS {
+        // The firmware image holds the runtime services. Code and data apart: macOS maps the code read-only.
+        let (start, len) = FW_REGIONS[1];
+        let data = &raw const __fw_data_start as u64;
+        m.set(start, (data - start) / PAGE, T_RT_CODE, ATTR_WB);
+        m.set(data, (start + len - data) / PAGE, T_RT_DATA, ATTR_WB);
     }
     *MAP.get() = Some(m);
 }

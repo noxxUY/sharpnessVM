@@ -68,21 +68,19 @@ pub fn map_high_ram(ram: &[crate::memory::Range]) {
 }
 
 /// Identity-maps `[base, base+len)` (above 4 GiB) as uncached 2 MiB pages.
-/// Only 1 GiB slots 0..MAX_PD of the window starting at the first call's 512 GiB slot are supported.
+/// Up to MAX_PD different GiB, inside one 512 GiB slot; the first slot, which also maps the RAM, will do.
 pub fn map_high_mmio(base: u64, len: u64) {
     assert!(base >= 1 << 32 && base % (1 << 21) == 0);
     let end = (base + len).div_ceil(1 << 21) << 21;
     let pml4 = PML4 as *mut u64;
-    let pdpt = PDPT64.get();
     let pml4_idx = ((base >> 39) & 511) as usize;
-    unsafe {
+    let pdpt = unsafe {
         let e = pml4.add(pml4_idx);
         if e.read_volatile() & P == 0 {
-            e.write_volatile(pdpt as *const Table as u64 | P | RW);
-        } else {
-            assert_eq!(e.read_volatile() & !0xFFF, pdpt as *const Table as u64, "PML4 slot already used");
+            e.write_volatile(PDPT64.get() as *const Table as u64 | P | RW);
         }
-    }
+        &mut *((e.read_volatile() & !0xFFF) as *mut Table)
+    };
     let mut a = base;
     while a < end {
         let gi = ((a >> 30) & 511) as usize;

@@ -188,8 +188,20 @@ unsafe extern "efiapi" fn f_get_info(this: *mut file::Protocol, kind: *mut Guid,
     let bytes = if guids::eq(&k, &file::INFO_ID) {
         let name = me.path.rsplit(['\\', '/']).next().unwrap_or("").to_string_lossy();
         info_bytes(&me.entry, &name)
+    } else if guids::eq(&k, &guids::FILE_SYSTEM_INFO) {
+        let v = &st().volumes[me.volume];
+        let label = super::string_to_ucs2("");
+        let mut b = ((36 + label.len() * 2) as u64).to_le_bytes().to_vec();
+        b.extend([1, 0, 0, 0, 0, 0, 0, 0]); // read-only
+        b.extend((v.sectors * 512).to_le_bytes());
+        b.extend(0u64.to_le_bytes()); // free
+        b.extend(512u32.to_le_bytes());
+        b.extend(label.iter().flat_map(|u| u.to_le_bytes()));
+        b
+    } else if guids::eq(&k, &guids::FILE_SYSTEM_LABEL) {
+        super::string_to_ucs2("").iter().flat_map(|u| u.to_le_bytes()).collect()
     } else {
-        crate::println!("[efi] File.GetInfo: unsupported info type");
+        super::trace("File.GetInfo: unsupported info type");
         return Status::UNSUPPORTED;
     };
     unsafe {

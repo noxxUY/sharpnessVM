@@ -7,6 +7,33 @@ use hv::Regs;
 
 use crate::memory::GuestMemory;
 
+pub fn enabled() -> bool {
+    interval().is_some() || std::env::var_os("SHARPNESSVM_CRASH").is_some()
+}
+
+/// Saves the memory (see [`save`]) as soon as `<file>.now` appears, for guests that stop without telling.
+pub fn save_on_request(mem: std::sync::Arc<GuestMemory>) {
+    let Some(path) = std::env::var_os("SHARPNESSVM_CRASH") else { return };
+    let request = std::path::Path::new(&path).with_added_extension("now");
+    std::thread::spawn(move || {
+        while !request.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        save(&mem);
+        let _ = std::fs::remove_file(request);
+    });
+}
+
+/// With `SHARPNESSVM_CRASH=<file>`: writes the first GiB of the guest's memory there when a processor gives up.
+pub fn save(mem: &GuestMemory) {
+    let Some(path) = std::env::var_os("SHARPNESSVM_CRASH") else { return };
+    let mut data = vec![0u8; 1 << 30];
+    let r = mem.read(0, &mut data).map_err(|e| e.to_string()).and_then(|_| std::fs::write(&path, &data).map_err(|e| e.to_string()));
+    if let Err(e) = r {
+        log::warn!("no crash dump: {e}");
+    }
+}
+
 pub fn interval() -> Option<std::time::Duration> {
     std::env::var("SHARPNESSVM_DUMP").ok()?.parse().ok().map(std::time::Duration::from_secs)
 }

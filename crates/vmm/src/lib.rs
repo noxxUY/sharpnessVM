@@ -31,8 +31,6 @@ pub const HIGH_RAM_BASE: u64 = 0x1_0000_0000;
 pub const ECAM_BASE: u64 = 0xB000_0000;
 pub const MMIO32_BASE: u64 = 0xC000_0000;
 pub const MMIO32_END: u64 = 0xFEC0_0000;
-pub const MMIO64_BASE: u64 = 0x80_0000_0000;
-pub const MMIO64_SIZE: u64 = 0x80_0000_0000;
 pub const IOAPIC_BASE: u64 = 0xFEC0_0000;
 pub const LAPIC_BASE: u64 = 0xFEE0_0000;
 pub const PM_BASE: u16 = 0x600;
@@ -72,6 +70,8 @@ pub struct MachineConfig {
 pub struct SetupConfig {
     /// Nested virtualization (see `hv::VmConfig`).
     pub nested: bool,
+    /// The machine macOS expects: its processor (`hv::mac_cpu`) and its ACPI devices.
+    pub mac: bool,
     /// COM1.
     pub serial: bool,
     /// Seconds the clock is ahead of UTC.
@@ -82,7 +82,7 @@ pub struct SetupConfig {
 
 impl Default for SetupConfig {
     fn default() -> Self {
-        Self { nested: false, serial: true, clock_offset: 0, channel: None }
+        Self { nested: false, mac: false, serial: true, clock_offset: 0, channel: None }
     }
 }
 
@@ -268,9 +268,10 @@ impl<H: Hypervisor> Machine<H> {
             devices::edid::check_resolution(resolution.0, resolution.1, devices::bochs::VRAM_SIZE).map_err(anyhow::Error::msg)?;
         }
 
-        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments, nested: cfg.setup.nested })?);
+        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments, nested: cfg.setup.nested, mac_cpu: cfg.setup.mac })?);
         let control = Arc::new(VmControl::new());
 
+        let mmio64 = mmio64_window(address_bits());
         // RAM: below the PCI hole, and the rest above 4 GiB.
         let mut memory = GuestMemory::default();
         let low = cfg.mem_bytes.min(LOW_RAM_LIMIT);
@@ -278,6 +279,9 @@ impl<H: Hypervisor> Machine<H> {
         let mut e820 = vec![(0, low, 1u32)];
         memory.add(0, HostRegion::new(low as usize)?);
         if high > 0 {
+            if HIGH_RAM_BASE + high > mmio64 {
+                bail!("this processor cannot address that much memory for a virtual machine");
+            }
             memory.add(HIGH_RAM_BASE, HostRegion::new(high as usize)?);
             e820.push((HIGH_RAM_BASE, high, 1));
         }
@@ -338,7 +342,8 @@ impl<H: Hypervisor> Machine<H> {
         if cfg.setup.serial {
             pio.insert(0x3F8, 8, serial);
         }
-        pio.insert(0x70, 2, shared(devices::cmos::Cmos::new(cfg.setup.clock_offset)));
+        // Only macOS looks for the second bank.
+        pio.insert(0x70, if cfg.setup.mac { 8 } else { 2 }, shared(devices::cmos::Cmos::new(cfg.setup.clock_offset)));
         if let Some(debugcon_out) = cfg.debugcon_out {
             pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(Box::new(output::AsyncWriter::new(debugcon_out)))));
         }
@@ -349,7 +354,7 @@ impl<H: Hypervisor> Machine<H> {
         let pit = Arc::new(Mutex::new(devices::pit::Pit::new()));
         pio.insert(0x40, 4, pit.clone());
         pio.insert(0x61, 1, shared(devices::pit::PortB(pit.clone())));
-        let (ps2, kbd_data, kbd_status) = {
+        let (mut ps2, kbd_data, kbd_status) = {
             let (irq, control) = (irq.clone(), control.clone());
             devices::i8042::controller(
                 Box::new(move |gsi, level| irq.set_gsi(gsi, level)),
@@ -380,8 +385,10 @@ impl<H: Hypervisor> Machine<H> {
                     serial: format!("sharpnessvm-disk{i}"),
                 })
                 .collect();
-            pci.lock().unwrap().add(Box::new(
-                devices::ahci::Ahci::new(drives, mem_access.clone(), irq.clone())
+            let mut pci = pci.lock().unwrap();
+            let gsi = devices::pci::intx_gsi(pci.next_slot());
+            pci.add(Box::new(
+                devices::ahci::Ahci::new(drives, mem_access.clone(), irq.clone(), gsi)
                     .with_fast_mmio(Arc::new(FastMmioProvider(fast_mmio.clone()))),
             ));
         }
@@ -397,7 +404,8 @@ impl<H: Hypervisor> Machine<H> {
         let net_handle = match cfg.net {
             Some(net_cfg) => {
                 let mac = net_cfg.mac;
-                let (function, handle): (Box<dyn devices::pci::PciFunction>, _) = if no_virtio {
+                // macOS brings drivers for virtio network cards and none for this Intel one.
+                let (function, handle): (Box<dyn devices::pci::PciFunction>, _) = if no_virtio && !cfg.setup.mac {
                     let (f, h) = net::attach_e1000e(mac, net_cfg, mem_access.clone(), irq.clone())
                         .context("starting user-mode networking")?;
                     (Box::new(f), h)
@@ -437,7 +445,11 @@ impl<H: Hypervisor> Machine<H> {
         }
         // The absolute pointer only makes sense with a screen to point at.
         let pointer = if cfg.display {
-            let (function, pointer): (Box<dyn devices::pci::PciFunction>, _) = if no_virtio {
+            let (function, pointer): (Box<dyn devices::pci::PciFunction>, _) = if cfg.setup.mac {
+                let (f, p, keyboard) = devices::xhci::tablet_with_keyboard(mem_access.clone(), irq.clone());
+                ps2 = ps2.with_keyboard(keyboard);
+                (Box::new(f), p.into())
+            } else if no_virtio {
                 let (f, p) = devices::xhci::tablet(mem_access.clone(), irq.clone());
                 (Box::new(f), p.into())
             } else {
@@ -454,15 +466,18 @@ impl<H: Hypervisor> Machine<H> {
         pio.insert(0xCFC, 4, Arc::new(Mutex::new(PciConfigIoData(pci.clone()))));
         mmio.insert(ECAM_BASE, 0x1000_0000, shared(PciEcam(pci.clone())));
         mmio.insert(MMIO32_BASE, MMIO32_END - MMIO32_BASE, shared(PciMmioWindow { root: pci.clone(), base: MMIO32_BASE }));
-        mmio.insert(MMIO64_BASE, MMIO64_SIZE, shared(PciMmioWindow { root: pci, base: MMIO64_BASE }));
+        mmio.insert(mmio64, mmio64, shared(PciMmioWindow { root: pci, base: mmio64 }));
 
         let mut fw_cfg = devices::fw_cfg::FwCfg::new(cfg.cpus as u16);
         fw_cfg.add_file("etc/e820", devices::fw_cfg::e820(&e820));
-        fw_cfg.add_file("opt/sharpnessvm/platform", platform_blob(cfg.cpus));
+        fw_cfg.add_file("opt/sharpnessvm/platform", platform_blob(cfg.cpus, mmio64));
         if cfg.display {
             let mut r = resolution.0.to_le_bytes().to_vec();
             r.extend(resolution.1.to_le_bytes());
             fw_cfg.add_file("opt/sharpnessvm/resolution", r);
+        }
+        if cfg.setup.mac {
+            fw_cfg.add_file("opt/sharpnessvm/mac", vec![1]);
         }
         if let Some(t) = cfg.boot_timeout_ms {
             fw_cfg.add_file("opt/sharpnessvm/boot-timeout", t.to_le_bytes().to_vec());
@@ -555,7 +570,10 @@ impl<H: Hypervisor> Machine<H> {
             .map(|(i, vcpu)| {
                 let (pio, mmio, fast, control) = (self.pio.clone(), self.mmio.clone(), self.fast_mmio.clone(), self.control.clone());
                 let ioapic = self.ioapic.clone();
-                let debug_memory = guestdbg::interval().map(|_| self._memory.clone());
+                let debug_memory = guestdbg::enabled().then(|| self._memory.clone());
+                if let (0, Some(mem)) = (i, &debug_memory) {
+                    guestdbg::save_on_request(mem.clone());
+                }
                 // counted before the thread starts, so a pause right away waits for it too
                 control.vcpu_started();
                 thread::Builder::new()
@@ -624,6 +642,7 @@ impl ExitStats {
 fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &FastMmio, ioapic: &Mutex<IoApic>, control: &VmControl, debug_memory: Option<&GuestMemory>) -> Result<()> {
     let mut buf = [0u8; 8];
     let stats_on = std::env::var_os("SHARPNESSVM_STATS").is_some();
+    let dumping = guestdbg::interval().is_some();
     let mut stats = ExitStats::default();
     let started = std::time::Instant::now();
     let result = (|| -> Result<()> {
@@ -670,12 +689,15 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &F
             Exit::Eoi { vector } => ioapic.lock().unwrap().eoi(vector),
             Exit::Halt => thread::yield_now(),
             Exit::Canceled => {
-                if let (Some(mem), Ok(regs)) = (debug_memory, vcpu.regs()) {
+                if let (Some(mem), Ok(regs)) = (debug_memory.filter(|_| dumping), vcpu.regs()) {
                     guestdbg::dump(index, &regs, mem);
                 }
             }
             Exit::Shutdown(msg) => {
                 let regs = vcpu.regs().map(|r| format!("{r:#x?}")).unwrap_or_default();
+                if let Some(mem) = debug_memory {
+                    guestdbg::save(mem);
+                }
                 control.request_stop(StopReason::Error(format!("vcpu{index}: {msg}\n{regs}")));
             }
         }
@@ -732,11 +754,25 @@ fn pit_loop(
 }
 
 /// `opt/sharpnessvm/platform` v1, see `docs/platform.md`.
-fn platform_blob(cpus: u32) -> Vec<u8> {
+/// Bits of a physical address on this PC. `SHARPNESSVM_ADDRESS_BITS` plays a processor with fewer.
+fn address_bits() -> u32 {
+    use std::arch::x86_64::__cpuid;
+    let bits = if __cpuid(0x8000_0000).eax >= 0x8000_0008 { __cpuid(0x8000_0008).eax & 0xFF } else { 36 };
+    let asked = std::env::var("SHARPNESSVM_ADDRESS_BITS").ok().and_then(|v| v.parse().ok());
+    asked.map_or(bits, |a: u32| a.clamp(36, bits.max(36)))
+}
+
+/// Where the window for 64-bit BARs starts, which is also its size: the upper half of what the processor can address,
+/// up to 1 TiB. Desktop processors from Intel stop at 512 GiB.
+fn mmio64_window(address_bits: u32) -> u64 {
+    1 << (address_bits.min(40) - 1)
+}
+
+fn platform_blob(cpus: u32, mmio64: u64) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend(1u32.to_le_bytes());
     v.extend(cpus.to_le_bytes());
-    for x in [ECAM_BASE, MMIO32_BASE, MMIO32_END - MMIO32_BASE, MMIO64_BASE, MMIO64_SIZE, IOAPIC_BASE, LAPIC_BASE] {
+    for x in [ECAM_BASE, MMIO32_BASE, MMIO32_END - MMIO32_BASE, mmio64, mmio64, IOAPIC_BASE, LAPIC_BASE] {
         v.extend(x.to_le_bytes());
     }
     v.extend(PM_BASE.to_le_bytes());
@@ -804,6 +840,13 @@ mod tests {
         fn kicker(&self) -> hv::VcpuKicker {
             hv::VcpuKicker::new(|| {})
         }
+    }
+
+    #[test]
+    fn the_high_window_is_addressable() {
+        assert_eq!(mmio64_window(48), 0x80_0000_0000);
+        assert_eq!(mmio64_window(39), 0x40_0000_0000);
+        assert_eq!(mmio64_window(36), 0x8_0000_0000);
     }
 
     #[test]

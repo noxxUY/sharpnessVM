@@ -57,16 +57,16 @@ unsafe extern "efiapi" fn set_virtual_address_map(map_size: usize, desc_size: us
     }
     s.virtual_mode = true;
     let n = if desc_size == 0 { 0 } else { map_size / desc_size };
-    let convert = |addr: u64| -> u64 {
-        for i in 0..n {
-            let d = unsafe { &*((map as *const u8).add(i * desc_size) as *const efi::MemoryDescriptor) };
-            let end = d.physical_start + d.number_of_pages * 4096;
-            if addr >= d.physical_start && addr < end {
-                return addr - d.physical_start + d.virtual_start;
-            }
-        }
-        addr
-    };
+    let new_map = NewMap { first: map as *const u8, size: desc_size, count: n };
+    let convert = |addr: u64| new_map.convert(addr).unwrap_or(addr);
+    let resident = RESIDENT.get();
+    resident.map = Some(new_map);
+    for l in resident.listeners.iter().flatten() {
+        unsafe { (l.notify)(l.event, l.ctx) };
+    }
+    for i in resident.images.iter().flatten() {
+        unsafe { i.relocate(convert(i.base)) };
+    }
     let rt = unsafe { &mut *super::RUNTIME_SERVICES.get().as_mut_ptr() };
     let fields: [*mut usize; 14] = [
         &mut rt.get_time as *mut _ as *mut usize,
@@ -104,8 +104,110 @@ unsafe extern "efiapi" fn set_virtual_address_map(map_size: usize, desc_size: us
     Status::SUCCESS
 }
 
-unsafe extern "efiapi" fn convert_pointer(_: usize, p: *mut *mut c_void) -> Status {
-    if p.is_null() { Status::INVALID_PARAMETER } else { Status::SUCCESS }
+/// The memory map the OS passes to `SetVirtualAddressMap`.
+#[derive(Clone, Copy)]
+struct NewMap {
+    first: *const u8,
+    size: usize,
+    count: usize,
+}
+
+impl NewMap {
+    fn convert(&self, addr: u64) -> Option<u64> {
+        for i in 0..self.count {
+            let d = unsafe { &*(self.first.add(i * self.size) as *const efi::MemoryDescriptor) };
+            if d.attribute & efi::MEMORY_RUNTIME != 0 && addr >= d.physical_start && addr < d.physical_start + d.number_of_pages * 4096 {
+                return Some(addr - d.physical_start + d.virtual_start);
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Listener {
+    event: efi::Event,
+    notify: efi::EventNotify,
+    ctx: *mut c_void,
+}
+
+/// A runtime driver in memory, and the pointers in it that move with it.
+#[derive(Clone, Copy)]
+struct RuntimeImage {
+    base: u64,
+    /// `(offset in the image, value after loading)`, in runtime memory.
+    pointers: *const (u64, u64),
+    count: usize,
+}
+
+impl RuntimeImage {
+    unsafe fn relocate(&self, new_base: u64) {
+        for i in 0..self.count {
+            unsafe {
+                let (offset, value) = self.pointers.add(i).read();
+                let at = (self.base + offset) as *mut u64;
+                // The driver converted the ones it has changed by itself.
+                if at.read_unaligned() == value {
+                    at.write_unaligned(value - self.base + new_base);
+                }
+            }
+        }
+    }
+}
+
+/// What drivers leave behind for the running OS. Not in the heap, which is gone by then.
+struct Resident {
+    map: Option<NewMap>,
+    listeners: [Option<Listener>; 32],
+    images: [Option<RuntimeImage>; 16],
+}
+
+static RESIDENT: Global<Resident> = Global::new(Resident { map: None, listeners: [None; 32], images: [None; 16] });
+
+/// Calls `notify` when the OS moves the runtime services. False if there is no room.
+pub fn on_address_change(event: efi::Event, notify: efi::EventNotify, ctx: *mut c_void) -> bool {
+    let Some(slot) = RESIDENT.get().listeners.iter_mut().find(|l| l.is_none()) else { return false };
+    *slot = Some(Listener { event, notify, ctx });
+    true
+}
+
+pub fn forget_address_change(event: efi::Event) {
+    RESIDENT.get().listeners.iter_mut().filter(|l| l.is_some_and(|l| l.event == event)).for_each(|l| *l = None);
+}
+
+/// Keeps a loaded runtime driver working after the move. False if there is no room.
+pub fn keep_image(base: u64, pointers: &[(u64, u64)]) -> bool {
+    let Some(slot) = RESIDENT.get().images.iter_mut().find(|i| i.is_none()) else { return false };
+    let copy = unsafe { super::boot_services::pool_alloc(efi::RUNTIME_SERVICES_DATA, core::mem::size_of_val(pointers)) } as *mut (u64, u64);
+    if copy.is_null() {
+        return false;
+    }
+    unsafe { core::ptr::copy_nonoverlapping(pointers.as_ptr(), copy, pointers.len()) };
+    *slot = Some(RuntimeImage { base, pointers: copy, count: pointers.len() });
+    true
+}
+
+pub fn forget_image(base: u64) {
+    RESIDENT.get().images.iter_mut().filter(|i| i.is_some_and(|i| i.base == base)).for_each(|i| *i = None);
+}
+
+unsafe extern "efiapi" fn convert_pointer(disposition: usize, p: *mut *mut c_void) -> Status {
+    const OPTIONAL: usize = 1;
+    if p.is_null() {
+        return Status::INVALID_PARAMETER;
+    }
+    let Some(map) = RESIDENT.get().map else { return Status::UNSUPPORTED };
+    let old = unsafe { *p };
+    if old.is_null() {
+        return if disposition & OPTIONAL != 0 { Status::SUCCESS } else { Status::INVALID_PARAMETER };
+    }
+    match map.convert(old as u64) {
+        Some(new) => {
+            unsafe { *p = new as *mut c_void };
+            Status::SUCCESS
+        }
+        None => Status::NOT_FOUND,
+    }
 }
 
 const STORE: usize = 128 << 10;

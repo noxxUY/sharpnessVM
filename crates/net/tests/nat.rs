@@ -157,6 +157,25 @@ fn dhcp_handshake() {
 }
 
 #[test]
+fn only_the_addresses_of_the_nat_answer_arp() {
+    let mut net = UserNet::new(UserNetConfig::default()).unwrap();
+    let mut answers = |sender: Ipv4Addr, asked: Ipv4Addr| {
+        let mac = UserNetConfig::default().mac;
+        let mut f = [&[0xFF; 6][..], &mac, &[8, 6, 0, 1, 8, 0, 6, 4, 0, 1], &mac].concat();
+        f.extend(sender.octets());
+        f.extend([0; 6]);
+        f.extend(asked.octets());
+        net.receive(f);
+        net.process();
+        std::iter::from_fn(|| net.take_tx()).count()
+    };
+    assert_eq!(answers(Ipv4Addr::UNSPECIFIED, GUEST_IP), 0); // is it taken?
+    assert_eq!(answers(GUEST_IP, GUEST_IP), 0); // it is mine
+    assert_eq!(answers(GUEST_IP, Ipv4Addr::new(10, 0, 2, 77)), 0);
+    assert_eq!(answers(GUEST_IP, GW), 1);
+}
+
+#[test]
 fn tcp_nat_echo_with_backpressure() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

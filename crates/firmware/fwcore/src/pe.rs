@@ -1,4 +1,5 @@
 //! PE32+ (x86-64) image parsing and loading with base relocations.
+use alloc::vec::Vec;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum PeError {
@@ -173,6 +174,28 @@ where
     Ok(())
 }
 
+/// The 64-bit pointers of a loaded image that depend on where it is: `(offset, value)`.
+pub fn pointers(image: &[u8], info: &PeInfo) -> Result<Vec<(u64, u64)>, PeError> {
+    let mut found = Vec::new();
+    let mut o = info.reloc_rva as usize;
+    let end = o + info.reloc_size as usize;
+    while o + 8 <= end {
+        let (page, size) = (u32at(image, o)? as usize, u32at(image, o + 4)? as usize);
+        if size < 8 || o + size > end {
+            return Err(PeError::BadRelocation);
+        }
+        for e in (o + 8..o + size - 1).step_by(2) {
+            let entry = u16at(image, e)?;
+            if entry >> 12 == 10 {
+                let at = page + (entry & 0xFFF) as usize;
+                found.push((at as u64, u64at(image, at)?));
+            }
+        }
+        o += size;
+    }
+    Ok(found)
+}
+
 fn section_range(img: &[u8], info: &PeInfo, i: usize, total: usize) -> Result<Option<(usize, usize, usize)>, PeError> {
     let s = info.sections_off + i * 40;
     let vsize = u32at(img, s + 8)? as usize;
@@ -191,7 +214,6 @@ fn section_range(img: &[u8], info: &PeInfo, i: usize, total: usize) -> Result<Op
 mod tests {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
 
     fn put(b: &mut [u8], o: usize, v: &[u8]) {
         b[o..o + v.len()].copy_from_slice(v);
@@ -251,6 +273,7 @@ mod tests {
         load(&img, &info, &mut mem, 0x4000_0000).unwrap();
         let v = u64::from_le_bytes(mem[0x1008..0x1010].try_into().unwrap());
         assert_eq!(v, 0x4000_1008);
+        assert_eq!(pointers(&mem, &info).unwrap(), [(0x1008, 0x4000_1008)]);
         assert_eq!(&mem[..2], b"MZ");
         assert_eq!(mem[0x1100], 0, "bss tail must be zeroed");
         // Loading at the preferred base leaves the pointer untouched.

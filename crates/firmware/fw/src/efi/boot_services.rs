@@ -1,10 +1,9 @@
 //! Boot Services table.
-use super::{EventRec, guids, image, protocols, st, unimplemented};
+use super::{drivers, events, guids, image, protocols, st};
 use crate::memory;
-use alloc::boxed::Box;
 use core::ffi::c_void;
 use fwcore::memmap::*;
-use r_efi::efi::{self, Event, Guid, Handle, Status};
+use r_efi::efi::{self, Guid, Handle, Status};
 
 const DESC_SIZE: usize = 48;
 
@@ -15,11 +14,6 @@ fn map_err(e: AllocError) -> Status {
         AllocError::InvalidParameter => Status::INVALID_PARAMETER,
     }
 }
-
-unsafe extern "efiapi" fn raise_tpl(_: usize) -> usize {
-    4 // TPL_APPLICATION is 4; we never nest, so report it back.
-}
-unsafe extern "efiapi" fn restore_tpl(_: usize) {}
 
 unsafe extern "efiapi" fn allocate_pages(kind: u32, ty: u32, pages: usize, addr: *mut u64) -> Status {
     if addr.is_null() {
@@ -145,136 +139,14 @@ unsafe extern "efiapi" fn free_pool(p: *mut c_void) -> Status {
     }
 }
 
-// ---- events ----
-
-pub fn new_event(ty: u32, notify: Option<efi::EventNotify>, ctx: *mut c_void, is_key: bool) -> *mut EventRec {
-    let e = Box::into_raw(Box::new(EventRec { ty, notify, ctx, signaled: false, deadline_us: None, period_us: 0, is_key }));
-    st().events.push(e);
-    e
-}
-
-fn find_event(e: Event) -> Option<&'static mut EventRec> {
-    st().events.iter().find(|&&p| p as Event == e).map(|&p| unsafe { &mut *p })
-}
-
-/// Updates and reports whether the event is signaled (timers, key input).
-fn poll_event(e: &mut EventRec) -> bool {
-    if e.is_key {
-        return super::console::key_pending();
-    }
-    if let Some(d) = e.deadline_us {
-        let now = crate::time::now_us();
-        if now >= d {
-            e.signaled = true;
-            e.deadline_us = if e.period_us > 0 { Some(d + e.period_us) } else { None };
-        }
-    }
-    e.signaled
-}
-
-unsafe extern "efiapi" fn create_event(ty: u32, _tpl: usize, notify: Option<efi::EventNotify>, ctx: *mut c_void, out: *mut Event) -> Status {
-    super::trace("CreateEvent");
-    if out.is_null() {
-        return Status::INVALID_PARAMETER;
-    }
-    unsafe { *out = new_event(ty, notify, ctx, false) as Event };
-    Status::SUCCESS
-}
-
-unsafe extern "efiapi" fn create_event_ex(ty: u32, tpl: usize, notify: Option<efi::EventNotify>, ctx: *const c_void, _group: *const Guid, out: *mut Event) -> Status {
-    unsafe { create_event(ty, tpl, notify, ctx as *mut c_void, out) }
-}
-
-unsafe extern "efiapi" fn set_timer(e: Event, kind: u32, ticks_100ns: u64) -> Status {
-    super::trace("SetTimer");
-    let Some(ev) = find_event(e) else { return Status::INVALID_PARAMETER };
-    let us = ticks_100ns / 10;
-    ev.signaled = false;
-    match kind {
-        0 => ev.deadline_us = None,
-        1 => {
-            ev.deadline_us = Some(crate::time::now_us() + us);
-            ev.period_us = us;
-        }
-        2 => {
-            ev.deadline_us = Some(crate::time::now_us() + us);
-            ev.period_us = 0;
-        }
-        _ => return Status::INVALID_PARAMETER,
-    }
-    Status::SUCCESS
-}
-
-unsafe extern "efiapi" fn wait_for_event(n: usize, events: *mut Event, index: *mut usize) -> Status {
-    super::trace("WaitForEvent");
-    if n == 0 || events.is_null() {
-        return Status::INVALID_PARAMETER;
-    }
-    loop {
-        for i in 0..n {
-            let Some(ev) = find_event(unsafe { *events.add(i) }) else { return Status::INVALID_PARAMETER };
-            if poll_event(ev) {
-                if !ev.is_key {
-                    ev.signaled = false;
-                }
-                if !index.is_null() {
-                    unsafe { *index = i };
-                }
-                return Status::SUCCESS;
-            }
-        }
-        core::hint::spin_loop();
-    }
-}
-
-unsafe extern "efiapi" fn signal_event(e: Event) -> Status {
-    super::trace("SignalEvent");
-    let Some(ev) = find_event(e) else { return Status::INVALID_PARAMETER };
-    ev.signaled = true;
-    if let Some(f) = ev.notify {
-        unsafe { f(e, ev.ctx) };
-    }
-    Status::SUCCESS
-}
-
-unsafe extern "efiapi" fn close_event(e: Event) -> Status {
-    super::trace("CloseEvent");
-    let s = st();
-    match s.events.iter().position(|&p| p as Event == e) {
-        Some(i) => {
-            let p = s.events.remove(i);
-            drop(unsafe { Box::from_raw(p) });
-            Status::SUCCESS
-        }
-        None => Status::INVALID_PARAMETER,
-    }
-}
-
-unsafe extern "efiapi" fn check_event(e: Event) -> Status {
-    let Some(ev) = find_event(e) else { return Status::INVALID_PARAMETER };
-    if poll_event(ev) {
-        if !ev.is_key {
-            ev.signaled = false;
-        }
-        Status::SUCCESS
-    } else {
-        Status::NOT_READY
-    }
-}
-
 // ---- misc ----
-
-unsafe extern "efiapi" fn register_protocol_notify(_: *mut Guid, _: Event, _: *mut *mut c_void) -> Status {
-    unimplemented("RegisterProtocolNotify")
-}
 
 unsafe extern "efiapi" fn install_configuration_table(guid: *mut Guid, table: *mut c_void) -> Status {
     super::trace("InstallConfigurationTable");
     if guid.is_null() {
         return Status::INVALID_PARAMETER;
     }
-    super::install_config_table(unsafe { *guid }, table);
-    Status::SUCCESS
+    super::install_config_table(unsafe { *guid }, table)
 }
 
 unsafe extern "efiapi" fn exit_boot_services(handle: Handle, key: usize) -> Status {
@@ -285,16 +157,7 @@ unsafe extern "efiapi" fn exit_boot_services(handle: Handle, key: usize) -> Stat
         return Status::INVALID_PARAMETER;
     }
     let _ = handle;
-    // Notify ExitBootServices event groups.
-    let events: alloc::vec::Vec<*mut EventRec> = s.events.clone();
-    for p in events {
-        let ev = unsafe { &mut *p };
-        if ev.ty & 0x0000_0201 == 0x0000_0201 {
-            if let Some(f) = ev.notify {
-                unsafe { f(p as Event, ev.ctx) };
-            }
-        }
-    }
+    events::signal_group(&efi::EVENT_GROUP_EXIT_BOOT_SERVICES);
     for v in &s.volumes {
         v.disk.borrow().shut_down();
     }
@@ -322,7 +185,7 @@ unsafe extern "efiapi" fn get_next_monotonic_count(c: *mut u64) -> Status {
 }
 
 unsafe extern "efiapi" fn stall(us: usize) -> Status {
-    crate::time::stall_us(us as u64);
+    events::stall(us as u64);
     Status::SUCCESS
 }
 
@@ -330,16 +193,6 @@ unsafe extern "efiapi" fn set_watchdog_timer(_: usize, _: u64, _: usize, _: *mut
     Status::SUCCESS
 }
 
-unsafe extern "efiapi" fn connect_controller(_: Handle, _: *mut Handle, _: *mut r_efi::protocols::device_path::Protocol, _: efi::Boolean) -> Status {
-    Status::NOT_FOUND
-}
-unsafe extern "efiapi" fn disconnect_controller(_: Handle, _: Handle, _: Handle) -> Status {
-    Status::NOT_FOUND
-}
-unsafe extern "efiapi" fn open_protocol_information(_: Handle, _: *mut Guid, _: *mut *mut efi::OpenProtocolInformationEntry, _: *mut usize) -> Status {
-    super::trace("OpenProtocolInformation");
-    Status::NOT_FOUND
-}
 unsafe extern "efiapi" fn calculate_crc32(data: *mut c_void, len: usize, out: *mut u32) -> Status {
     if data.is_null() || out.is_null() {
         return Status::INVALID_PARAMETER;
@@ -365,25 +218,25 @@ pub fn init_table() {
             crc32: 0,
             reserved: 0,
         },
-        raise_tpl,
-        restore_tpl,
+        raise_tpl: events::raise_tpl,
+        restore_tpl: events::restore_tpl,
         allocate_pages,
         free_pages,
         get_memory_map,
         allocate_pool,
         free_pool,
-        create_event,
-        set_timer,
-        wait_for_event,
-        signal_event,
-        close_event,
-        check_event,
+        create_event: events::create_event,
+        set_timer: events::set_timer,
+        wait_for_event: events::wait_for_event,
+        signal_event: events::signal_event,
+        close_event: events::close_event,
+        check_event: events::check_event,
         install_protocol_interface: protocols::install_protocol_interface,
         reinstall_protocol_interface: protocols::reinstall_protocol_interface,
         uninstall_protocol_interface: protocols::uninstall_protocol_interface,
         handle_protocol: protocols::handle_protocol,
         reserved: core::ptr::null_mut(),
-        register_protocol_notify,
+        register_protocol_notify: protocols::register_protocol_notify,
         locate_handle: protocols::locate_handle,
         locate_device_path: protocols::locate_device_path,
         install_configuration_table,
@@ -395,21 +248,21 @@ pub fn init_table() {
         get_next_monotonic_count,
         stall,
         set_watchdog_timer,
-        connect_controller,
-        disconnect_controller,
+        connect_controller: drivers::connect_controller,
+        disconnect_controller: drivers::disconnect_controller,
         open_protocol: protocols::open_protocol,
         close_protocol: protocols::close_protocol,
-        open_protocol_information,
+        open_protocol_information: drivers::open_protocol_information,
         protocols_per_handle: protocols::protocols_per_handle,
         locate_handle_buffer: protocols::locate_handle_buffer,
         locate_protocol: protocols::locate_protocol,
-        // Variadic in the spec: our version reads up to four (GUID, interface) pairs.
-        install_multiple_protocol_interfaces: unsafe { transmute(protocols::install_multiple as *const ()) },
-        uninstall_multiple_protocol_interfaces: unsafe { transmute(protocols::uninstall_multiple as *const ()) },
+        // Variadic: the stubs put the arguments in a list.
+        install_multiple_protocol_interfaces: unsafe { transmute(protocols::efi_install_multiple as *const ()) },
+        uninstall_multiple_protocol_interfaces: unsafe { transmute(protocols::efi_uninstall_multiple as *const ()) },
         calculate_crc32,
         copy_mem,
         set_mem,
-        create_event_ex,
+        create_event_ex: events::create_event_ex,
     };
     unsafe { super::BOOT_SERVICES.get().as_mut_ptr().write(bs) };
     super::set_crc(super::BOOT_SERVICES.get().as_mut_ptr() as *mut efi::TableHeader, core::mem::size_of::<efi::BootServices>());

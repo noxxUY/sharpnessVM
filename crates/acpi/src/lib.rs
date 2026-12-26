@@ -29,6 +29,8 @@ pub struct Config {
     pub mmio64_size: u64,
     /// The machine has a serial port.
     pub com1: bool,
+    /// Declare the devices macOS waits for.
+    pub mac: bool,
 }
 
 const OEM_ID: &[u8; 6] = b"SHARPV";
@@ -217,17 +219,33 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     }
     pci.extend(aml::device("KBD", &kbd));
     pci.extend(aml::device("MOU", &mou));
+    if cfg.mac {
+        // AppleRTC takes the clock by its ACPI node, with both banks: with one it reads past its buffer.
+        // The power management of macOS waits for an embedded controller called EC. There is none to talk to:
+        // nothing drives this identifier.
+        let mut rtc = aml::name_eisa("_HID", "PNP0B00");
+        rtc.extend(aml::name_obj("_CRS", &aml::buffer(&[res::io(0x70, 8), res::end_tag()].concat())));
+        pci.extend(aml::device("RTC0", &rtc));
+        let mut ec = aml::name_obj("_HID", &aml::string("ACID0001"));
+        ec.extend(aml::name_int("_STA", 0x0F));
+        pci.extend(aml::device("EC", &ec));
+    }
     let mut sb = Vec::new();
     sb.extend(aml::device("PCI0", &pci));
     sb.extend(aml::device("MBRD", &mbrd));
 
     // \_SB.C000...: processor devices, matched to the MADT by _UID.
+    // macOS only finds them declared the old way.
+    let hex = |d: u32| b"0123456789ABCDEF"[d as usize & 15] as char;
     for i in 0..cfg.cpu_count {
+        let name: alloc::string::String = ['C', hex(i >> 8), hex(i >> 4), hex(i)].iter().collect();
+        if cfg.mac {
+            sb.extend(aml::processor(&name, i as u8));
+            continue;
+        }
         let mut cpu = Vec::new();
         cpu.extend(aml::name_obj("_HID", &aml::string("ACPI0007")));
         cpu.extend(aml::name_int("_UID", i as u64));
-        let hex = |d: u32| b"0123456789ABCDEF"[d as usize & 15] as char;
-        let name: alloc::string::String = ['C', hex(i >> 8), hex(i >> 4), hex(i)].iter().collect();
         sb.extend(aml::device(&name, &cpu));
     }
 
