@@ -185,4 +185,5 @@ If the program of the agent ends in the middle, there is no report. The engine t
 - **TODO: a template that prepares itself.** `windows.rs` could put the helper in the answers ISO and the lines of `docs/windows/lab-setup.cmd` in `FirstLogonCommands`. What is not
   solved is Defender: Tamper Protection ignores the policy, so it would have to be turned off before the first start of Windows. Until then, the steps above.
 - **The app** shows a notice in the console while an analysis has it, but has no place to mark a VM as a lab one, authorize folders or read a report.
-- The engine still runs with all the rights of the user: read [security.md](security.md) before using anything dangerous.
+- **An installed Windows with the engine in its sandbox** has not been run yet, only Alpine. And the sandbox makes an escape harder, not impossible: read
+  [security.md](security.md) before using anything dangerous.
