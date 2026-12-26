@@ -321,6 +321,8 @@ fn create_buffer(size: u32) -> Result<GLuint, Error> {
             gl::DeleteBuffers(1, &b);
             return Err(Error::Invalid("out of memory for a buffer"));
         }
+        // The driver may hand out memory with somebody else's data in it.
+        gl::ClearNamedBufferData(b, gl::R8UI, gl::RED_INTEGER, gl::UNSIGNED_BYTE, std::ptr::null());
     }
     Ok(b)
 }
@@ -395,6 +397,13 @@ fn create_texture(a: &ResourceCreate, f: &GlFormat) -> Result<(GLenum, GLuint), 
         if !alloc_ok() {
             gl::DeleteTextures(1, &t);
             return Err(Error::Invalid("the driver rejected the texture"));
+        }
+        // As for buffers. GL cannot clear compressed textures.
+        if !desc(a.format).is_none_or(|d| d.is_compressed()) {
+            for level in 0..levels {
+                gl::ClearTexImage(t, level, f.glformat, f.gltype, std::ptr::null());
+            }
+            drain_errors();
         }
         if !matches!(target, gl::TEXTURE_2D_MULTISAMPLE | gl::TEXTURE_2D_MULTISAMPLE_ARRAY) {
             // Without a sampler object the default minification filter would need mipmaps.

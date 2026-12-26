@@ -154,6 +154,29 @@ fn bad_requests_get_errors() {
 }
 
 #[test]
+fn requests_cut_inside_the_header_are_harmless() {
+    let r = Rig::new();
+    for queue in 0..2 {
+        for len in 0..HDR_LEN as u32 {
+            let ty = if queue == 0 { CMD_GET_DISPLAY_INFO } else { CMD_UPDATE_CURSOR };
+            r.mem.write_u32(REQ, ty).unwrap();
+            let chain = DescChain {
+                head: 4,
+                descs: vec![Descriptor { addr: REQ, len, write: false }, Descriptor { addr: RESP, len: 2048, write: true }],
+            };
+            r.tx.send(Msg::Chain { queue, chain, epoch: r.epoch }).unwrap();
+            let t = Instant::now();
+            while r.done[queue].lock().unwrap().pop().is_none() {
+                assert!(t.elapsed() < Duration::from_secs(5), "{len} bytes on queue {queue} never completed");
+                std::thread::yield_now();
+            }
+        }
+    }
+    // A panic would have left the device off.
+    assert_eq!(r.send(0, CMD_GET_DISPLAY_INFO, &[]).0, RESP_OK_DISPLAY_INFO);
+}
+
+#[test]
 fn request_snapshot_spans_odd_descriptor_lengths() {
     let r = Rig::new();
     let request: Vec<u8> = [CMD_GET_DISPLAY_INFO, 0, 0, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect();
@@ -295,4 +318,39 @@ fn a_driver_cannot_queue_more_than_its_ring() {
     mem.write_u16(0x2002, 12).unwrap();
     gpu.process(&mut q, &mem);
     assert_eq!(rx.try_iter().count(), 3);
+}
+
+/// Random commands with plausible numbers: each one is answered, and no panic turns the device off.
+#[test]
+fn hostile_commands_are_all_answered() {
+    let r = Rig::new();
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) % n
+    };
+    let commands = [0x100, 0x101, 0x101, 0x102, 0x103, 0x103, 0x104, 0x105, 0x105, 0x106, 0x106, 0x107, 0x108, 0x109, 0x10A, 0x200, 0x204, 0x207, 0x300, 0x301];
+    let mut worked = [0; 0x400];
+    for _ in 0..4000 {
+        let ty = commands[next(commands.len() as u64) as usize];
+        let body: Vec<u32> = (0..next(24))
+            .map(|_| match next(12) {
+                0 => u32::MAX - next(4) as u32,
+                1 => 1 << next(9),
+                2 => next(1 << 32) as u32,
+                3 | 4 => next(16) as u32 * 0x1000,
+                5 => 67,
+                _ => next(5) as u32,
+            })
+            .collect();
+        let (answer, len) = r.send(if ty >= 0x300 { 1 } else { 0 }, ty, &body);
+        assert!(answer >= RESP_OK_NODATA && len >= HDR_LEN as u32, "{ty:#x} {body:?}: {answer:#x}");
+        worked[ty as usize] += u32::from(answer < RESP_ERR_UNSPEC);
+    }
+    for ty in [CMD_RESOURCE_CREATE_2D, CMD_SET_SCANOUT, CMD_RESOURCE_ATTACH_BACKING, CMD_TRANSFER_TO_HOST_2D] {
+        assert!(worked[ty as usize] > 0, "{ty:#x} never worked");
+    }
+    r.screen.scanout();
 }

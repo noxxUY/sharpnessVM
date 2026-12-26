@@ -74,10 +74,11 @@ impl Soft {
         }
         let stride = r.width as usize * 4;
         let row = w as usize * 4;
+        let mut from = Cursor::default();
         for i in 0..h as usize {
             let src = offset.checked_add((i * stride) as u64).ok_or(proto::RESP_ERR_INVALID_PARAMETER)?;
             let at = (y as usize + i) * stride + x as usize * 4;
-            copy_from_iov(&r.backing, src, &mut r.pixels[at..at + row]);
+            from.copy(&r.backing, src, &mut r.pixels[at..at + row]);
         }
         Ok(())
     }
@@ -101,19 +102,56 @@ impl Soft {
     }
 }
 
-/// Copies from scattered guest memory; bytes past its end are left alone.
-fn copy_from_iov(iov: &[IoVec], mut offset: u64, mut dst: &mut [u8]) {
-    for v in iov {
-        if dst.is_empty() {
-            return;
+/// Position in scattered guest memory. It only moves forward: the guest chooses the number of ranges, and looking for
+/// each row from the first one would take hours.
+#[derive(Default)]
+struct Cursor {
+    range: usize,
+    /// Offset of that range within the whole.
+    start: u64,
+}
+
+impl Cursor {
+    /// Copies from `offset`, which must not be lower than in the last call; bytes past the end are left alone.
+    fn copy(&mut self, iov: &[IoVec], mut offset: u64, mut dst: &mut [u8]) {
+        while let Some(v) = iov.get(self.range)
+            && !dst.is_empty()
+        {
+            let at = (offset - self.start) as usize;
+            if at >= v.len {
+                self.start += v.len as u64;
+                self.range += 1;
+                continue;
+            }
+            let n = (v.len - at).min(dst.len());
+            // SAFETY: inside the range, which the worker checked to be guest memory.
+            unsafe { std::ptr::copy_nonoverlapping(v.ptr.add(at), dst.as_mut_ptr(), n) };
+            dst = &mut dst[n..];
+            offset += n as u64;
         }
-        if offset >= v.len as u64 {
-            offset -= v.len as u64;
-            continue;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_small_ranges_are_walked_once() {
+        let mut memory: Vec<u8> = (0..1usize << 20).map(|i| (i / 3) as u8).collect();
+        let p = memory.as_mut_ptr();
+        // SAFETY: inside `memory`.
+        let iov: Vec<_> = (0..1 << 20).map(|i| IoVec { ptr: unsafe { p.add(i) }, len: 1 }).collect();
+        let mut s = Soft::default();
+        s.create(1, 1, 16, 16384).unwrap();
+        s.attach(1, iov).unwrap();
+        let start = std::time::Instant::now();
+        s.transfer(1, [4, 1, 12, 16383], 5).unwrap();
+        assert!(start.elapsed().as_secs() < 2);
+        let pixels = &s.resources[&1].pixels;
+        for row in [0, 1, 777, 16382] {
+            assert_eq!(pixels[(row + 1) * 64 + 16..][..48], memory[5 + row * 64..][..48], "row {row}");
         }
-        let n = (v.len - offset as usize).min(dst.len());
-        unsafe { std::ptr::copy_nonoverlapping(v.ptr.add(offset as usize), dst.as_mut_ptr(), n) };
-        dst = &mut dst[n..];
-        offset = 0;
+        assert!(pixels[..80].iter().all(|&b| b == 0));
     }
 }

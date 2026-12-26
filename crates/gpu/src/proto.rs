@@ -61,9 +61,10 @@ pub struct Header {
 }
 
 impl Header {
+    /// `None` unless all of it is there: the body starts at `HDR_LEN`.
     pub fn parse(b: &[u8]) -> Option<Self> {
-        let r = Reader(b);
-        Some(Self { ty: r.u32(0)?, flags: r.u32(4)?, fence_id: r.u64(8)?, ctx_id: r.u32(16)?, ring_idx: *b.get(20)? })
+        let r = Reader(b.get(..HDR_LEN)?);
+        Some(Self { ty: r.u32(0)?, flags: r.u32(4)?, fence_id: r.u64(8)?, ctx_id: r.u32(16)?, ring_idx: b[20] })
     }
 
     /// Response header: a fenced request gets its fence fields echoed.

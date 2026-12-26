@@ -416,6 +416,47 @@ pub fn attachment(d: &Desc) -> GLenum {
 mod tests {
     use super::*;
 
+    /// GL reads and writes this many bytes per texel of the guest's memory, whatever we checked.
+    #[test]
+    fn gl_and_the_guest_agree_on_the_size_of_a_texel() {
+        for f in GL_FORMATS {
+            let d = desc(f.format).unwrap();
+            if d.is_compressed() {
+                continue; // sent with its size
+            }
+            let channels = match f.glformat {
+                gl::RED | gl::RED_INTEGER | gl::DEPTH_COMPONENT | gl::STENCIL_INDEX => 1,
+                gl::RG | gl::RG_INTEGER => 2,
+                gl::RGB | gl::RGB_INTEGER => 3,
+                gl::RGBA | gl::RGBA_INTEGER | gl::BGRA | gl::BGRA_INTEGER => 4,
+                gl::DEPTH_STENCIL => 0, // always a packed type
+                other => panic!("{}: format {other:#x}", d.name),
+            };
+            let bytes = match f.gltype {
+                gl::UNSIGNED_BYTE | gl::BYTE => channels,
+                gl::UNSIGNED_SHORT | gl::SHORT | gl::HALF_FLOAT => 2 * channels,
+                gl::UNSIGNED_INT | gl::INT | gl::FLOAT => 4 * channels,
+                gl::UNSIGNED_SHORT_5_6_5
+                | gl::UNSIGNED_SHORT_5_6_5_REV
+                | gl::UNSIGNED_SHORT_4_4_4_4
+                | gl::UNSIGNED_SHORT_4_4_4_4_REV
+                | gl::UNSIGNED_SHORT_5_5_5_1
+                | gl::UNSIGNED_SHORT_1_5_5_5_REV => 2,
+                gl::UNSIGNED_BYTE_3_3_2 | gl::UNSIGNED_BYTE_2_3_3_REV => 1,
+                gl::UNSIGNED_INT_8_8_8_8
+                | gl::UNSIGNED_INT_8_8_8_8_REV
+                | gl::UNSIGNED_INT_10_10_10_2
+                | gl::UNSIGNED_INT_2_10_10_10_REV
+                | gl::UNSIGNED_INT_10F_11F_11F_REV
+                | gl::UNSIGNED_INT_5_9_9_9_REV
+                | gl::UNSIGNED_INT_24_8 => 4,
+                gl::FLOAT_32_UNSIGNED_INT_24_8_REV => 8,
+                other => panic!("{}: type {other:#x}", d.name),
+            };
+            assert_eq!(bytes, d.block_bytes, "{}", d.name);
+        }
+    }
+
     #[test]
     fn table_is_sorted_and_complete() {
         assert!(DESCS.windows(2).all(|w| w[0].format < w[1].format));

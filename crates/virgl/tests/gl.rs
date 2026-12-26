@@ -208,6 +208,37 @@ fn framebuffer_status_changes_and_recreated_names() {
 }
 
 #[test]
+fn new_resources_hold_nothing() {
+    let Some(mut r) = renderer() else { return };
+    // Dirty some memory and free it, so that the driver has something to hand out again.
+    let mut dirt = vec![0xA5u8; 256 * 256 * 4];
+    for id in 1..=8 {
+        r.resource_create(id, &texture(BGRA, 256, 256)).unwrap();
+        r.attach_backing(id, iov(&mut dirt)).unwrap();
+        r.transfer_to_host(0, id, &whole(256, 256)).unwrap();
+        r.resource_create(100 + id, &buffer(256 * 1024, VERTEX_BUFFER)).unwrap();
+        r.attach_backing(100 + id, iov(&mut dirt)).unwrap();
+        r.transfer_to_host(0, 100 + id, &whole(256 * 1024, 1)).unwrap();
+    }
+    for id in 1..=8 {
+        r.resource_unref(id);
+        r.resource_unref(100 + id);
+    }
+    for id in 1..=8 {
+        for (id, args, region) in [
+            (id, texture(BGRA, 256, 256), whole(256, 256)),
+            (100 + id, buffer(256 * 1024, VERTEX_BUFFER), whole(256 * 1024, 1)),
+        ] {
+            let mut out = vec![0xFFu8; 256 * 1024];
+            r.resource_create(id, &args).unwrap();
+            r.attach_backing(id, iov(&mut out)).unwrap();
+            r.transfer_from_host(0, id, &region).unwrap();
+            assert!(out.iter().all(|&b| b == 0), "resource {id}");
+        }
+    }
+}
+
+#[test]
 fn staging_and_command_stream_transfers() {
     let Some(mut r) = renderer() else { return };
     r.ctx_create(1, "test").unwrap();
@@ -292,6 +323,65 @@ fn survives_garbage() {
             r.ctx_destroy(1);
             r.ctx_create(1, "fuzz").unwrap();
         }
+    }
+}
+
+/// Resources of every shape and transfers that nearly fit: nothing outside the guest's pieces may change.
+#[test]
+fn hostile_transfers_stay_in_the_backing() {
+    let Some(mut r) = renderer() else { return };
+    let mut x = 0x0123_4567_89ab_cdefu64;
+    let mut next = move |n: u32| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 16) as u32 % n
+    };
+    const PIECE: usize = 1000;
+    let mut memory = vec![0xEEu8; 64 * 2 * PIECE];
+    let p = memory.as_mut_ptr();
+    // Every other thousand bytes belongs to the guest.
+    // SAFETY: inside `memory`.
+    let pieces: Vec<_> = (0..64).map(|i| IoVec { ptr: unsafe { p.add(i * 2 * PIECE) }, len: PIECE }).collect();
+    let (mut made, mut moved) = (0, 0);
+    for _ in 0..600 {
+        let small = |n: u32| if n == 0 { u32::MAX } else { n };
+        let target = next(9);
+        let size = 1 + next(40);
+        let args = ResourceCreate {
+            target,
+            format: next(320),
+            bind: [0, 2, 8, 10, 1 << 4, 1 << 17, 1 << 19][next(7) as usize],
+            width: if target == 0 { small(next(5000)) } else { size },
+            height: if matches!(target, 0 | 1 | 6) { 1 } else { size },
+            depth: if target == 3 { 1 + next(8) } else { 1 },
+            array_size: [1, 1, 1, 1, 6, 1, 4, 4, 6][target as usize],
+            last_level: next(3),
+            nr_samples: if next(8) == 0 { next(9) } else { 0 },
+            flags: 0,
+        };
+        if r.resource_create(1, &args).is_err() {
+            continue;
+        }
+        made += 1;
+        r.attach_backing(1, pieces.clone()).unwrap();
+        for _ in 0..4 {
+            let region = Box3 { x: next(4), y: next(3) * next(2), z: next(3) * next(2), w: next(42), h: 1 + next(size), d: 1 + next(3) * next(2) };
+            let t = Transfer {
+                level: next(3) * next(2),
+                stride: if next(2) == 0 { 0 } else { next(1000) },
+                layer_stride: if next(2) == 0 { 0 } else { next(20_000) },
+                offset: if next(2) == 0 { 0 } else { next(65_000).into() },
+                region,
+            };
+            moved += u32::from(r.transfer_to_host(0, 1, &t).is_ok());
+            moved += u32::from(r.transfer_from_host(0, 1, &t).is_ok());
+        }
+        r.resource_unref(1);
+    }
+    assert!(made > 50 && moved > 50, "{made} resources, {moved} transfers");
+    for (i, gap) in memory.chunks(PIECE).enumerate().filter(|(i, _)| i % 2 == 1) {
+        assert!(gap.iter().all(|&b| b == 0xEE), "written outside, after piece {}", i / 2);
     }
 }
 

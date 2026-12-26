@@ -25,6 +25,8 @@ pub struct Queries {
     map: *const u64,
     pending: VecDeque<Pending>,
     next: u64,
+    /// A wait ran out. The next ones do not wait until something arrives: there may be thousands.
+    stuck: bool,
 }
 
 pub fn signalled(sync: GLsync, timeout_ns: u64) -> bool {
@@ -45,7 +47,7 @@ impl Queries {
             gl::NamedBufferStorage(buffer, size, [0u64; SLOTS].as_ptr().cast(), flags | gl::CLIENT_STORAGE_BIT);
             gl::MapNamedBufferRange(buffer, 0, size, flags)
         };
-        Queries { buffer, map: map.cast(), pending: VecDeque::new(), next: 0 }
+        Queries { buffer, map: map.cast(), pending: VecDeque::new(), next: 0, stuck: false }
     }
 
     /// Asks for the result of `q`, whose context must be current.
@@ -70,9 +72,11 @@ impl Queries {
 
     fn finish_oldest(&mut self, timeout_ns: u64) -> bool {
         let Some(p) = self.pending.front() else { return false };
-        if !signalled(p.sync, timeout_ns) && timeout_ns < PATIENCE_NS {
+        let arrived = signalled(p.sync, if self.stuck { 0 } else { timeout_ns });
+        if !arrived && timeout_ns < PATIENCE_NS {
             return false;
         }
+        self.stuck = !arrived;
         let Some(p) = self.pending.pop_front() else { return false };
         // SAFETY: the slot is mapped and the GPU is done with it.
         let value = unsafe {
