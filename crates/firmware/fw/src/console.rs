@@ -11,6 +11,8 @@ static PRESENT: Global<bool> = Global::new(false);
 pub fn present() -> bool {
     *PRESENT.get()
 }
+static TX_CREDIT: Global<u8> = Global::new(0);
+static DEBUGCON_ON: Global<bool> = Global::new(false);
 
 pub fn init() {
     outb(COM1 + 7, 0x5A); // scratch register
@@ -22,19 +24,28 @@ pub fn init() {
     outb(COM1 + 3, 0x03); // 8N1
     outb(COM1 + 2, 0xC7); // FIFO on
     outb(COM1 + 4, 0x03); // DTR|RTS
+    *TX_CREDIT.get() = 0;
+    *DEBUGCON_ON.get() = inb(DEBUGCON) == 0xE9;
 }
 
 pub fn putc(b: u8) {
-    outb(DEBUGCON, b);
+    if *DEBUGCON_ON.get() {
+        outb(DEBUGCON, b);
+    }
     if !present() {
         return;
     }
-    // Bounded wait for THRE so a VMM that does not model LSR cannot hang us.
-    for _ in 0..20_000 {
-        if inb(COM1 + 5) & 0x20 != 0 {
-            break;
+    let credit = TX_CREDIT.get();
+    if *credit == 0 {
+        // Bounded wait for THRE so a VMM that does not model LSR cannot hang us.
+        for _ in 0..20_000 {
+            if inb(COM1 + 5) & 0x20 != 0 {
+                break;
+            }
         }
+        *credit = 16;
     }
+    *credit -= 1;
     outb(COM1, b);
 }
 

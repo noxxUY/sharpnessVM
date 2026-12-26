@@ -12,6 +12,8 @@ pub const FW_CFG_SIGNATURE: u16 = 0x0000;
 pub const FW_CFG_NB_CPUS: u16 = 0x0005;
 pub const FW_CFG_FILE_DIR: u16 = 0x0019;
 
+static FILES: Global<Option<Vec<File>>> = Global::new(None);
+
 pub fn select(sel: u16) {
     outw(SEL, sel);
 }
@@ -42,7 +44,7 @@ pub struct File {
     pub select: u16,
 }
 
-pub fn files() -> Vec<File> {
+fn read_files() -> Vec<File> {
     let mut v = Vec::new();
     select(FW_CFG_FILE_DIR);
     let count = read_u32_be();
@@ -57,8 +59,19 @@ pub fn files() -> Vec<File> {
     v
 }
 
+fn cached_files() -> &'static Vec<File> {
+    if FILES.get().is_none() {
+        *FILES.get() = Some(read_files());
+    }
+    FILES.get().as_ref().unwrap()
+}
+
+pub fn files() -> Vec<File> {
+    cached_files().clone()
+}
+
 pub fn find(name: &str) -> Option<File> {
-    files().into_iter().find(|f| f.name == name)
+    cached_files().iter().find(|f| f.name == name).cloned()
 }
 
 pub fn read_file(f: &File) -> Vec<u8> {
