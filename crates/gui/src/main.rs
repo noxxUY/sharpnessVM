@@ -58,13 +58,23 @@ fn open_main(manager: Entity<manager::Manager>, new_dialog: bool, cx: &mut App) 
         let handle = window.window_handle();
         let list = manager.update(cx, |m, _| {
             m.window = Some(handle);
+            m.hidden = false;
             m.list_focus.clone()
         });
         window.focus(&list, cx);
+        let watched = manager.downgrade();
+        window
+            .observe_window_visibility(move |visibility, _, cx| {
+                let _ = watched.update(cx, |m, _| m.hidden = !visibility.is_visible());
+            })
+            .detach();
         let view = manager.clone();
         cx.new(|cx| {
             cx.on_release(move |_: &mut Root, cx| {
-                manager.update(cx, |m, _| m.window = m.window.filter(|w| *w != handle));
+                manager.update(cx, |m, _| {
+                    m.window = m.window.filter(|w| *w != handle);
+                    m.hidden = m.window.is_none();
+                });
             })
             .detach();
             Root::new(view, window, cx)

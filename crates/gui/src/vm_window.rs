@@ -25,6 +25,8 @@ struct VmWindow {
     terminal: Entity<TerminalView>,
     /// Showing the serial console instead of the screen.
     console: bool,
+    /// The platform is not presenting this window (minimized or on another desktop).
+    hidden: bool,
     title: String,
 }
 
@@ -76,6 +78,11 @@ impl VmWindow {
             cx.notify();
         })
         .detach();
+        cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            this.hidden = !visibility.is_visible();
+            this.update_screen_visibility(cx);
+        })
+        .detach();
         cx.on_release(|this, cx| {
             this.screen.update(cx, |s, _| s.window_closed());
             let screen = this.screen.clone();
@@ -89,7 +96,7 @@ impl VmWindow {
         .detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| this.update(cx, |v, cx| v.may_close(window, cx)).unwrap_or(true));
-        let mut view = Self { manager, name, screen, terminal, console: false, title: String::new() };
+        let mut view = Self { manager, name, screen, terminal, console: false, hidden: false, title: String::new() };
         view.update_title(window, cx);
         view
     }
@@ -180,9 +187,14 @@ impl VmWindow {
 
     fn show_console(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.console = on;
-        self.screen.update(cx, |s, _| s.set_visible(!on));
+        self.update_screen_visibility(cx);
         self.focus_content(window, cx);
         cx.notify();
+    }
+
+    fn update_screen_visibility(&self, cx: &mut Context<Self>) {
+        let visible = !self.hidden && !self.console;
+        self.screen.update(cx, |s, _| s.set_visible(visible));
     }
 
     fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {

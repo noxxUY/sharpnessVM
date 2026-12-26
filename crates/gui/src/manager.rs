@@ -73,6 +73,8 @@ pub(crate) struct Runtime {
 pub struct Manager {
     /// The main window, while it is open.
     pub(crate) window: Option<AnyWindowHandle>,
+    /// Nobody sees the main window: it is minimized, on another desktop or closed.
+    pub(crate) hidden: bool,
     /// What programs started later ask of this one.
     requests: Option<Receiver<Request>>,
     looked: Instant,
@@ -171,7 +173,7 @@ impl Manager {
         })
         .detach();
         let snapshot_test = selftest_snapshot_vm.is_some();
-        let mut this = Self { window: None, requests, looked: Instant::now(), lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
+        let mut this = Self { window: None, hidden: true, requests, looked: Instant::now(), lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
             snap_busy: Arc::new(Mutex::new(None)),
             copying: Vec::new(),
             snapshots: Vec::new(),
@@ -298,7 +300,7 @@ impl Manager {
         let mut ready = false;
         let shown = self.selected.clone().map(|n| (n, self.page()));
         for (name, rt) in self.runtimes.iter_mut() {
-            let details = shown.as_ref().is_some_and(|(n, p)| n == name && *p == Page::Details);
+            let details = !self.hidden && shown.as_ref().is_some_and(|(n, p)| n == name && *p == Page::Details);
             rt.screen.update(cx, |s, _| s.set_preview(details));
             loop {
                 match rt.session.events.try_recv() {
