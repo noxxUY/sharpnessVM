@@ -11,7 +11,7 @@ workspace = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 devices = { version = "0.1.0", path = "../devices" }
-env_logger = "0.11.13"
+env_logger = { version = "0.11.13", default-features = false, features = ["auto-color", "humantime"] }
 hv = { version = "0.1.0", path = "../hv" }
 log = "0.4.35"
 vmm = { version = "0.1.0", path = "../vmm" }
