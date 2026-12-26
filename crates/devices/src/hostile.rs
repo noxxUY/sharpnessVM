@@ -285,8 +285,14 @@ fn hostile_ahci() {
         if rng.below(64) == 0 {
             poke_anywhere(rng, &mut f);
         }
-        if rng.below(8) == 0 {
-            std::thread::yield_now(); // the ports have threads of their own
+        if rng.below(2) == 0 {
+            // The ports have threads of their own: without some time for them, the next round stops every command before it starts.
+            let until = std::time::Instant::now() + std::time::Duration::from_micros(500);
+            let mut issued = [0xFF; 4];
+            while issued != [0; 4] && std::time::Instant::now() < until {
+                std::thread::yield_now();
+                f.bar_read(5, port + 0x38, &mut issued);
+            }
         }
     });
     drop(f); // waits for them
