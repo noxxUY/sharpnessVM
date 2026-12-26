@@ -74,7 +74,7 @@ const DARK: Palette = Palette {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThemeChoice {
-    /// Light or dark, as Windows is set.
+    /// Light or dark, as the desktop is set.
     System,
     Light,
     Dark,
@@ -89,7 +89,7 @@ impl ThemeChoice {
 
     pub fn label(self) -> &'static str {
         match self {
-            ThemeChoice::System => tr("Como Windows"),
+            ThemeChoice::System => like_the_system(),
             ThemeChoice::Light => tr("Claro"),
             ThemeChoice::Dark => tr("Oscuro"),
         }
@@ -251,6 +251,10 @@ fn apply(choice: ThemeChoice, cx: &mut App) {
             let _ = w.update(cx, |_, window, cx| paint_title_bar(window, cx));
         }
     });
+}
+
+pub fn like_the_system() -> &'static str {
+    if cfg!(windows) { tr("Como Windows") } else { tr("Como el sistema") }
 }
 
 /// Name of the windows for the desktop, which finds the icon through the `.desktop` file of the same name.

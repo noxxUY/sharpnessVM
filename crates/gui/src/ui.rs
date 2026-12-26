@@ -478,7 +478,7 @@ impl Manager {
             .into_any_element()
     }
 
-    /// Nothing runs without Windows Hypervisor Platform, so it stays in sight until it is on.
+    /// Nothing runs without the hypervisor of the system, so it stays in sight until it is on.
     fn hypervisor_notice(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         h_flex()
@@ -491,16 +491,18 @@ impl Manager {
             .border_color(theme.border)
             .text_sm()
             .child(svg().path("icons/triangle-alert.svg").size(px(16.0)).flex_none().text_color(theme.warning))
-            .child(div().flex_1().min_w_0().child(
-                tr("Las máquinas no pueden arrancar: falta activar «Plataforma del hipervisor de Windows». Marcala en la lista de características y reiniciá la PC."),
-            ))
+            .child(div().flex_1().min_w_0().child(if cfg!(windows) {
+                tr("Las máquinas no pueden arrancar: falta activar «Plataforma del hipervisor de Windows». Marcala en la lista de características y reiniciá la PC.")
+            } else {
+                tr("Las máquinas no pueden arrancar: tu usuario no puede usar KVM. Activá la virtualización en la BIOS de la PC y agregá tu usuario al grupo «kvm».")
+            }))
             .child(Button::new("whp-again").ghost().small().label(tr("Volver a comprobar")).on_click(cx.listener(|m, _, _w, cx| m.check_hypervisor(cx))))
-            .child(Button::new("whp-on").small().label(tr("Abrir la lista")).on_click(cx.listener(|m, _, _w, cx| {
+            .children(cfg!(windows).then(|| Button::new("whp-on").small().label(tr("Abrir la lista")).on_click(cx.listener(|m, _, _w, cx| {
                 if let Err(e) = std::process::Command::new("optionalfeatures.exe").spawn() {
                     m.flash = Some(trf!("No se pudo abrir la lista de características: {}", e));
                     cx.notify();
                 }
-            })))
+            }))))
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> AnyElement {

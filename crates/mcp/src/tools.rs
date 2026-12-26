@@ -306,7 +306,7 @@ fn text(t: impl Into<String>) -> Value {
 
 /// The screen as it is.
 fn look(desk: &Desk) -> Result<Content> {
-    let Some(shot) = desk.shot() else { return Ok(vec![text("The screen shows nothing yet.")]) };
+    let Some(shot) = desk.first_shot() else { return Ok(vec![text("The screen shows nothing yet.")]) };
     let (w, h) = picture::size_for(shot.width, shot.height);
     Ok(vec![text(format!("Screen, {w}x{h}:")), json!({ "type": "image", "data": desk.encode(&shot)?, "mimeType": "image/png" })])
 }
@@ -323,7 +323,7 @@ fn after(desk: &Desk, wanted: bool, cancelled: &AtomicBool) -> Result<Content> {
 
 /// Pixels of the picture to the units of the pointer, 0 to 32767 across the screen.
 fn point(desk: &Desk, x: i64, y: i64) -> Result<(u32, u32)> {
-    let shot = desk.shot().context("the screen shows nothing yet")?;
+    let shot = desk.first_shot().context("the screen shows nothing yet")?;
     let (w, h) = picture::size_for(shot.width, shot.height);
     ensure!((0..w as i64).contains(&x) && (0..h as i64).contains(&y), "({x}, {y}) is outside the picture, which is {w}x{h}");
     let units = |v: i64, size: u32| ((2 * v as u64 + 1) * 32768 / (2 * size as u64)) as u32;

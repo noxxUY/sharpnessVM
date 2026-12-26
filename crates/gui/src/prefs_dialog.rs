@@ -91,7 +91,12 @@ impl PrefsView {
                 }))
         };
         let tiles: Vec<_> = ThemeChoice::ALL.into_iter().map(tile).collect();
-        v_flex().gap_3().child(note(tr("«Como Windows» cambia solo entre claro y oscuro cuando cambia Windows."), cx)).child(h_flex().flex_wrap().gap_3().children(tiles))
+        let follows = if cfg!(windows) {
+            tr("«Como Windows» cambia solo entre claro y oscuro cuando cambia Windows.")
+        } else {
+            tr("«Como el sistema» cambia solo entre claro y oscuro cuando cambia tu escritorio.")
+        };
+        v_flex().gap_3().child(note(follows, cx)).child(h_flex().flex_wrap().gap_3().children(tiles))
             .child(div().pt_2().child(row(tr("Idioma"), h_flex().child(self.language(cx)))))
             .child(help(tr("También es el idioma de la BIOS de las máquinas, salvo que elijas otro en la suya."), cx))
             .into_any_element()
@@ -99,7 +104,7 @@ impl PrefsView {
 
     fn language(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = prefs::get(cx).language;
-        let name = |l: Option<Lang>| l.map_or(tr("Como Windows"), Lang::name);
+        let name = |l: Option<Lang>| l.map_or(brand::like_the_system(), Lang::name);
         Button::new("language").label(name(current)).small().dropdown_caret(true).dropdown_menu(move |mut menu, _w, _cx| {
             for l in [None].into_iter().chain(Lang::ALL.map(Some)) {
                 menu = menu.item(PopupMenuItem::new(name(l)).checked(l == current).on_click(move |_, _w, cx| {
@@ -145,7 +150,14 @@ impl PrefsView {
                         cx.notify();
                     }))),
             ))
-            .child(help(tr("Windows Hypervisor Platform, la parte de Windows que ejecuta las máquinas."), cx))
+            .child(help(
+                if cfg!(windows) {
+                    tr("Windows Hypervisor Platform, la parte de Windows que ejecuta las máquinas.")
+                } else {
+                    tr("KVM, la parte de Linux que ejecuta las máquinas.")
+                },
+                cx,
+            ))
             .child(row(
                 tr("Máquinas"),
                 h_flex().gap_2().items_center().child(div().flex_1().min_w_0().truncate().child(root)).child(Button::new("root-open").label(tr("Abrir")).small().on_click(cx.listener(
@@ -244,7 +256,11 @@ impl PrefsView {
             .text_sm()
             .child(svg().path("brand/saw.svg").size(px(40.0)).text_color(cx.theme().foreground))
             .child(trf!("Versión {}", env!("CARGO_PKG_VERSION")))
-            .child(tr("Máquinas virtuales para Windows 11, escritas en Rust, sobre Windows Hypervisor Platform."))
+            .child(if cfg!(windows) {
+                tr("Máquinas virtuales para Windows 11, escritas en Rust, sobre Windows Hypervisor Platform.")
+            } else {
+                tr("Máquinas virtuales para Linux, escritas en Rust, sobre KVM.")
+            })
             .into_any_element()
     }
 }

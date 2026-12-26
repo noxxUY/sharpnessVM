@@ -52,6 +52,18 @@ impl Desk {
         Shot::take(&*self.display)
     }
 
+    /// The same, giving a machine this session has just connected to a moment to hand over its first picture.
+    pub fn first_shot(&self) -> Option<Shot> {
+        let limit = Instant::now() + Duration::from_secs(2);
+        loop {
+            let shot = self.shot();
+            if shot.is_some() || Instant::now() >= limit {
+                return shot;
+            }
+            sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn encode(&self, shot: &Shot) -> Result<String> {
         shot.encode(self.display.cursor().as_ref())
     }

@@ -804,7 +804,10 @@ mod tests {
         r.w32(0x100 + 0x18, 0x3000); // entries of length 0
         r.w16(0x100 + 0x12, 0x0011);
         r.w32(0x100, 1 << 20 | 0x1C | SD_RUN);
-        std::thread::sleep(Duration::from_millis(30));
+        let limit = Instant::now() + Duration::from_secs(5);
+        while r.r32(0x100) & SD_RUN != 0 && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(r.r32(0x100) & SD_RUN, 0);
         assert_ne!(r.r32(0x100) >> 24 & u32::from(STS_DESCRIPTOR_ERROR), 0);
     }

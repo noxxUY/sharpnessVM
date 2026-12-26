@@ -20,6 +20,19 @@ const IDENTITY_MAP: u64 = 0xFEFF_C000;
 const TSS: usize = 0xFEFF_D000;
 /// First of the CPUID leaves with which a hypervisor describes itself.
 const HYPERVISOR_LEAF: u32 = 0x4000_0000;
+/// Where KVM's own go when Hyper-V's take the first place, which is the only one Windows looks at.
+const KVM_LEAF: u32 = 0x4000_0100;
+/// Of Hyper-V's features, what Windows and Linux use here: reference counter and TSC page, synthetic interrupts and
+/// timers, APIC registers, hypercalls, processor index and frequencies.
+const HV_FEATURES: u32 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 9 | 1 << 11;
+/// Posting messages and signaling events, which come with the synthetic interrupts.
+const HV_PRIVILEGES: u32 = 1 << 4 | 1 << 5;
+/// Fast hypercalls with XMM registers, frequency registers and timers that interrupt directly.
+const HV_FEATURES_EDX: u32 = 1 << 4 | 1 << 8 | 1 << 19;
+/// Flush of other processors' TLBs, no watchdogs, no AutoEOI, interrupts to groups and extended processor masks.
+const HV_HINTS: u32 = 1 << 2 | 1 << 5 | 1 << 9 | 1 << 10 | 1 << 11;
+/// "This hypercall does not exist".
+const HV_STATUS_INVALID_HYPERCALL_CODE: u64 = 2;
 
 fn api<T>(op: &'static str, r: std::result::Result<T, kvm_ioctls::Error>) -> Result<T> {
     r.map_err(|e| Error::Api { op, source: std::io::Error::from_raw_os_error(e.errno()) })
@@ -81,6 +94,19 @@ fn cpuid(kvm: &Device, config: &VmConfig) -> Result<CpuId> {
     let mut all = api("KVM_GET_SUPPORTED_CPUID", kvm.get_supported_cpuid(KVM_MAX_CPUID_ENTRIES))?.as_slice().to_vec();
     if !config.enlightenments {
         all.retain(|e| e.function & 0xF000_0000 != HYPERVISOR_LEAF);
+    } else {
+        match hyperv_leaves(kvm) {
+            Ok(leaves) => {
+                for e in all.iter_mut().filter(|e| e.function & 0xF000_0000 == HYPERVISOR_LEAF) {
+                    e.function += KVM_LEAF - HYPERVISOR_LEAF;
+                    if e.function == KVM_LEAF {
+                        e.eax = KVM_LEAF + 1;
+                    }
+                }
+                all.extend(leaves);
+            }
+            Err(e) => log::info!("no Hyper-V enlightenments: {e}"),
+        }
     }
     let deadline_timer = kvm.check_extension(Cap::TscDeadlineTimer);
     let cpus = config.cpu_count;
@@ -127,6 +153,33 @@ fn cpuid(kvm: &Device, config: &VmConfig) -> Result<CpuId> {
         }
     }
     CpuId::from_entries(&all).map_err(|e| Error::Unsupported(format!("CPUID table: {e:?}")))
+}
+
+/// The leaves with which this looks like Hyper-V to the guest, as far as this kernel goes.
+fn hyperv_leaves(kvm: &Device) -> Result<Vec<kvm_cpuid_entry2>> {
+    // _IOWR(KVMIO, 0xc1, struct kvm_cpuid2)
+    const KVM_GET_SUPPORTED_HV_CPUID: u64 = 0xC008_AEC1;
+    if kvm.check_extension_raw(u64::from(KVM_CAP_SYS_HYPERV_CPUID)) <= 0 || !kvm.check_extension(Cap::HypervSynic2) {
+        return Err(Error::Unsupported("this kernel does not have them".into()));
+    }
+    let mut table = CpuId::new(32).map_err(|e| Error::Unsupported(format!("CPUID table: {e:?}")))?;
+    // SAFETY: the table has room for the number of entries it says.
+    if unsafe { libc::ioctl(kvm.as_raw_fd(), KVM_GET_SUPPORTED_HV_CPUID, table.as_mut_fam_struct_ptr()) } < 0 {
+        return Err(last_error("KVM_GET_SUPPORTED_HV_CPUID"));
+    }
+    let text = |t: &[u8; 4]| u32::from_le_bytes(*t);
+    let mut leaves = table.as_slice().to_vec();
+    leaves.retain(|e| (HYPERVISOR_LEAF..=HYPERVISOR_LEAF + 5).contains(&e.function));
+    for e in &mut leaves {
+        match e.function - HYPERVISOR_LEAF {
+            0 => (e.eax, e.ebx, e.ecx, e.edx) = (HYPERVISOR_LEAF + 5, text(b"Micr"), text(b"osof"), text(b"t Hv")),
+            3 => (e.eax, e.ebx, e.ecx, e.edx) = (e.eax & HV_FEATURES, e.ebx & HV_PRIVILEGES, 0, e.edx & HV_FEATURES_EDX),
+            // Never report long waits for a lock.
+            4 => (e.eax, e.ebx) = (e.eax & HV_HINTS, u32::MAX),
+            _ => {}
+        }
+    }
+    Ok(leaves)
 }
 
 /// What differs from one vCPU to the next.
@@ -253,6 +306,9 @@ impl Vm for KvmVm {
     fn create_vcpu(&self, index: u32) -> Result<KvmVcpu> {
         let fd = api("KVM_CREATE_VCPU", self.shared.fd.create_vcpu(u64::from(index)))?;
         api("KVM_SET_CPUID2", fd.set_cpuid2(&cpuid_of(&self.cpuid, index)))?;
+        if self.cpuid.as_slice().iter().any(|e| e.function == HYPERVISOR_LEAF + 3) {
+            api("enable KVM_CAP_HYPERV_SYNIC2", fd.enable_cap(&kvm_enable_cap { cap: KVM_CAP_HYPERV_SYNIC2, ..Default::default() }))?;
+        }
         self.shared.vcpus.lock().unwrap().push(fd.as_raw_fd());
         log::debug!("vcpu{index} of {} created", self.cpus);
         let mut fd = fd;
@@ -451,6 +507,13 @@ impl Vcpu for KvmVcpu {
                             m.data = 0;
                         }
                         m.error = 0;
+                    }
+                    // A change of the synthetic interrupt pages, or a hypercall for devices that this machine does not have.
+                    KVM_EXIT_HYPERV => {
+                        let h = &mut run.__bindgen_anon_1.hyperv;
+                        if h.type_ == KVM_EXIT_HYPERV_HCALL {
+                            h.u.hcall.result = HV_STATUS_INVALID_HYPERCALL_CODE;
+                        }
                     }
                     KVM_EXIT_HLT => return Ok(Exit::Halt),
                     KVM_EXIT_IRQ_WINDOW_OPEN | KVM_EXIT_INTR => {}
