@@ -31,8 +31,9 @@ const D_SHADERS: u32 = 1 << 7;
 const D_VERTEX: u32 = 1 << 8;
 const D_SYSVALS: u32 = 1 << 9;
 const D_SRGB: u32 = 1 << 10;
+const D_CLEARED: u32 = 1 << 11;
 /// Bindings another GL context may have changed the contents of.
-const D_ALL: u32 = (1 << 11) - 1;
+const D_ALL: u32 = (1 << 12) - 1;
 
 #[derive(Clone, Default)]
 pub struct BufferRange {
@@ -834,6 +835,10 @@ impl Sub {
         }
         if d & D_RASTER != 0 {
             self.emit_raster();
+        } else if d & D_CLEARED != 0 {
+            // clear() disables these two tests directly; restore only the state it touched.
+            enable(gl::SCISSOR_TEST, self.rs.scissor());
+            enable(gl::RASTERIZER_DISCARD, self.rs.discard());
         }
         if d & D_SAMPLE_MASK != 0 {
             // SAFETY: mask word 0 always exists.
@@ -847,7 +852,7 @@ impl Sub {
                 gl::PatchParameterfv(gl::PATCH_DEFAULT_INNER_LEVEL, self.tess_levels[4..].as_ptr());
             }
         }
-        self.dirty &= !(D_BLEND | D_DEPTH | D_STENCIL | D_RASTER | D_SAMPLE_MASK | D_TESS);
+        self.dirty &= !(D_BLEND | D_DEPTH | D_STENCIL | D_RASTER | D_CLEARED | D_SAMPLE_MASK | D_TESS);
         if self.dirty_viewports != 0 {
             self.emit_viewports();
         }
@@ -875,7 +880,7 @@ impl Sub {
             }
             clear_zs(buffers, depth, stencil);
         }
-        self.dirty |= D_RASTER;
+        self.dirty |= D_CLEARED;
         if buffers >> 2 != 0 {
             self.dirty |= D_BLEND;
         }
