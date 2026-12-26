@@ -428,10 +428,6 @@ impl WhpVcpu {
         if access_type == 2 {
             return Ok(Exit::Shutdown(format!("guest executed unmapped memory at gpa {:#x} (rip {rip:#x})", mem.Gpa)));
         }
-        let bytes = &mem.InstructionBytes[..mem.InstructionByteCount as usize];
-        if bytes.is_empty() {
-            return Err(Error::Unsupported(format!("MMIO at {:#x} without instruction bytes", mem.Gpa)));
-        }
         let attrs = unsafe { ctx.VpContext.Cs.Anonymous.Attributes };
         let bitness = if attrs & (1 << 13) != 0 {
             64
@@ -439,6 +435,16 @@ impl WhpVcpu {
             32
         } else {
             16
+        };
+        // The processor does not always report the instruction (seen on AMD under load): read it from memory then.
+        let mut fetched = [0u8; 16];
+        let bytes = if mem.InstructionByteCount > 0 {
+            &mem.InstructionBytes[..mem.InstructionByteCount as usize]
+        } else {
+            let start = if bitness == 64 { rip } else { ctx.VpContext.Cs.Base.wrapping_add(rip) & 0xFFFF_FFFF };
+            let len = (0x1000 - (start & 0xFFF)).min(16) as usize;
+            self.guest_memory(start, &mut fetched[..len], false)?;
+            &fetched[..len]
         };
         let decoded = mmio::decode(bytes, bitness, rip)
             .or_else(|e| {
