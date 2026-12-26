@@ -38,7 +38,8 @@ pub struct Fat<D: BlockRead> {
     root_start: u64,
     root_sectors: u64,
     clusters: u32,
-    fat_cache: Option<(u64, [u8; SECTOR])>,
+    fat_window: Vec<u8>,
+    fat_window_start: u64,
 }
 
 fn u16le(b: &[u8], o: usize) -> u16 {
@@ -82,7 +83,19 @@ impl<D: BlockRead> Fat<D> {
             0..4085 => 12,
             _ => 16,
         };
-        Ok(Self { dev, sectors_per_cluster: spc, fat_start: reserved, data_start, bits, root_cluster, root_start, root_sectors, clusters, fat_cache: None })
+        Ok(Self {
+            dev,
+            sectors_per_cluster: spc,
+            fat_start: reserved,
+            data_start,
+            bits,
+            root_cluster,
+            root_start,
+            root_sectors,
+            clusters,
+            fat_window: Vec::new(),
+            fat_window_start: 0,
+        })
     }
 
     pub fn cluster_bytes(&self) -> usize {
@@ -95,16 +108,34 @@ impl<D: BlockRead> Fat<D> {
 
     fn fat_byte(&mut self, off: u64) -> Result<u8, FatError> {
         let sector = self.fat_start + off / SECTOR as u64;
-        let need = match &self.fat_cache {
-            Some((s, _)) => *s != sector,
-            None => true,
-        };
-        if need {
+        let cached_sectors = (self.fat_window.len() / SECTOR) as u64;
+        let cached = !self.fat_window.is_empty()
+            && sector >= self.fat_window_start
+            && sector - self.fat_window_start < cached_sectors;
+        if !cached {
+            self.fat_window.clear();
+            self.fat_window_start = 0;
+            let relative = sector.checked_sub(self.fat_start).ok_or(FatError::Corrupt)?;
+            let start = self.fat_start + relative / 64 * 64;
+            let end = self.data_start.min(self.dev.sectors());
+            let nsectors = end.saturating_sub(start).min(64);
+            if sector < end && nsectors > sector - start {
+                self.fat_window.resize(nsectors as usize * SECTOR, 0);
+                if self.dev.read(start, &mut self.fat_window).is_ok() {
+                    self.fat_window_start = start;
+                } else {
+                    self.fat_window.clear();
+                }
+            }
+        }
+        if self.fat_window.is_empty() {
             let mut b = [0u8; SECTOR];
             self.dev.read(sector, &mut b).map_err(|_| FatError::Io)?;
-            self.fat_cache = Some((sector, b));
+            self.fat_window.extend_from_slice(&b);
+            self.fat_window_start = sector;
         }
-        Ok(self.fat_cache.as_ref().unwrap().1[(off % SECTOR as u64) as usize])
+        let index = (sector - self.fat_window_start) as usize * SECTOR + (off % SECTOR as u64) as usize;
+        Ok(self.fat_window[index])
     }
 
     fn next_cluster(&mut self, c: u32) -> Result<Option<u32>, FatError> {
@@ -322,9 +353,46 @@ fn short_name(n: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{MemDisk, Partition};
+    use crate::block::{IoError, MemDisk, Partition};
     use crate::gpt;
     use crate::mkdisk::build_disk;
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+
+    struct CountingDisk {
+        disk: MemDisk,
+        reads: Rc<RefCell<Vec<(u64, usize, bool)>>>,
+        fail_large: bool,
+    }
+
+    impl BlockRead for CountingDisk {
+        fn sectors(&self) -> u64 {
+            self.disk.sectors()
+        }
+
+        fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
+            let large = buf.len() > SECTOR;
+            self.reads.borrow_mut().push((lba, buf.len(), large && self.fail_large));
+            if large && self.fail_large {
+                return Err(IoError);
+            }
+            self.disk.read(lba, buf)
+        }
+    }
+
+    fn fat12_disk(fat_sectors: u16) -> Vec<u8> {
+        let sectors = 2000usize;
+        let mut d = vec![0u8; sectors * SECTOR];
+        d[11..13].copy_from_slice(&512u16.to_le_bytes());
+        d[13] = 1;
+        d[14..16].copy_from_slice(&1u16.to_le_bytes());
+        d[16] = 1;
+        d[17..19].copy_from_slice(&16u16.to_le_bytes());
+        d[19..21].copy_from_slice(&(sectors as u16).to_le_bytes());
+        d[22..24].copy_from_slice(&fat_sectors.to_le_bytes());
+        d[510..512].copy_from_slice(&[0x55, 0xAA]);
+        d
+    }
 
     fn sample() -> (Vec<u8>, Vec<u8>) {
         let big: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
@@ -417,5 +485,67 @@ mod tests {
         assert!(Fat::open(MemDisk(vec![0u8; 4096])).is_err());
         let mut d = MemDisk(vec![0u8; 4096]);
         assert_eq!(gpt::read_partitions(&mut d), Err(gpt::GptError::NoSignature));
+    }
+
+    #[test]
+    fn fat_window_reduces_reads_for_large_file() {
+        let (disk, expected) = sample();
+        let mut probe = MemDisk(disk.clone());
+        let parts = gpt::read_partitions(&mut probe).unwrap();
+        let part_start = parts[0].first_lba;
+        let boot = &disk[part_start as usize * SECTOR..];
+        let reserved = u16le(boot, 14) as u64;
+        let nfats = boot[16] as u64;
+        let fat_size = if u16le(boot, 22) == 0 { u32le(boot, 36) as u64 } else { u16le(boot, 22) as u64 };
+        let root_sectors = (u16le(boot, 17) as u64 * 32).div_ceil(SECTOR as u64);
+        let fat_start = part_start + reserved;
+        let data_start = part_start + reserved + nfats * fat_size + root_sectors;
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let mut dev = CountingDisk { disk: MemDisk(disk), reads: reads.clone(), fail_large: false };
+        let p = Partition { start: part_start, len: parts[0].sectors(), dev: &mut dev };
+        let mut fat = Fat::open(p).unwrap();
+        let file = fat.lookup("/alpine/vmlinuz-virt").unwrap();
+        assert_eq!(fat.read_file(&file).unwrap(), expected);
+        let reads = reads.borrow();
+        let fat_windows = reads.iter().filter(|(lba, len, _)| *lba >= fat_start && *lba < data_start && *len > SECTOR).count();
+        assert!(fat_windows < 20, "expected batched FAT reads, got {fat_windows}");
+    }
+
+    #[test]
+    fn fat12_entry_can_cross_window_edge() {
+        let mut disk = fat12_disk(80);
+        disk[SECTOR + 64 * SECTOR - 1] = 0x30;
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let dev = CountingDisk { disk: MemDisk(disk), reads: reads.clone(), fail_large: false };
+        let mut fat = Fat::open(dev).unwrap();
+        assert_eq!(fat.next_cluster(21_845).unwrap(), Some(3));
+        let windows = reads.borrow().iter().filter(|(_, len, _)| *len > SECTOR).count();
+        assert_eq!(windows, 2);
+    }
+
+    #[test]
+    fn fat_window_is_clipped_at_data_start() {
+        let disk = fat12_disk(5);
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let dev = CountingDisk { disk: MemDisk(disk), reads: reads.clone(), fail_large: false };
+        let mut fat = Fat::open(dev).unwrap();
+        assert_eq!(fat.next_cluster(2).unwrap_err(), FatError::Corrupt);
+        let data_start = 1 + 5 + 1;
+        let windows = reads.borrow();
+        let (lba, len, _) = windows.iter().find(|(_, len, _)| *len > SECTOR).unwrap();
+        assert!(*lba + (*len / SECTOR) as u64 <= data_start);
+    }
+
+    #[test]
+    fn failed_window_read_falls_back_to_one_sector() {
+        let mut disk = fat12_disk(80);
+        disk[SECTOR + 3] = 3;
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let dev = CountingDisk { disk: MemDisk(disk), reads: reads.clone(), fail_large: true };
+        let mut fat = Fat::open(dev).unwrap();
+        assert_eq!(fat.next_cluster(2).unwrap(), Some(3));
+        let reads = reads.borrow();
+        assert_eq!(reads.len(), 3); // boot sector, failed window, single-sector fallback
+        assert_eq!(reads[2].1, SECTOR);
     }
 }
