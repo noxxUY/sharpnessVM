@@ -25,11 +25,20 @@ path = "disk0.img"
 bus = "sata"
 ```
 
+## Sound and graphics
+
+- Sound works without installing anything (Intel HD Audio, `docs/platform.md`).
+- DirectX 11 and 12 work out of the box, drawn by the CPU (Windows' WARP). OpenGL is only version 1.1, which is too old for Blender, KiCad
+  and many games: run `docs/windows/graphics.ps1` as administrator, once. It installs Mesa (OpenGL 4.x and a Vulkan driver, also on the CPU).
+- winget as shipped in the 23H2 ISO crashes (0xC0000005, always at the same address); the current one from https://aka.ms/getwinget works.
+
 ## Limits
 
-- No 3D: Windows draws with the CPU on the plain display (`gpu = true` needs a virtio-gpu driver, which only Linux guests have). The
-  resolution is the one of `vm.toml`; Windows cannot change it.
-- No sound, no TPM, no Secure Boot, no clipboard or file sharing.
+- No 3D acceleration (`gpu = true` needs a virtio-gpu driver, which only Linux guests have). The resolution is the one of `vm.toml`;
+  Windows cannot change it.
+- WSL2 and Docker do not work yet. With `nested = true` the guest sees AMD's virtualization, but Windows' own hypervisor does not start
+  (Kernel-Boot event 124, 0xC00000BB) and WSL says `HCS_E_HYPERV_NOT_INSTALLED`.
+- No microphone, no TPM, no Secure Boot, no clipboard or file sharing.
 - UEFI variables are forgotten at power off. Windows does not mind: the firmware finds its boot manager by path.
 - The clock of the VM is UTC; `autounattend.xml` tells Windows so (`RealTimeIsUniversal`). Without it the time is off by the time zone.
 

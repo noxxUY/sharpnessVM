@@ -62,6 +62,12 @@ pub struct VmConfig {
     /// Paravirtual clock and timers of Hyper-V. Only worth turning off for a guest that misbehaves with them.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enlightenments: bool,
+    /// Sound card, heard on this PC.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub sound: bool,
+    /// Lets the guest run virtual machines of its own (WSL2, Docker). Not every PC can.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
     #[serde(default, skip_serializing_if = "NetConfig::is_default")]
     pub net: NetConfig,
 }
@@ -116,7 +122,7 @@ impl VmConfig {
     }
 
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, net: NetConfig::default() }
+        Self { name: name.into(), memory_mib: 1024, cpus: 1, disks: vec![], firmware: None, boot_timeout_ms: None, resolution: None, gpu: false, enlightenments: true, sound: true, nested: false, net: NetConfig::default() }
     }
 }
 
@@ -515,6 +521,8 @@ mod tests {
         a.config.disks.push(DiskEntry { path: iso.clone(), read_only: true, bus: DiskBus::Cdrom });
         a.config.net.forwards = vec![PortForward { host: 2222, guest: 22 }];
         a.config.enlightenments = false;
+        a.config.sound = false;
+        a.config.nested = true;
         a.save().unwrap();
         assert_eq!(lib.load("a").unwrap().config, a.config);
         let b = lib.duplicate(&a, "b", &mut |_, _| {}).unwrap();

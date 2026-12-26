@@ -63,6 +63,8 @@ struct SettingsForm {
     forwards: Vec<(Entity<InputState>, Entity<InputState>)>,
     firmware: Option<PathBuf>,
     enlightenments: bool,
+    sound: bool,
+    nested: bool,
     /// Why the last chosen file was refused.
     problem: Option<String>,
 }
@@ -96,6 +98,8 @@ impl SettingsForm {
             forwards: c.net.forwards.iter().map(|f| (port_input(Some(f.host), "Puerto", window, cx), port_input(Some(f.guest), "Puerto", window, cx))).collect(),
             firmware: c.firmware.clone(),
             enlightenments: c.enlightenments,
+            sound: c.sound,
+            nested: c.nested,
             problem: None,
             vm,
         }
@@ -116,6 +120,8 @@ impl SettingsForm {
         c.gpu = self.gpu;
         c.firmware = self.firmware.clone();
         c.enlightenments = self.enlightenments;
+        c.sound = self.sound;
+        c.nested = self.nested;
         c.disks = self.disks.iter().map(|d| d.entry.clone()).collect();
         c.net.enabled = self.net;
         let port = |i: &Entity<InputState>| match i.read(cx).value().trim().parse::<u16>() {
@@ -293,7 +299,14 @@ impl SettingsForm {
             Section::System => col
                 .child(self.hardware.power_rows(cx))
                 .child(row("Menú de arranque", h_flex().gap_2().items_center().child(div().w(px(130.0)).child(Input::new(&self.boot_menu).small())).child("segundos")))
-                .child(help("Cuánto espera el menú antes de arrancar solo. Con 0 no espera.", cx)),
+                .child(help("Cuánto espera el menú antes de arrancar solo. Con 0 no espera.", cx))
+                .child(row(
+                    "Sonido",
+                    Checkbox::new("sound").label("Escuchar la máquina en esta PC").checked(self.sound).on_click(cx.listener(|this, on: &bool, _w, cx| {
+                        this.sound = *on;
+                        cx.notify();
+                    })),
+                )),
             Section::Display => col
                 .child(self.hardware.resolution_row())
                 .child(help("De 640x480 a 2560x1440.", cx))
@@ -332,6 +345,14 @@ impl SettingsForm {
                     })),
                 ))
                 .child(help("Conviene dejarlo activado. Desactivalo solo si el sistema de adentro anda mal con la hora.", cx))
+                .child(row(
+                    "Virtualización",
+                    Checkbox::new("nested").label("Permitir máquinas virtuales adentro").checked(self.nested).on_click(cx.listener(|this, on: &bool, _w, cx| {
+                        this.nested = *on;
+                        cx.notify();
+                    })),
+                ))
+                .child(help("La necesitan WSL2 y Docker. Si nadie los usa, conviene dejarla desactivada.", cx))
             }
         }
         .into_any_element()

@@ -48,6 +48,8 @@ pub struct VmConfig {
     /// Expose paravirtual timekeeping/interrupt interfaces to the guest (on WHP: the
     /// Hyper-V enlightenments — reference TSC page, synthetic timers, APIC MSRs).
     pub enlightenments: bool,
+    /// Let the guest run virtual machines of its own (WSL2, Docker). An error if this PC cannot.
+    pub nested: bool,
 }
 
 /// An interrupt to inject into the guest's local APIC(s), as produced by the IOAPIC or an MSI.
@@ -73,6 +75,8 @@ pub enum Exit {
     MmioWrite { gpa: u64, size: u8, data: u64 },
     /// Read from an unmapped guest-physical address. Call [`Vcpu::complete_read`].
     MmioRead { gpa: u64, size: u8 },
+    /// The guest finished handling the level-triggered interrupt with this vector.
+    Eoi { vector: u8 },
     /// The guest executed HLT with interrupts disabled or nothing pending.
     Halt,
     /// Run was cancelled from another thread ([`VcpuKicker::kick`]).

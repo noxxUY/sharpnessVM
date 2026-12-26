@@ -59,10 +59,12 @@ pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(H
                 disks: disks.iter().map(|d| DiskConfig { backend: d.backend.clone(), read_only: d.read_only, bus: d.bus }).collect(),
                 doorbells: false,
                 enlightenments: cfg.enlightenments,
+                nested: cfg.nested,
                 net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
                 display: true,
                 resolution: Some(resolution),
                 gpu: cfg.gpu,
+                sound: cfg.sound.then_some(vmm::SoundTarget::Speakers),
             },
         )?;
         ready(Handles {

@@ -167,6 +167,9 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     pci.extend(aml::name_int("_BBN", 0));
     pci.extend(aml::name_int("_UID", 0));
     pci.extend(aml::name_obj("_CRS", &aml::buffer(&crs)));
+    // INTA# of each slot goes to the I/O APIC inputs 16-23 in turns (`devices::pci::intx_gsi` says the same).
+    let routes: Vec<_> = (0..32u64).map(|slot| aml::int_package(&[slot << 16 | 0xFFFF, 0, 0, 16 + slot % 8])).collect();
+    pci.extend(aml::name_obj("_PRT", &aml::package_of(&routes)));
 
     // The devices with legacy ports go inside PCI0, whose window covers their ports: next to it they would conflict
     // with it, and Windows leaves them without a driver.

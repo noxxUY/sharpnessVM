@@ -66,10 +66,12 @@ fn real_mode_rom_prints_and_exits() {
             disks: vec![],
             doorbells: false,
             enlightenments: false,
+        nested: false,
             net: None,
             display: false,
             resolution: None,
             gpu: false,
+            sound: None,
         },
     )
     .unwrap();
@@ -88,10 +90,12 @@ fn config(display: bool, resolution: Option<(u32, u32)>) -> MachineConfig {
         disks: vec![],
         doorbells: false,
         enlightenments: false,
+        nested: false,
         net: None,
         display,
         resolution,
         gpu: false,
+            sound: None,
     }
 }
 

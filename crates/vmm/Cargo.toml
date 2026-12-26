@@ -11,4 +11,5 @@ gpu = { path = "../gpu" }
 hv = { version = "0.1.0", path = "../hv" }
 log = "0.4.35"
 net = { version = "0.1.0", path = "../net" }
+sound = { path = "../sound" }
 windows = { version = "0.101.0", features = ["Win32_System_Memory", "Win32_Media", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Kernel", "Win32_Foundation"] }

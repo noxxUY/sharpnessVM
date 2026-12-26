@@ -7,6 +7,7 @@ pub mod output;
 mod placement;
 
 pub use net::{HostFwd, UserNetConfig};
+pub use sound::SoundTarget;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex, Weak};
@@ -50,6 +51,8 @@ pub struct MachineConfig {
     pub doorbells: bool,
     /// Paravirtual clock/timer interfaces for the guest (see `hv::VmConfig`).
     pub enlightenments: bool,
+    /// Let the guest run virtual machines of its own: WSL2, Docker, emulators.
+    pub nested: bool,
     /// NIC with user-mode NAT networking; `None` leaves the VM without one. It is virtio-net, or an Intel
     /// 82574L (e1000e) when the VM has SATA drives: such guests (Windows) come without virtio drivers.
     pub net: Option<net::UserNetConfig>,
@@ -61,6 +64,8 @@ pub struct MachineConfig {
     /// virtio-gpu (3D on the host's OpenGL when it can) instead of the plain std-VGA. The guest needs the
     /// `virtio-gpu` driver. Only meaningful with `display`.
     pub gpu: bool,
+    /// Intel HD Audio sound card and where its sound goes; `None` leaves the VM without one.
+    pub sound: Option<SoundTarget>,
 }
 
 /// Backs a device's host memory with a guest-physical mapping (video memory behind a PCI BAR).
@@ -218,6 +223,7 @@ pub struct Machine<H: Hypervisor> {
     pointer: Option<devices::virtio::input::PointerInput>,
     pit: Arc<Mutex<devices::pit::Pit>>,
     irq: Arc<dyn InterruptSink>,
+    ioapic: Arc<Mutex<IoApic>>,
     _memory: Arc<GuestMemory>,
     /// Stops and joins the network worker when the machine is dropped.
     _net: Option<net::NetHandle>,
@@ -244,7 +250,7 @@ impl<H: Hypervisor> Machine<H> {
             devices::edid::check_resolution(resolution.0, resolution.1, devices::bochs::VRAM_SIZE).map_err(anyhow::Error::msg)?;
         }
 
-        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments })?);
+        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments, nested: cfg.nested })?);
         let control = Arc::new(VmControl::new());
 
         // RAM: below the PCI hole, and the rest above 4 GiB.
@@ -317,7 +323,7 @@ impl<H: Hypervisor> Machine<H> {
         pio.insert(0x501, 1, shared(devices::debug::DebugExit::new(control.clone())));
         pio.insert(PM_BASE as u64, 0x80, shared(devices::pm::AcpiPm::new(control.clone())));
         pio.insert(0xCF9, 1, shared(devices::pm::ResetPort::new(control.clone())));
-        mmio.insert(IOAPIC_BASE, 0x1000, ioapic);
+        mmio.insert(IOAPIC_BASE, 0x1000, ioapic.clone());
         let pit = Arc::new(Mutex::new(devices::pit::Pit::new()));
         pio.insert(0x40, 4, pit.clone());
         pio.insert(0x61, 1, shared(devices::pit::PortB(pit.clone())));
@@ -394,6 +400,16 @@ impl<H: Hypervisor> Machine<H> {
         } else {
             None
         };
+        if let Some(target) = &cfg.sound {
+            // A PC without speakers, or a file that cannot be written, must not keep the VM from starting.
+            let out = sound::open(target).or_else(|e| {
+                log::warn!("the VM starts without sound: {e}");
+                sound::open(&SoundTarget::Silent)
+            })?;
+            let mut pci = pci.lock().unwrap();
+            let gsi = devices::pci::intx_gsi(pci.next_slot());
+            pci.add(Box::new(sound::Hda::new(mem_access.clone(), irq.clone(), gsi, out)?));
+        }
         // The absolute pointer only makes sense with a screen to point at.
         let pointer = if cfg.display {
             let (function, pointer): (Box<dyn devices::pci::PciFunction>, _) = if no_virtio {
@@ -454,6 +470,7 @@ impl<H: Hypervisor> Machine<H> {
             pointer,
             pit,
             irq,
+            ioapic,
             _memory: memory,
             _net: net_handle,
         })
@@ -507,6 +524,7 @@ impl<H: Hypervisor> Machine<H> {
             .enumerate()
             .map(|(i, vcpu)| {
                 let (pio, mmio, fast, control) = (self.pio.clone(), self.mmio.clone(), self.fast_mmio.clone(), self.control.clone());
+                let ioapic = self.ioapic.clone();
                 let debug_memory = guestdbg::interval().map(|_| self._memory.clone());
                 // counted before the thread starts, so a pause right away waits for it too
                 control.vcpu_started();
@@ -514,7 +532,7 @@ impl<H: Hypervisor> Machine<H> {
                     .name(format!("vcpu{i}"))
                     .spawn(move || {
                         placement::place_vcpu_thread(i);
-                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control, debug_memory.as_deref()) {
+                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &ioapic, &control, debug_memory.as_deref()) {
                             control.request_stop(StopReason::Error(format!("vcpu{i}: {e:#}")));
                         }
                         control.vcpu_exited();
@@ -543,6 +561,7 @@ impl ExitStats {
             Exit::IoIn { port, .. } => format!("in  {port:#06x}"),
             Exit::MmioWrite { gpa, .. } => format!("mmio-w {:#x}", gpa & !0xFFF),
             Exit::MmioRead { gpa, .. } => format!("mmio-r {:#x}", gpa & !0xFFF),
+            Exit::Eoi { .. } => "eoi".into(),
             Exit::Halt => "halt".into(),
             Exit::Canceled => "canceled".into(),
             Exit::Shutdown(_) => "shutdown".into(),
@@ -560,7 +579,7 @@ impl ExitStats {
     }
 }
 
-fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &FastMmio, control: &VmControl, debug_memory: Option<&GuestMemory>) -> Result<()> {
+fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &FastMmio, ioapic: &Mutex<IoApic>, control: &VmControl, debug_memory: Option<&GuestMemory>) -> Result<()> {
     let mut buf = [0u8; 8];
     let stats_on = std::env::var_os("SHARPNESSVM_STATS").is_some();
     let mut stats = ExitStats::default();
@@ -601,6 +620,7 @@ fn vcpu_loop<V: Vcpu>(index: usize, mut vcpu: V, pio: &Bus, mmio: &Bus, fast: &F
                 }
                 vcpu.complete_read(devices::bus::to_u64(&buf[..n]))?;
             }
+            Exit::Eoi { vector } => ioapic.lock().unwrap().eoi(vector),
             Exit::Halt => thread::yield_now(),
             Exit::Canceled => {
                 if let (Some(mem), Ok(regs)) = (debug_memory, vcpu.regs()) {

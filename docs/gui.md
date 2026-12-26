@@ -42,6 +42,11 @@ menu through the PS/2 keyboard, `--selftest-snapshot <vm>` pause/resume + live s
 "Aceleración 3D" (`gpu = true` in `vm.toml`) gives the VM a virtio-gpu with OpenGL on the host's GPU (`docs/gpu.md`). It is on by default for
 Alpine VMs created in the dialog, and can be switched while the VM is off. VMs created before keep their setting (off). `--autostart <vm>` opens the program and turns that VM on. Screenshot: `docs/screenshots/gui-3d-desktop.png`.
 
+## Sonido y virtualización anidada
+
+"Escuchar la máquina en esta PC" (`sound`, on by default) and "Permitir máquinas virtuales adentro" (`nested`, off by default) are in the
+settings, under Sistema and Avanzado. A PC that cannot nest refuses to start the VM with an error.
+
 ## Pausar y snapshots
 
 - **Pausar / Reanudar:** every vCPU thread parks between exits (`VmControl::pause` waits until all are parked) and the

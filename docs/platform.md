@@ -88,7 +88,7 @@ u16 pm_base          = 0x600
 ### Guests without virtio drivers (Windows)
 
 A VM with a SATA disk or a DVD drive (`--sata`, `--cdrom`; `bus = "sata"` / `"cdrom"` of a `[[disks]]` entry in `vm.toml`) gets
-devices that Windows has drivers for in the box. All three use MSI(-X); INTx is not wired. See `docs/windows.md`.
+devices that Windows has drivers for in the box. All three use MSI(-X). See `docs/windows.md`.
 
 | Instead of | Device |
 |---|---|
@@ -97,7 +97,18 @@ devices that Windows has drivers for in the box. All three use MSI(-X); INTx is 
 | virtio-input | **xHCI** (`1b36:000d`, class 0C/03/30, 64-bit BAR0, `devices::xhci`) with a USB HID tablet always plugged into port 1. Same host side, `PointerInput` |
 
 The firmware enumerates bus 0, sizes and assigns BARs, enables memory decoding and bus mastering.
-Linux re-uses the firmware's assignments. Interrupts for virtio: MSI-X (preferred); INTx not wired.
+Linux re-uses the firmware's assignments. Interrupts for virtio: MSI-X; they do not drive INTx.
+
+### Sound and interrupt lines
+
+After the network card and the display comes an **Intel HD Audio** controller (`8086:2668`, class 04/03/00, 64-bit BAR0 of 16 KiB, crate
+`crates/sound`; absent with `--no-sound` or `sound = false`): 4 output and 4 input streams (the inputs record silence) and one codec with a
+stereo 16-bit output at 44.1/48 kHz. It plays on the PC's default device through WASAPI, or into a WAV file with `--sound-file`. The
+stream position is computed from the clock each time somebody looks at it; a worker thread moves the data every 3 ms while a stream runs.
+
+It uses MSI if the driver turns it on (Linux) and otherwise INTA#: Windows' `hdaudbus.inf` turns MSI off. INTA# of slot *n* is GSI
+`16 + n % 8`, level-triggered (`_PRT` in the DSDT, `devices::pci::intx_gsi`). WHP reports the guest's EOI of level interrupts as an exit,
+which clears the remote IRR in the IOAPIC model and delivers again while the line is still up.
 
 ## Display (PCI `1234:1111`)
 

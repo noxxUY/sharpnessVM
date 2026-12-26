@@ -74,6 +74,8 @@ Si algo no arranca, `cargo run --release -p sharpnessvm -- check` te dice si Win
 | `--read-only` | No escribir en el disco |
 | `--no-display` | Sin placa de video (el teclado PS/2 queda) |
 | `--gpu` | Aceleración 3D |
+| `--no-sound`, `--sound-file <wav>` | Sin placa de sonido, o grabar lo que suena en un archivo |
+| `--nested` | Permitir máquinas virtuales adentro (experimental) |
 | `--doorbells`, `--no-enlightenments` | Ajustes del hypervisor, para medir |
 | `--debugcon <archivo>` | Guardar los mensajes del firmware |
 | `SHARPNESSVM_STATS=1` | Estadísticas de la CPU virtual al terminar |
@@ -86,7 +88,7 @@ Si algo no arranca, `cargo run --release -p sharpnessvm -- check` te dice si Win
 
 | | |
 | --- | --- |
-| **Windows 11** | Se instala solo desde una ISO en español, sin TPM ni arranque seguro. Dibuja con la CPU, sin 3D ni sonido. |
+| **Windows 11** | Se instala solo desde una ISO en español, sin TPM ni arranque seguro. Con sonido. Dibuja con la CPU: DirectX anda de entrada y OpenGL con [un script](docs/windows/graphics.ps1). |
 | **Pantalla y teclado** | Una ventana por máquina, de 640×480 a 2560×1440, o en pantalla completa. El mouse funciona sin captura; el teclado capturado incluye Alt+Tab y la tecla Windows. Ctrl derecho lo suelta. |
 | **Aceleración 3D** | OpenGL de Linux sobre la placa de video de la PC, con virtio-gpu y Mesa. Sin Vulkan. Probada solo en NVIDIA. |
 | **Snapshots** | Copias con nombre de los discos, incluso con la VM encendida. Guardan los discos, no la memoria. Se restauran con la VM apagada. |
@@ -111,6 +113,7 @@ Los invitados probados son Alpine Linux y Windows 11.
 | `crates/firmware` | Firmware UEFI `no_std`, del vector de reset a Linux |
 | `crates/acpi` | Tablas ACPI, compartidas con el firmware |
 | `crates/disk` | Imágenes de disco y descarga de Alpine |
+| `crates/sound` | Placa de sonido |
 | `crates/net` | Red virtio con NAT en modo usuario |
 | `crates/library` | Definiciones de las VMs (`vm.toml`) |
 | `crates/engine` | El motor: un proceso por VM, que sigue aunque cierres la app |

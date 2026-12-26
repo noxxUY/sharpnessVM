@@ -48,6 +48,11 @@ pub struct PciIds {
     pub subsystem: u16,
 }
 
+/// I/O APIC input wired to INTA# of slot `dev`, as the `_PRT` of the ACPI tables tells the guest.
+pub fn intx_gsi(dev: u8) -> u32 {
+    16 + u32::from(dev % 8)
+}
+
 const CMD_IO: u16 = 1;
 const CMD_MEM: u16 = 2;
 
@@ -165,9 +170,14 @@ impl PciRoot {
         r
     }
 
+    /// Device number the next [`PciRoot::add`] uses.
+    pub fn next_slot(&self) -> u8 {
+        self.slots.iter().position(|s| s.is_none()).expect("PCI bus 0 full") as u8
+    }
+
     /// Adds a function at the next free device number on bus 0; returns that number.
     pub fn add(&mut self, func: Box<dyn PciFunction>) -> u8 {
-        let dev = self.slots.iter().position(|s| s.is_none()).expect("PCI bus 0 full") as u8;
+        let dev = self.next_slot();
         self.add_at(dev, func);
         dev
     }

@@ -129,9 +129,14 @@ pub fn name_eisa(n: &str, id: &str) -> Vec<u8> {
 }
 /// Package of integer elements.
 pub fn int_package(items: &[u64]) -> Vec<u8> {
+    let items: Vec<_> = items.iter().map(|&i| integer(i)).collect();
+    package_of(&items)
+}
+/// Package of elements that are already encoded.
+pub fn package_of(items: &[Vec<u8>]) -> Vec<u8> {
     let mut body = alloc::vec![items.len() as u8];
-    for &i in items {
-        body.extend(integer(i));
+    for i in items {
+        body.extend(i);
     }
     let mut out = alloc::vec![0x12];
     out.extend(pkg_length(body.len()));
