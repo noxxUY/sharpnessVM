@@ -62,6 +62,15 @@ pub fn st() -> &'static mut State {
 pub static SYSTEM_TABLE: Global<core::mem::MaybeUninit<efi::SystemTable>> = Global::new(core::mem::MaybeUninit::uninit());
 pub static BOOT_SERVICES: Global<core::mem::MaybeUninit<efi::BootServices>> = Global::new(core::mem::MaybeUninit::uninit());
 pub static RUNTIME_SERVICES: Global<core::mem::MaybeUninit<efi::RuntimeServices>> = Global::new(core::mem::MaybeUninit::uninit());
+/// Another name for the maker of the firmware. Next to the system table, so it moves with it.
+pub fn set_vendor(name: &str) {
+    static NAME: Global<[u16; 64]> = Global::new([0; 64]);
+    NAME.get().iter_mut().zip(name.bytes().take(63)).for_each(|(o, b)| *o = b as u16);
+    let sys = unsafe { &mut *system_table() };
+    sys.firmware_vendor = NAME.get().as_mut_ptr();
+    set_crc(sys as *mut _ as *mut efi::TableHeader, core::mem::size_of::<efi::SystemTable>());
+}
+
 static FW_VENDOR: [u16; 12] = {
     let s = b"SharpnessVM\0";
     let mut v = [0u16; 12];

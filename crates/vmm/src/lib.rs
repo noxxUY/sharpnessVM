@@ -2,10 +2,13 @@
 //! `docs/platform.md` on top of a [`hv::Hypervisor`] and runs its vCPUs.
 
 mod guestdbg;
+pub mod lab;
+mod rtc;
 pub mod memory;
 pub mod output;
 mod placement;
 
+pub use lab::Profile;
 pub use net::{HostFwd, UserNetConfig};
 pub use sound::SoundTarget;
 
@@ -241,6 +244,8 @@ pub struct Machine<H: Hypervisor> {
     display: Option<Arc<dyn devices::display::Display>>,
     pointer: Option<devices::virtio::input::PointerInput>,
     pit: Arc<Mutex<devices::pit::Pit>>,
+    /// Only in analysis machines.
+    rtc: Option<Arc<Mutex<rtc::Rtc>>>,
     irq: Arc<dyn InterruptSink>,
     ioapic: Arc<Mutex<IoApic>>,
     _memory: Arc<GuestMemory>,
@@ -254,6 +259,24 @@ fn shared(d: impl devices::Device + 'static) -> SharedDevice {
 
 impl<H: Hypervisor> Machine<H> {
     pub fn new(hv: &H, cfg: MachineConfig) -> Result<Self> {
+        Self::with_profile(hv, cfg, Profile::Standard)
+    }
+
+    /// The network of `Profile::Lab` has to be simulated, or none.
+    ///
+    /// `profile` is not a field of [`MachineConfig`], so that no ordinary VM can come across it.
+    pub fn with_profile(hv: &H, mut cfg: MachineConfig, profile: Profile) -> Result<Self> {
+        let lab = match &profile {
+            Profile::Standard => None,
+            Profile::Lab(identity) => Some(identity.as_ref()),
+        };
+        if let Some(identity) = lab {
+            lab::check(identity, &cfg)?;
+            // Without the enlightenments WHP also hides itself: no hypervisor bit, no leaves from 0x40000000 on.
+            cfg.enlightenments = false;
+            cfg.net = cfg.net.map(|n| lab::network(identity, n));
+        }
+        let dress = |f: Box<dyn devices::pci::PciFunction>| if lab.is_some() { lab::Relabeled::wrap(f) } else { f };
         if cfg.cpus == 0 || cfg.cpus > 64 {
             bail!("cpu count must be between 1 and 64");
         }
@@ -340,11 +363,24 @@ impl<H: Hypervisor> Machine<H> {
         if cfg.setup.serial {
             pio.insert(0x3F8, 8, serial);
         }
-        pio.insert(0x70, 2, shared(devices::cmos::Cmos::new(cfg.setup.clock_offset)));
+        let cmos = devices::cmos::Cmos::new(cfg.setup.clock_offset);
+        let rtc = if lab.is_some() {
+            let rtc = Arc::new(Mutex::new(rtc::Rtc::new(cmos)));
+            pio.insert(0x70, 2, rtc.clone());
+            Some(rtc)
+        } else {
+            pio.insert(0x70, 2, shared(cmos));
+            None
+        };
         if let Some(debugcon_out) = cfg.debugcon_out {
             pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(Box::new(output::AsyncWriter::new(debugcon_out)))));
         }
-        pio.insert(0x501, 1, shared(devices::debug::DebugExit::new(control.clone())));
+        let sealed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let debug_exit = devices::debug::DebugExit::new(control.clone());
+        pio.insert(0x501, 1, match lab {
+            None => shared(debug_exit),
+            Some(_) => shared(lab::FirmwareOnly { device: debug_exit, sealed: sealed.clone(), selector: false }),
+        });
         let sci = irq.clone();
         let pm = devices::pm::AcpiPm::new(control.clone(), Box::new(move |level| sci.set_gsi(9, level)));
         let power_button = pm.power_button();
@@ -372,7 +408,7 @@ impl<H: Hypervisor> Machine<H> {
             bail!("at most {} SATA disks and DVDs", devices::ahci::MAX_DRIVES);
         }
         // Guests that need SATA (Windows) come without virtio drivers: they get an Intel NIC and a USB pointer too.
-        let no_virtio = !sata.is_empty();
+        let no_virtio = !sata.is_empty() || lab.is_some();
         if !sata.is_empty() {
             let drives = sata
                 .into_iter()
@@ -382,13 +418,13 @@ impl<H: Hypervisor> Machine<H> {
                         _ => devices::ahci::DriveKind::Disk { read_only: d.read_only },
                     },
                     backend: d.backend,
-                    serial: format!("sharpnessvm-disk{i}"),
+                    serial: lab.map_or_else(|| format!("sharpnessvm-disk{i}"), |id| lab::disk_serial(id, i)),
                 })
                 .collect();
-            pci.lock().unwrap().add(Box::new(
+            pci.lock().unwrap().add(dress(Box::new(
                 devices::ahci::Ahci::new(drives, mem_access.clone(), irq.clone())
                     .with_fast_mmio(Arc::new(FastMmioProvider(fast_mmio.clone()))),
-            ));
+            )));
         }
         for (i, d) in virtio {
             let blk = VirtioBlk::new(d.backend, d.read_only, &format!("sharpnessvm-disk{i}")).with_queues(cfg.cpus as u16);
@@ -411,7 +447,7 @@ impl<H: Hypervisor> Machine<H> {
                         .context("starting user-mode networking")?;
                     (Box::new(f), h)
                 };
-                pci.lock().unwrap().add(function);
+                pci.lock().unwrap().add(dress(function));
                 Some(handle)
             }
             None => None,
@@ -425,7 +461,7 @@ impl<H: Hypervisor> Machine<H> {
             Some(display)
         } else if cfg.display {
             let (function, display) = devices::bochs::BochsDisplay::with_preferred(Arc::new(VmMapper(Arc::downgrade(&vm))), resolution);
-            pci.lock().unwrap().add(Box::new(function));
+            pci.lock().unwrap().add(dress(Box::new(function)));
             Some(display)
         } else {
             None
@@ -438,7 +474,7 @@ impl<H: Hypervisor> Machine<H> {
             })?;
             let mut pci = pci.lock().unwrap();
             let gsi = devices::pci::intx_gsi(pci.next_slot());
-            pci.add(Box::new(sound::Hda::new(mem_access.clone(), irq.clone(), gsi, out)?));
+            pci.add(dress(Box::new(sound::Hda::new(mem_access.clone(), irq.clone(), gsi, out)?)));
         }
         // The absolute pointer only makes sense with a screen to point at.
         let pointer = if cfg.display {
@@ -449,7 +485,7 @@ impl<H: Hypervisor> Machine<H> {
                 let (f, p) = devices::virtio::input::tablet(mem_access.clone(), irq.clone());
                 (Box::new(f), p)
             };
-            pci.lock().unwrap().add(function);
+            pci.lock().unwrap().add(dress(function));
             Some(pointer)
         } else {
             None
@@ -476,7 +512,13 @@ impl<H: Hypervisor> Machine<H> {
             fw_cfg.add_file("opt/sharpnessvm/setup", text.into_bytes());
             fw_cfg.add_inbox("opt/sharpnessvm/setup-save", 32 << 10, on_write);
         }
-        pio.insert(0x510, 2, shared(fw_cfg));
+        if let Some(identity) = lab {
+            fw_cfg.add_file(fwcore::identity::FILE, identity.encode().into_bytes());
+        }
+        pio.insert(0x510, 2, match lab {
+            None => shared(fw_cfg),
+            Some(_) => shared(lab::FirmwareOnly { device: fw_cfg, sealed, selector: true }),
+        });
 
         let vcpus = (0..cfg.cpus).map(|i| vm.create_vcpu(i)).collect::<hv::Result<Vec<_>>>()?;
         let kickers: Vec<_> = vcpus.iter().map(|v| v.kicker()).collect();
@@ -504,6 +546,7 @@ impl<H: Hypervisor> Machine<H> {
             display,
             pointer,
             pit,
+            rtc,
             irq,
             ioapic,
             _memory: memory,
@@ -549,6 +592,11 @@ impl<H: Hypervisor> Machine<H> {
             let (pit, irq, control, changed) = (self.pit.clone(), self.irq.clone(), self.control.clone(), pit_changed.clone());
             thread::Builder::new().name("pit".into()).spawn(move || pit_loop(&pit, changed, irq.as_ref(), &control)).expect("spawn pit thread")
         };
+        let rtc_changed = self.rtc.as_ref().map(|r| r.lock().unwrap().changed());
+        let rtc_timer = self.rtc.clone().map(|rtc| {
+            let (irq, control) = (self.irq.clone(), self.control.clone());
+            thread::Builder::new().name("rtc".into()).spawn(move || rtc_loop(&rtc, irq.as_ref(), &control)).expect("spawn rtc thread")
+        });
         if let Some(every) = guestdbg::interval() {
             let (kickers, control): (Vec<_>, _) = (self.vcpus.iter().map(|v| v.kicker()).collect(), self.control.clone());
             thread::spawn(move || {
@@ -591,6 +639,13 @@ impl<H: Hypervisor> Machine<H> {
             pit_changed.notify_all();
         }
         let _ = timer.join();
+        if let (Some(rtc), Some(changed), Some(timer)) = (&self.rtc, rtc_changed, rtc_timer) {
+            {
+                let _rtc = rtc.lock().unwrap();
+                changed.notify_all();
+            }
+            let _ = timer.join();
+        }
         self.control.stop_reason().unwrap_or(StopReason::Error("vCPUs exited without a stop reason".into()))
     }
 }
@@ -741,6 +796,31 @@ fn pit_loop(
     unsafe { windows::Win32::Media::timeEndPeriod(1) };
 }
 
+/// Raises the clock chip's IRQ 8 (GSI 8). The PIT's thread already asked for 1 ms sleeps.
+fn rtc_loop(rtc: &Mutex<rtc::Rtc>, irq: &dyn InterruptSink, control: &VmControl) {
+    use std::time::{Duration, Instant};
+    let changed = rtc.lock().unwrap().changed();
+    loop {
+        if control.wait_while_paused(Duration::from_millis(100)) {
+            continue;
+        }
+        let mut r = rtc.lock().unwrap();
+        if control.is_stopped() {
+            break;
+        }
+        if r.tick(Instant::now()) {
+            drop(r);
+            irq.set_gsi(8, true);
+            irq.set_gsi(8, false);
+            continue;
+        }
+        match r.next_irq_deadline() {
+            Some(deadline) => drop(changed.wait_timeout(r, deadline.saturating_duration_since(Instant::now())).unwrap()),
+            None => drop(changed.wait(r).unwrap()),
+        }
+    }
+}
+
 /// `opt/sharpnessvm/platform` v1, see `docs/platform.md`.
 fn platform_blob(cpus: u32) -> Vec<u8> {
     let mut v = Vec::new();
@@ -816,9 +896,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_panic_on_one_vcpu_stops_the_machine() {
-        let cfg = MachineConfig {
+    fn config() -> MachineConfig {
+        MachineConfig {
             mem_bytes: 64 << 20,
             cpus: 2,
             firmware: vec![0; 16],
@@ -834,8 +913,142 @@ mod tests {
             gpu: false,
             sound: None,
             setup: Default::default(),
+        }
+    }
+
+    /// Remembers what the machine asked of the hypervisor.
+    #[derive(Default)]
+    struct Spy(Mutex<Option<VmConfig>>);
+
+    impl Hypervisor for Spy {
+        type Vm = BrokenVm;
+        fn create_vm(&self, c: &VmConfig) -> hv::Result<BrokenVm> {
+            *self.0.lock().unwrap() = Some(c.clone());
+            Ok(BrokenVm)
+        }
+    }
+
+    /// The files of fw_cfg: name and contents.
+    fn firmware_files(pio: &Bus) -> Vec<(String, Vec<u8>)> {
+        let read = |select: u16, n: usize| -> Vec<u8> {
+            pio.write(0x510, &select.to_le_bytes());
+            (0..n).map(|_| { let mut b = [0]; pio.read(0x511, &mut b); b[0] }).collect()
         };
-        let machine = Machine::new(&BrokenHv, cfg).unwrap();
+        let count = u32::from_be_bytes(read(0x19, 4).try_into().unwrap()) as usize;
+        let dir = read(0x19, 4 + 64 * count);
+        dir[4..]
+            .chunks(64)
+            .map(|e| {
+                let size = u32::from_be_bytes(e[..4].try_into().unwrap()) as usize;
+                let name = String::from_utf8(e[8..].iter().copied().take_while(|b| *b != 0).collect()).unwrap();
+                (name, read(u16::from_be_bytes([e[4], e[5]]), size))
+            })
+            .collect()
+    }
+
+    /// Vendor and device, and those of the subsystem, of every function.
+    fn pci_ids(pio: &Bus) -> Vec<[u32; 2]> {
+        let read = |slot: u32, reg: u32| {
+            pio.write(0xCF8, &(0x8000_0000 | slot << 11 | reg).to_le_bytes());
+            let mut b = [0; 4];
+            pio.read(0xCFC, &mut b);
+            u32::from_le_bytes(b)
+        };
+        (0..32).map(|s| [read(s, 0), read(s, 0x2C)]).filter(|i| i[0] != u32::MAX).collect()
+    }
+
+    struct NoDisk;
+    impl BlockBackend for NoDisk {
+        fn len(&self) -> u64 {
+            128 << 30
+        }
+        fn read_at(&self, _: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            buf.fill(0);
+            Ok(())
+        }
+        fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn windows() -> MachineConfig {
+        let disk = DiskConfig { backend: Arc::new(NoDisk), read_only: false, bus: DiskBus::Sata };
+        MachineConfig { disks: vec![disk], enlightenments: true, display: true, sound: Some(SoundTarget::Silent), ..config() }
+    }
+
+    /// Everything the profile touches, as an ordinary VM has always had it.
+    #[test]
+    fn ordinary_machines_stay_as_they_are() {
+        assert!(matches!(Profile::default(), Profile::Standard));
+        let hv = Spy::default();
+        let machine = Machine::new(&hv, windows()).unwrap();
+        let asked = hv.0.lock().unwrap().take().unwrap();
+        assert_eq!((asked.cpu_count, asked.enlightenments, asked.nested), (2, true, false));
+        let before = firmware_files(&machine.pio);
+        let e820 = devices::fw_cfg::e820(&[(0, 64 << 20, 1)]);
+        let screen = [1024u32.to_le_bytes(), 768u32.to_le_bytes()].concat();
+        let expected = [("etc/e820", e820), ("opt/sharpnessvm/platform", platform_blob(2)), ("opt/sharpnessvm/resolution", screen)];
+        assert_eq!(before, expected.map(|(n, d)| (n.to_string(), d)));
+        let ids = [[0x0008_1B36, 0x1100_1AF4], [0x2922_8086, 0x1100_1AF4], [0x1111_1234, 0x1100_1AF4], [0x2668_8086, 0x1100_1AF4], [0x000D_1B36, 0x1100_1AF4]];
+        assert_eq!(pci_ids(&machine.pio), ids);
+        // The selector that seals the analysis machines means nothing here.
+        machine.pio.write(0x510, &fwcore::identity::SEAL.to_le_bytes());
+        assert_eq!(firmware_files(&machine.pio), before);
+    }
+
+    #[test]
+    fn analysis_machines_look_like_a_pc() {
+        let hv = Spy::default();
+        let id = lab::identity(1);
+        let machine = Machine::with_profile(&hv, windows(), Profile::Lab(Box::new(id.clone()))).unwrap();
+        assert!(!hv.0.lock().unwrap().take().unwrap().enlightenments);
+        let files = firmware_files(&machine.pio);
+        assert_eq!(files.last().unwrap(), &(fwcore::identity::FILE.to_string(), id.encode().into_bytes()));
+        // The host bridge belongs to `devices`.
+        let ids = pci_ids(&machine.pio);
+        assert_eq!(ids[1..], [[0x2922_8086; 2], [0x1C82_10DE; 2], [0x2668_8086; 2], [0x1242_1B21; 2]]);
+        // Once the firmware is done, its ports are as empty as in a PC.
+        machine.pio.write(0x510, &fwcore::identity::SEAL.to_le_bytes());
+        machine.pio.write(0x510, &0u16.to_le_bytes());
+        machine.pio.write(0x501, &[1]);
+        for port in [0x501, 0x510, 0x511] {
+            let mut b = [0];
+            machine.pio.read(port, &mut b);
+            assert_eq!(b, [0xFF], "{port:#x}");
+        }
+        assert!(!machine.control.is_stopped());
+    }
+
+    #[test]
+    fn analysis_machines_never_reach_the_internet() {
+        let refused = |cfg| {
+            let hv = Spy::default();
+            let e = Machine::with_profile(&hv, cfg, Profile::Lab(Box::new(lab::identity(1)))).err().expect("must be refused");
+            assert!(hv.0.lock().unwrap().is_none(), "refused before there is a VM");
+            e.to_string()
+        };
+        for (host_access, lan_access) in [(true, true), (false, false)] {
+            let net = UserNetConfig { host_access, lan_access, ..Default::default() };
+            assert!(refused(MachineConfig { net: Some(net), ..windows() }).contains("internet"));
+        }
+        // With a simulated one it starts, and has the card.
+        let net = UserNetConfig { simulated: true, ..Default::default() };
+        let cfg = MachineConfig { net: Some(net), ..windows() };
+        let machine = Machine::with_profile(&Spy::default(), cfg, Profile::Lab(Box::new(lab::identity(1)))).unwrap();
+        assert!(pci_ids(&machine.pio).contains(&[0x10D3_8086; 2]));
+        assert!(refused(MachineConfig { gpu: true, ..windows() }).contains("virtio"));
+        let mut cfg = windows();
+        cfg.disks[0].bus = DiskBus::Virtio;
+        assert!(refused(cfg).contains("SATA"));
+        assert_eq!(lab::weak_points(&windows()).len(), 3, "processors, memory and screen; the disk is fine");
+    }
+
+    #[test]
+    fn a_panic_on_one_vcpu_stops_the_machine() {
+        let machine = Machine::new(&BrokenHv, config()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || tx.send(machine.run()));
         let reason = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the machine hangs");

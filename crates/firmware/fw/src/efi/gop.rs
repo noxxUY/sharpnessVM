@@ -244,7 +244,9 @@ pub fn framebuffer() -> Option<(u64, u32, u32, u32)> {
 /// 1024x768). Does nothing (and returns false) without a display. The protocol is published later by
 /// [`install_protocol`], once the EFI tables exist; the boot menu can already draw into [`framebuffer`].
 pub fn init(devs: &[Device], requested: Option<(u32, u32)>) -> bool {
-    let Some(d) = devs.iter().find(|d| DISPLAYS.contains(&(d.vendor, d.device))) else {
+    // In a malware analysis VM it has the ids of a common card; the check of the dispi id below tells whether it is ours.
+    let ours = |d: &&Device| DISPLAYS.contains(&(d.vendor, d.device)) || crate::fwcfg::seals() && d.class == 0x03_00_00;
+    let Some(d) = devs.iter().find(ours) else {
         crate::println!("gop: no display device, serial only");
         return false;
     };

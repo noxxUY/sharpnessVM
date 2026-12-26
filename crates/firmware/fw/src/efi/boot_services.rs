@@ -308,6 +308,7 @@ unsafe extern "efiapi" fn exit_boot_services(handle: Handle, key: usize) -> Stat
     sys.console_out_handle = core::ptr::null_mut();
     sys.standard_error_handle = core::ptr::null_mut();
     super::set_crc(sys as *mut _ as *mut efi::TableHeader, core::mem::size_of::<efi::SystemTable>());
+    crate::fwcfg::seal();
     Status::SUCCESS
 }
 

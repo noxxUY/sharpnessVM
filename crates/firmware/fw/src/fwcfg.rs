@@ -2,6 +2,7 @@
 use crate::port::*;
 use alloc::string::String;
 use alloc::vec::Vec;
+use fwcore::identity::{self, Identity};
 use fwcore::settings::{self, Host, Settings};
 use i18n::firmware::tr;
 
@@ -117,6 +118,28 @@ pub fn save_settings(text: &str) -> Result<(), String> {
     let mut answer = alloc::vec![0; u32::from_le_bytes(len).min(4096) as usize];
     read_bytes(&mut answer);
     if answer.is_empty() { Ok(()) } else { Err(String::from_utf8_lossy(&answer).into_owned()) }
+}
+
+/// What the machine says it is, if it is a malware analysis VM.
+pub fn identity() -> Option<Identity> {
+    let text = read_file(&find(identity::FILE)?);
+    let id = Identity::decode(core::str::from_utf8(&text).unwrap_or("")).unwrap_or_else(|field| panic!("identity: wrong {field}"));
+    *SEALS.get() = true;
+    Some(id)
+}
+
+/// A malware analysis VM takes this interface away before the operating system starts.
+static SEALS: Global<bool> = Global::new(false);
+
+pub fn seals() -> bool {
+    *SEALS.get()
+}
+
+pub fn seal() {
+    if *SEALS.get() {
+        *SAVE.get() = 0;
+        select(identity::SEAL);
+    }
 }
 
 /// Asks the host to open the setup after the next reset. Also called by the runtime services: no heap, no printing.
