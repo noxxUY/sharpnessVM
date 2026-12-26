@@ -37,6 +37,10 @@ windows = { version = "0.62", features = ["Win32_System_ProcessStatus", "Win32_S
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-cursor = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+x11rb = { version = "0.13", features = ["render", "xkb"] }
 
 [build-dependencies]
 embed-resource = "3"

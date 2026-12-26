@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{Animation, AnimationExt, AnyElement, App, AssetSource, Global, Hsla, Pixels, SharedString, WindowAppearance, div, px, relative, rgb, svg};
-use gpui_component::{Theme, ThemeMode};
+use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
 
 use crate::prefs;
 
@@ -253,6 +253,9 @@ fn apply(choice: ThemeChoice, cx: &mut App) {
     });
 }
 
+/// Name of the windows for the desktop, which finds the icon through the `.desktop` file of the same name.
+pub const APP_ID: &str = "sharpnessvm";
+
 /// Gives the system title bar the colors of the theme. Windows 10 ignores the exact colors.
 pub fn paint_title_bar(window: &gpui::Window, cx: &App) {
     #[cfg(windows)]
@@ -271,6 +274,30 @@ pub fn paint_title_bar(window: &gpui::Window, cx: &App) {
     }
     #[cfg(not(windows))]
     let _ = (window, cx);
+}
+
+/// Height of [`title_bar`].
+pub const TITLE_BAR: f32 = 34.0;
+
+/// The title bar where the desktop leaves it to the program (GNOME, for one). `may_close` is asked before closing.
+pub fn title_bar(title: impl Into<SharedString>, window: &gpui::Window, cx: &App, may_close: impl Fn(&mut gpui::Window, &mut App) -> bool + 'static) -> Option<AnyElement> {
+    if !draws_title_bar(window) || window.is_fullscreen() {
+        return None;
+    }
+    let bar = gpui_component::TitleBar::new()
+        .bg(cx.theme().sidebar)
+        .border_color(cx.theme().border)
+        .on_close_window(move |_, window, cx| {
+            if may_close(window, cx) {
+                window.remove_window();
+            }
+        })
+        .child(div().text_sm().truncate().child(title.into()));
+    Some(bar.into_any_element())
+}
+
+pub fn draws_title_bar(window: &gpui::Window) -> bool {
+    matches!(window.window_decorations(), gpui::Decorations::Client { .. })
 }
 
 /// What the saw mark says about a VM.

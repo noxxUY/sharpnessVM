@@ -3,7 +3,7 @@
 //! While the guest screen is focused, `hook.rs` installs a `WH_KEYBOARD_LL` hook and feeds every event
 //! to [`Capture::event`]. The result says whether Windows should still see the key (`Pass`) or the
 //! guest takes it (`Swallow`), and which PS/2 set 1 codes to send. Nothing here touches Win32, so it is
-//! unit-tested on its own.
+//! unit-tested on its own. On Linux `host_linux.rs` feeds it the keys instead.
 //!
 //! Rules:
 //! * Every key goes to the guest by its *hardware* scancode (`KBDLLHOOKSTRUCT.scanCode`, plus `E0` for
@@ -36,6 +36,44 @@ pub struct RawKey {
 }
 
 impl RawKey {
+    /// A key by its Linux code (`linux/input-event-codes.h`; X11 adds 8 to it).
+    #[cfg(any(not(windows), test))]
+    pub fn from_evdev(code: u32, down: bool) -> Self {
+        let (scan, extended) = match code {
+            1..=83 | 86..=88 => (code, false),
+            89 => (0x73, false),
+            92 => (0x79, false),
+            93 => (0x70, false),
+            94 => (0x7B, false),
+            121 => (0x7E, false),
+            124 => (0x7D, false),
+            96 => (0x1C, true),
+            97 => (0x1D, true),
+            98 => (0x35, true),
+            99 => (0x37, true),
+            100 => (0x38, true),
+            102..=104 => (0x47 + code - 102, true),
+            105 => (0x4B, true),
+            106 => (0x4D, true),
+            107..=111 => (0x4F + code - 107, true),
+            113 => (0x20, true),
+            114 => (0x2E, true),
+            115 => (0x30, true),
+            125..=127 => (0x5B + code - 125, true),
+            163 => (0x19, true),
+            164 => (0x22, true),
+            165 => (0x10, true),
+            166 => (0x24, true),
+            _ => (0, false),
+        };
+        let vk = match code {
+            97 => VK_RCONTROL,
+            119 => VK_PAUSE,
+            _ => 0,
+        };
+        Self { vk, scan, flags: if extended { LLKHF_EXTENDED } else { 0 } | if down { 0 } else { LLKHF_UP } }
+    }
+
     pub fn is_up(&self) -> bool {
         self.flags & LLKHF_UP != 0
     }
@@ -169,6 +207,19 @@ mod tests {
     }
     fn send(code: u8, extended: bool, down: bool) -> Out {
         Out::Send { code, extended, down }
+    }
+
+    #[test]
+    fn linux_codes_name_the_same_keys() {
+        let set1 = |code| RawKey::from_evdev(code, true).ps2_code();
+        // A, F11, F12, the key next to the left Shift, keypad 6 and right arrow.
+        assert_eq!([30, 87, 88, 86, 77, 106].map(set1), [(0x1E, false), (0x57, false), (0x58, false), (0x56, false), (0x4D, false), (0x4D, true)].map(Some));
+        // Home, Page Up, End, Delete, AltGr, the logo key, the menu key.
+        assert_eq!([102, 104, 107, 111, 100, 125, 127].map(set1), [0x47, 0x49, 0x4F, 0x53, 0x38, 0x5B, 0x5D].map(|c| Some((c, true))));
+        assert_eq!([69, 119, 0, 240].map(set1), [Some((0x45, false)), None, None, None]);
+        let mut c = Capture::new();
+        press(&mut c, RawKey::from_evdev(97, true));
+        assert_eq!(press(&mut c, RawKey::from_evdev(97, false)).1, vec![Out::ReleaseCapture]);
     }
 
     const LALT: (u32, u32) = (0xA4, 0x38);

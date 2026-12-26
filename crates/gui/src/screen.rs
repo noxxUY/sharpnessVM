@@ -24,11 +24,19 @@ use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 
 use crate::brand::{self, Mark};
+#[cfg(windows)]
+use crate::{cursor::GuestCursor, hook::KeyboardHook};
+#[cfg(not(windows))]
+use crate::host_linux::{GuestCursor, KeyboardHook};
 use crate::scancodes::{self, Code, LALT, LCTRL, LSHIFT};
 
 const POLL: Duration = Duration::from_millis(4);
 /// How often the pixels of a display that does not count its frames are compared.
 const COMPARE: Duration = Duration::from_millis(16);
+
+/// Another program may have the keyboard for a moment, such as the one that switches windows.
+#[cfg(not(windows))]
+const HOOK_RETRY: Duration = Duration::from_millis(300);
 
 /// How often the thumbnail is refreshed.
 const PREVIEW: Duration = Duration::from_millis(400);
@@ -45,6 +53,8 @@ pub struct ScreenView {
     pointer: Option<Pointer>,
     /// Where the picture was last painted (window coordinates, letterbox excluded).
     image_rect: Option<Bounds<Pixels>>,
+    #[cfg(not(windows))]
+    host_mouse: Option<Point<Pixels>>,
     /// Buttons the guest believes are down: bit 0 left, 1 right, 2 middle.
     mouse_buttons: u8,
     wheel_acc: f32,
@@ -52,10 +62,11 @@ pub struct ScreenView {
     /// Whether the screen had keyboard focus the last time it rendered.
     focused: bool,
     /// Low-level keyboard hook while the keyboard is captured (see `hook.rs`).
-    #[cfg(windows)]
-    hook: Option<crate::hook::KeyboardHook>,
+    hook: Option<KeyboardHook>,
     /// Why the hook could not be installed for the current focus.
     hook_error: Option<String>,
+    #[cfg(not(windows))]
+    hook_retry: Instant,
     /// The host key released the capture: drop keyboard focus on the next render.
     pending_blur: bool,
     mode: Option<DisplayMode>,
@@ -64,8 +75,7 @@ pub struct ScreenView {
     compared: Instant,
     changed: Instant,
     cursor_seen: Option<u64>,
-    #[cfg(windows)]
-    cursor: crate::cursor::GuestCursor,
+    cursor: GuestCursor,
     image: Option<Arc<RenderImage>>,
     /// What the window has in its texture atlas; released with `drop_image` when a newer picture is painted.
     painted_image: Option<Arc<RenderImage>>,
@@ -110,20 +120,22 @@ impl ScreenView {
             ps2: None,
             pointer: None,
             image_rect: None,
+            #[cfg(not(windows))]
+            host_mouse: None,
             mouse_buttons: 0,
             wheel_acc: 0.0,
             focus: cx.focus_handle(),
             focused: false,
-            #[cfg(windows)]
             hook: None,
             hook_error: None,
+            #[cfg(not(windows))]
+            hook_retry: Instant::now(),
             pending_blur: false,
             mode: None,
             frame: None,
             compared: Instant::now(),
             changed: Instant::now(),
             cursor_seen: None,
-            #[cfg(windows)]
             cursor: Default::default(),
             image: None,
             painted_image: None,
@@ -163,7 +175,6 @@ impl ScreenView {
     }
 
     pub fn set_visible(&mut self, v: bool) {
-        #[cfg(windows)]
         if !v {
             self.cursor.clear();
         }
@@ -177,6 +188,8 @@ impl ScreenView {
         self.painted_image = None;
         self.update_capture();
         self.release_all();
+        #[cfg(not(windows))]
+        self.cursor.forget();
     }
 
     pub fn set_preview(&mut self, v: bool) {
@@ -227,10 +240,7 @@ impl ScreenView {
     }
 
     fn reset_input(&mut self) {
-        #[cfg(windows)]
-        {
-            self.hook = None; // its Drop releases whatever the old machine held
-        }
+        self.hook = None; // its Drop releases whatever the old machine held
         self.pressed.clear();
         self.sent_shift = false;
         self.sent_ctrl = false;
@@ -279,7 +289,7 @@ impl ScreenView {
     }
 
     fn on_modifiers(&mut self, ev: &ModifiersChangedEvent) {
-        if self.ps2.is_none() {
+        if self.ps2.is_none() || self.capturing() {
             return;
         }
         let m = &ev.modifiers;
@@ -291,6 +301,10 @@ impl ScreenView {
     fn on_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         if self.ps2.is_none() {
             return;
+        }
+        // On Wayland the captured keys come this way too.
+        if self.capturing() {
+            return cx.stop_propagation();
         }
         let ks = &ev.keystroke;
         if ks.modifiers.platform {
@@ -384,14 +398,7 @@ impl ScreenView {
 
     /// True while the low-level hook gives the guest the system key combinations too.
     pub fn capturing(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.hook.is_some()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        self.hook.is_some()
     }
 
     /// Installs or removes the keyboard hook to match the state: it is wanted exactly while the screen
@@ -414,7 +421,7 @@ impl ScreenView {
             self.release_all(); // the name-based path must not leave keys down behind the hook's back
             let Some(ps2) = self.ps2.clone() else { return false };
             let send: crate::hook::SendKey = Arc::new(move |code, extended, down| ps2.key(code, extended, down));
-            match crate::hook::KeyboardHook::install(send) {
+            match KeyboardHook::install(send) {
                 Ok(h) => self.hook = Some(h),
                 Err(e) => {
                     log::warn!("keyboard capture unavailable: {e:#}");
@@ -436,9 +443,55 @@ impl ScreenView {
         false
     }
 
+    /// Hands over the keys and lets go of the keyboard when it is time. [`Self::capture`] takes it.
     #[cfg(not(windows))]
     fn update_capture(&mut self) -> bool {
+        self.cursor.refresh();
+        let want = self.focused && self.visible && self.ps2.is_some();
+        if !self.focused {
+            self.hook_error = None;
+        }
+        if !want {
+            return self.hook.take().is_some();
+        }
+        let Some(h) = &mut self.hook else { return self.hook_error.is_none() || self.hook_retry.elapsed() > HOOK_RETRY };
+        h.poll();
+        if h.take_release_request() {
+            self.hook = None;
+            self.pending_blur = true;
+            return true;
+        }
+        if h.lost() {
+            self.hook = None; // comes back by itself with the window
+            self.focused = false;
+            return true;
+        }
         false
+    }
+
+    /// Takes the keyboard while the screen has the focus, which only a window can do here.
+    #[cfg(not(windows))]
+    fn capture(&mut self, window: &Window) {
+        let tired = self.hook_error.is_some() && self.hook_retry.elapsed() <= HOOK_RETRY;
+        if !self.focused || !self.visible || self.hook.is_some() || tired {
+            return;
+        }
+        let Some(ps2) = self.ps2.clone() else { return };
+        self.release_all(); // the name-based path must not leave keys down behind the hook's back
+        match KeyboardHook::install(window, Arc::new(move |code, extended, down| ps2.key(code, extended, down))) {
+            Ok(h) => {
+                self.hook = Some(h);
+                self.hook_error = None;
+            }
+            Err(e) => {
+                let e = format!("{e:#}");
+                if self.hook_error.as_ref() != Some(&e) {
+                    log::warn!("keyboard capture unavailable: {e}");
+                }
+                self.hook_error = Some(e);
+                self.hook_retry = Instant::now();
+            }
+        }
     }
 
     /// Timer step: types queued text, then refreshes the picture. Returns true if the view changed.
@@ -532,12 +585,11 @@ impl ScreenView {
         )
     }
 
-    fn paint(&mut self, bounds: Bounds<gpui::Pixels>, window: &mut Window) {
+    fn paint(&mut self, bounds: Bounds<gpui::Pixels>, window: &mut Window, _cx: &mut App) {
         let started = Instant::now();
         swap_painted(&mut self.painted_image, &self.image, window);
         let (Some(img), Some(m)) = (&self.image, self.mode) else {
             self.image_rect = None;
-            #[cfg(windows)]
             self.cursor.clear();
             return;
         };
@@ -547,6 +599,8 @@ impl ScreenView {
         let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
         #[cfg(windows)]
         self.show_guest_cursor(b, m, window);
+        #[cfg(not(windows))]
+        self.show_guest_cursor(b, m, window, _cx);
         self.paint_ns += started.elapsed().as_nanos() as u64;
         self.painted += 1;
     }
@@ -571,6 +625,25 @@ impl ScreenView {
             bottom: dev(picture.origin.y + picture.size.height),
         };
         self.cursor.update(hwnd, &cursor, rect, f32::from(picture.size.width) * s / mode.width as f32);
+    }
+}
+
+#[cfg(not(windows))]
+impl ScreenView {
+    /// The guest's pointer takes the place of the host's while the mouse is over the picture.
+    fn show_guest_cursor(&mut self, picture: Bounds<Pixels>, mode: DisplayMode, window: &mut Window, cx: &mut App) {
+        use gpui_component::WindowExt as _;
+        let over = self.host_mouse.is_some_and(|m| picture.contains(&m)) && self.visible && !window.has_active_dialog(cx);
+        let cursor = self.display.as_ref().filter(|_| over).and_then(|d| d.cursor());
+        self.cursor.update(window, cursor.as_ref(), f32::from(picture.size.width) / mode.width as f32);
+    }
+
+    fn host_mouse_at(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut App) {
+        self.host_mouse = at;
+        match (self.image_rect, self.mode) {
+            (Some(r), Some(m)) => self.show_guest_cursor(r, m, window, cx),
+            _ => self.cursor.clear(),
+        }
     }
 }
 
@@ -661,8 +734,12 @@ impl Render for ScreenView {
             window.blur(cx);
         }
         // The manager is another window of this program: keys typed there are not for the guest.
-        let focused = self.focus.is_focused(window) && window.is_window_active();
+        // On X11 the capture itself takes the focus from the window.
+        let active = window.is_window_active() || (cfg!(not(windows)) && self.capturing());
+        let focused = self.focus.is_focused(window) && active;
         self.focused = focused;
+        #[cfg(not(windows))]
+        self.capture(window);
         if !focused && (!self.pressed.is_empty() || self.sent_shift || self.sent_ctrl || self.sent_alt) {
             self.release_all();
         }
@@ -709,7 +786,21 @@ impl Render for ScreenView {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        view.update(cx, |v, _| v.paint(bounds, window));
+                        view.update(cx, |v, cx| v.paint(bounds, window, cx));
+                        #[cfg(not(windows))]
+                        {
+                            let v = view.clone();
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    v.update(cx, |v, cx| v.host_mouse_at(Some(ev.position), window, cx));
+                                }
+                            });
+                            window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    view.update(cx, |v, cx| v.host_mouse_at(None, window, cx));
+                                }
+                            });
+                        }
                     },
                 )
                 .size_full(),

@@ -2,7 +2,6 @@
 
 mod codec;
 pub mod hda;
-#[cfg(windows)]
 mod speakers;
 mod wav;
 
@@ -52,10 +51,7 @@ impl SoundOut for Heard {
 
 pub fn open(target: &SoundTarget) -> std::io::Result<Box<dyn SoundOut>> {
     Ok(match target {
-        #[cfg(windows)]
         SoundTarget::Speakers => Box::new(speakers::Speakers::start()?),
-        #[cfg(not(windows))]
-        SoundTarget::Speakers => Box::new(Silence),
         SoundTarget::SpeakersFor(listeners) => Box::new(Heard { out: open(&SoundTarget::Speakers)?, listeners: listeners.clone() }),
         SoundTarget::Wav(path) => Box::new(wav::Wav::create(path)?),
         SoundTarget::Silent => Box::new(Silence),

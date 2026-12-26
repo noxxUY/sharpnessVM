@@ -5,8 +5,11 @@ mod brand;
 mod capture;
 #[cfg(windows)]
 mod cursor;
+mod cursor_image;
 mod fbdemo;
 mod form;
+#[cfg(not(windows))]
+mod host_linux;
 mod keys;
 mod manager;
 mod new_vm;
@@ -42,6 +45,7 @@ fn main_window(cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("SharpnessVM".into()), ..Default::default() }),
         window_min_size: Some(size(px(700.0), px(520.0))),
+        app_id: Some(brand::APP_ID.into()),
         ..Default::default()
     }
 }
@@ -147,6 +151,8 @@ fn main() {
         gpui_component::init(cx);
         prefs::load(cx);
         brand::init(cx);
+        // Tab is for the guest, not for walking the buttons of its window.
+        cx.bind_keys(["tab", "shift-tab"].map(|k| gpui::KeyBinding::new(k, gpui::NoAction, Some("GuestScreen"))));
         if fb_demo {
             cx.open_window(main_window(cx), move |window, cx| {
                 let view = cx.new(|cx| fbdemo::FbDemo::new(fb_seconds, cx));

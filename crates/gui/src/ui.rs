@@ -70,53 +70,55 @@ fn machine_menu(menu: PopupMenu, this: &Entity<Manager>, cx: &App) -> PopupMenu 
 /// The machines go on without the main window, unless the preferences say something else.
 pub fn confirm_quit(manager: &Entity<Manager>, window: &mut Window, cx: &mut App) {
     let this = manager.downgrade();
-    window.on_window_should_close(cx, move |window, cx| {
-        let Some(m) = this.upgrade() else { return true };
-        let on = m.read(cx).running();
-        if on == 0 {
-            return true;
+    window.on_window_should_close(cx, move |window, cx| this.upgrade().is_none_or(|m| may_quit(m, window, cx)));
+}
+
+/// False while it asks what to do with the machines that are on.
+fn may_quit(m: Entity<Manager>, window: &mut Window, cx: &mut App) -> bool {
+    let on = m.read(cx).running();
+    if on == 0 {
+        return true;
+    }
+    match prefs::get(cx).on_close {
+        OnClose::Keep => return true,
+        OnClose::Stop => {
+            m.update(cx, |m, cx| m.quit(cx));
+            return false; // the program ends when they have stopped
         }
-        match prefs::get(cx).on_close {
-            OnClose::Keep => return true,
-            OnClose::Stop => {
-                m.update(cx, |m, cx| m.quit(cx));
-                return false; // the program ends when they have stopped
-            }
-            OnClose::Ask => {}
-        }
-        if window.has_active_dialog(cx) {
-            return false;
-        }
-        window.open_dialog(cx, move |dialog, _w, _cx| {
-            let m = m.clone();
-            let text = if on == 1 {
-                tr("Hay una máquina encendida. Puede seguir en segundo plano. Detenerla es como cortarle la luz: se pierde lo que no se guardó.").to_string()
-            } else {
-                trf!("Hay {} máquinas encendidas. Pueden seguir en segundo plano. Detenerlas es como cortarles la luz: se pierde lo que no se guardó.", on)
-            };
-            dialog
-                .title(tr("Salir de SharpnessVM"))
-                .w(px(400.0))
-                .child(div().text_sm().child(text))
-                .footer(
-                    DialogFooter::new().child(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap_2()
-                            .child(Button::new("quit-cancel").label(tr("Cancelar")).ghost().small().on_click(|_, window, cx| window.close_dialog(cx)))
-                            .child(Button::new("quit-stop").label(tr("Detener y salir")).small().on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                m.update(cx, |m, cx| m.quit(cx));
-                            }))
-                            .child(
-                                Button::new("quit-keep").label(tr("Dejar encendidas")).primary().small().on_click(|_, window, _| window.remove_window()),
-                            ),
-                    ),
-                )
-        });
-        false
+        OnClose::Ask => {}
+    }
+    if window.has_active_dialog(cx) {
+        return false;
+    }
+    window.open_dialog(cx, move |dialog, _w, _cx| {
+        let m = m.clone();
+        let text = if on == 1 {
+            tr("Hay una máquina encendida. Puede seguir en segundo plano. Detenerla es como cortarle la luz: se pierde lo que no se guardó.").to_string()
+        } else {
+            trf!("Hay {} máquinas encendidas. Pueden seguir en segundo plano. Detenerlas es como cortarles la luz: se pierde lo que no se guardó.", on)
+        };
+        dialog
+            .title(tr("Salir de SharpnessVM"))
+            .w(px(400.0))
+            .child(div().text_sm().child(text))
+            .footer(
+                DialogFooter::new().child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(Button::new("quit-cancel").label(tr("Cancelar")).ghost().small().on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("quit-stop").label(tr("Detener y salir")).small().on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            m.update(cx, |m, cx| m.quit(cx));
+                        }))
+                        .child(
+                            Button::new("quit-keep").label(tr("Dejar encendidas")).primary().small().on_click(|_, window, _| window.remove_window()),
+                        ),
+                ),
+            )
     });
+    false
 }
 
 impl Manager {
@@ -563,6 +565,10 @@ impl Render for Manager {
                 "n" if ev.keystroke.modifiers.control => m.open_new_dialog(w, cx),
                 "," if ev.keystroke.modifiers.control => m.open_prefs(0, w, cx),
                 _ => {}
+            }))
+            .children(brand::title_bar("SharpnessVM", window, cx, {
+                let this = cx.entity();
+                move |window, cx| may_quit(this.clone(), window, cx)
             }))
             .child(self.toolbar(cx))
             .children(self.no_hypervisor.is_some().then(|| self.hypervisor_notice(cx)))

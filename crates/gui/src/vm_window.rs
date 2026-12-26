@@ -41,13 +41,15 @@ pub fn open(manager: Entity<Manager>, name: String, picture: (u32, u32), cx: &mu
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, fit(w, h), cx))),
             window_min_size: Some(size(px(480.0), px(300.0))),
             titlebar: Some(TitlebarOptions { title: Some(name.clone().into()), ..Default::default() }),
+            app_id: Some(brand::APP_ID.into()),
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
             // One guest pixel per screen pixel, also when Windows scales the desktop.
             let scale = window.scale_factor();
-            if scale > 1.01 {
-                window.resize(fit(w / scale, h / scale));
+            let title = if brand::draws_title_bar(window) { brand::TITLE_BAR } else { 0.0 };
+            if scale > 1.01 || title > 0.0 {
+                window.resize(fit(w / scale, h / scale + title));
             }
             brand::paint_title_bar(window, cx);
             let view = cx.new(|cx| VmWindow::new(manager, name, window, cx));
@@ -282,6 +284,10 @@ impl Render for VmWindow {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .children(brand::title_bar(self.title.clone(), window, cx, {
+                let this = cx.weak_entity();
+                move |window, cx| this.update(cx, |v, cx| v.may_close(window, cx)).unwrap_or(true)
+            }))
             .children(bar)
             .child(div().flex_1().min_h_0().child(content))
     }

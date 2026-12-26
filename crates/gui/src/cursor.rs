@@ -13,6 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyCursor, GetCursorPos, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, LoadCursorW, SetCursor, WM_SETCURSOR,
 };
 
+use crate::cursor_image::scaled;
+
 thread_local! {
     /// Cursor to show, and where (client pixels). Windows are created and painted on the GUI thread only.
     static ACTIVE: Cell<Option<(HCURSOR, RECT)>> = const { Cell::new(None) };
@@ -87,42 +89,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: 
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 
-/// The guest's image at `scale`, straight (not premultiplied) BGRA, with its size. An invisible 1x1 one when hidden.
-fn scaled(c: &Cursor, scale: f32) -> (Vec<u8>, i32, i32) {
-    if c.pixels.len() != c.width as usize * c.height as usize * 4 || c.pixels.is_empty() {
-        return (vec![0; 4], 1, 1);
-    }
-    let size = |v: u32| ((v as f32 * scale).round() as i32).clamp(1, 512);
-    let (w, h) = (size(c.width), size(c.height));
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    // Average the source pixels each destination pixel covers.
-    let span = |i: i32, dst: i32, src: u32| {
-        let a = (i as u64 * src as u64 / dst as u64) as u32;
-        let b = ((i as u64 + 1) * src as u64).div_ceil(dst as u64) as u32;
-        a..b.clamp(a + 1, src.max(a + 1))
-    };
-    for y in 0..h {
-        for x in 0..w {
-            let (mut sum, mut n) = ([0u32; 4], 0);
-            for sy in span(y, h, c.height) {
-                for sx in span(x, w, c.width) {
-                    let at = (sy * c.width + sx) as usize * 4;
-                    for (s, v) in sum.iter_mut().zip(&c.pixels[at..at + 4]) {
-                        *s += *v as u32;
-                    }
-                    n += 1;
-                }
-            }
-            let a = sum[3];
-            let straight = |v: u32| if a == 0 { 0 } else { (v * 255 / a).min(255) as u8 };
-            out.extend([straight(sum[0]), straight(sum[1]), straight(sum[2]), (a / n) as u8]);
+/// Windows wants straight (not premultiplied) colors.
+fn straight(pixels: &mut [u8]) {
+    for p in pixels.chunks_exact_mut(4).filter(|p| p[3] != 0) {
+        for i in 0..3 {
+            p[i] = (p[i] as u32 * 255 / p[3] as u32).min(255) as u8;
         }
     }
-    (out, w, h)
 }
 
 fn create(c: &Cursor, scale: f32) -> Option<HCURSOR> {
-    let (pixels, w, h) = scaled(c, scale);
+    let (mut pixels, w, h) = scaled(c, scale);
+    straight(&mut pixels);
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -167,20 +145,13 @@ mod tests {
     }
 
     #[test]
-    fn scales_and_unpremultiplies() {
-        // Half-transparent white, premultiplied.
-        let c = cursor(4, 2, [128u8; 4].repeat(8));
-        let (px, w, h) = scaled(&c, 1.0);
-        assert_eq!((w, h, &px[..4]), (4, 2, &[255, 255, 255, 128][..]));
-        let (px, w, h) = scaled(&c, 0.5);
-        assert_eq!((w, h, px.len()), (2, 1, 8));
-        assert_eq!(scaled(&c, 1.5).0.len(), 6 * 3 * 4);
-    }
-
-    #[test]
-    fn hidden_or_inconsistent_images_are_invisible() {
-        assert_eq!(scaled(&cursor(64, 64, vec![]), 1.0), (vec![0; 4], 1, 1));
-        assert_eq!(scaled(&cursor(64, 64, vec![1; 8]), 1.0), (vec![0; 4], 1, 1));
+    fn colors_are_unpremultiplied() {
+        let mut half_white = [128u8; 4];
+        straight(&mut half_white);
+        assert_eq!(half_white, [255, 255, 255, 128]);
+        let mut clear = [0u8; 4];
+        straight(&mut clear);
+        assert_eq!(clear, [0; 4]);
     }
 
     #[test]
