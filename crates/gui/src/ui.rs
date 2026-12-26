@@ -4,15 +4,16 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, KeyDownEvent, MouseButton, SharedString, Styled, Window, div, px, svg};
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::dialog::DialogFooter;
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
 use library::Vm;
 
 use crate::brand::{self, Mark, ThemeChoice};
-use crate::prefs;
+use crate::prefs::{self, OnClose};
 use crate::prefs_dialog::ABOUT;
-use crate::manager::{Manager, Page, RunState, footer, human_bytes};
+use crate::manager::{Manager, Page, RunState, human_bytes};
 use crate::settings::{Section, bus_label};
 
 const PAGES: [(Page, &str); 2] = [(Page::Details, "Detalles"), (Page::Snapshots, "Snapshots")];
@@ -65,7 +66,7 @@ fn machine_menu(menu: PopupMenu, this: &Entity<Manager>, cx: &App) -> PopupMenu 
         .item(item(this, "Eliminar…", can.edit, |m, _, w, cx| m.delete_selected(w, cx)))
 }
 
-/// Closing the main window ends the program, so with machines on it asks first.
+/// The machines go on without the main window, unless the preferences say something else.
 pub fn confirm_quit(manager: &Entity<Manager>, window: &mut Window, cx: &mut App) {
     let this = manager.downgrade();
     window.on_window_should_close(cx, move |window, cx| {
@@ -74,25 +75,44 @@ pub fn confirm_quit(manager: &Entity<Manager>, window: &mut Window, cx: &mut App
         if on == 0 {
             return true;
         }
+        match prefs::get(cx).on_close {
+            OnClose::Keep => return true,
+            OnClose::Stop => {
+                m.update(cx, |m, cx| m.quit(cx));
+                return false; // the program ends when they have stopped
+            }
+            OnClose::Ask => {}
+        }
         if window.has_active_dialog(cx) {
             return false;
         }
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let m = m.clone();
             let text = if on == 1 {
-                "Hay una máquina encendida. Al salir se detiene, como si se cortara la luz, y se pierde lo que no se guardó.".to_string()
+                "Hay una máquina encendida. Puede seguir en segundo plano. Detenerla es como cortarle la luz: se pierde lo que no se guardó.".to_string()
             } else {
-                format!("Hay {on} máquinas encendidas. Al salir se detienen, como si se cortara la luz, y se pierde lo que no se guardó.")
+                format!("Hay {on} máquinas encendidas. Pueden seguir en segundo plano. Detenerlas es como cortarles la luz: se pierde lo que no se guardó.")
             };
             dialog
                 .title("Salir de SharpnessVM")
                 .w(px(400.0))
                 .child(div().text_sm().child(text))
-                .footer(footer("Detener y salir", true))
-                .on_ok(move |_, _w, cx| {
-                    m.update(cx, |m, cx| m.quit(cx));
-                    true
-                })
+                .footer(
+                    DialogFooter::new().child(
+                        h_flex()
+                            .w_full()
+                            .justify_end()
+                            .gap_2()
+                            .child(Button::new("quit-cancel").label("Cancelar").ghost().small().on_click(|_, window, cx| window.close_dialog(cx)))
+                            .child(Button::new("quit-stop").label("Detener y salir").small().on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                m.update(cx, |m, cx| m.quit(cx));
+                            }))
+                            .child(
+                                Button::new("quit-keep").label("Dejar encendidas").primary().small().on_click(|_, window, _| window.remove_window()),
+                            ),
+                    ),
+                )
         });
         false
     });
@@ -112,7 +132,8 @@ impl Manager {
             any,
             start: any && !st.active(),
             show: any && st.active(),
-            pause: matches!(st, RunState::Running | RunState::Paused),
+            // A snapshot holds the machine still while it copies the disks.
+            pause: matches!(st, RunState::Running | RunState::Paused) && self.snap_busy.lock().unwrap().is_none(),
             paused: st == RunState::Paused,
             stop: matches!(st, RunState::Running | RunState::Paused | RunState::Starting),
             edit: any && !st.active(),

@@ -1,3 +1,6 @@
+//! The app: the list of machines and a window for each one that is on.
+#![windows_subsystem = "windows"]
+
 mod brand;
 mod capture;
 #[cfg(windows)]
@@ -9,7 +12,6 @@ mod manager;
 mod new_vm;
 mod prefs;
 mod prefs_dialog;
-mod runner;
 mod scancodes;
 mod screen;
 mod settings;
@@ -20,10 +22,71 @@ mod terminal;
 mod ui;
 mod vm_window;
 
-use gpui::{AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use engine::app::{self, Request};
+use gpui::{App, AppContext as _, Bounds, Entity, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_component::Root;
 
+/// Brings the main window to the front, opening it if it was closed.
+fn show_main(manager: Entity<manager::Manager>, cx: &mut App) {
+    cx.defer(move |cx| match manager.read(cx).window {
+        Some(w) => {
+            let _ = w.update(cx, |_, window, _| window.activate_window());
+        }
+        None => open_main(manager, false, cx),
+    });
+}
+
+fn main_window(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(860.0), px(560.0)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some("SharpnessVM".into()), ..Default::default() }),
+        window_min_size: Some(size(px(700.0), px(520.0))),
+        ..Default::default()
+    }
+}
+
+fn open_main(manager: Entity<manager::Manager>, new_dialog: bool, cx: &mut App) {
+    cx.open_window(main_window(cx), move |window, cx| {
+        window.observe_window_appearance(|_, cx| brand::system_changed(cx)).detach();
+        brand::paint_title_bar(window, cx);
+        if new_dialog {
+            let m = manager.clone();
+            window.defer(cx, move |window, cx| m.update(cx, |m, cx| m.open_new_dialog(window, cx)));
+        }
+        ui::confirm_quit(&manager, window, cx);
+        let handle = window.window_handle();
+        let list = manager.update(cx, |m, _| {
+            m.window = Some(handle);
+            m.list_focus.clone()
+        });
+        window.focus(&list, cx);
+        let view = manager.clone();
+        cx.new(|cx| {
+            cx.on_release(move |_: &mut Root, cx| {
+                manager.update(cx, |m, _| m.window = m.window.filter(|w| *w != handle));
+            })
+            .detach();
+            Root::new(view, window, cx)
+        })
+    })
+    .detach();
+}
+
+/// Messages go to the console this was started from, if there is one: a windowed program gets none by itself.
+#[cfg(windows)]
+fn use_parent_console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE).map_or(true, |h| h.0.is_null()) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    use_parent_console();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // A panic must not leave the keyboard hook installed (the hook thread would outlive the UI).
     #[cfg(windows)]
@@ -42,42 +105,44 @@ fn main() {
     let selftest_snapshot = args.iter().position(|a| a == "--selftest-snapshot").and_then(|i| args.get(i + 1)).cloned();
     let open_dialog = args.iter().any(|a| a == "--open-dialog");
     let autostart = args.iter().position(|a| a == "--autostart").and_then(|i| args.get(i + 1)).cloned();
+    let show = args.iter().position(|a| a == "--show").and_then(|i| args.get(i + 1)).cloned();
     let fb_seconds = args.iter().position(|a| a == "--fb-seconds").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<u64>().ok());
+    let testing = selftest.is_some() || selftest_screen.is_some() || selftest_menu.is_some() || selftest_snapshot.is_some();
+    // One program per library: a later one passes its request on.
+    let request = autostart.map(Request::Start).or(show.map(Request::Show)).unwrap_or(Request::Open);
+    let home = library::default_root();
+    let _ = std::fs::create_dir_all(&home);
+    let mut requests = None;
+    if !fb_demo && !testing {
+        if app::tell(&home, &request) {
+            return;
+        }
+        match app::serve(&home) {
+            Ok(rx) => requests = Some(rx),
+            Err(e) => log::warn!("other programs cannot reach this one: {e}"),
+        }
+    }
     gpui_platform::application().with_assets(brand::Assets).run(move |cx| {
         gpui_component::init(cx);
         prefs::load(cx);
         brand::init(cx);
-        let bounds = Bounds::centered(None, size(px(860.0), px(560.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some("SharpnessVM".into()), ..Default::default() }),
-                window_min_size: Some(size(px(700.0), px(520.0))),
-                ..Default::default()
-            },
-            move |window, cx| {
-                window.observe_window_appearance(|_, cx| brand::system_changed(cx)).detach();
-                brand::paint_title_bar(window, cx);
-                let view: gpui::AnyView = if fb_demo {
-                    cx.new(|cx| fbdemo::FbDemo::new(fb_seconds, cx)).into()
-                } else {
-                    let m = cx.new(|cx| manager::Manager::new(selftest.clone(), selftest_screen.clone(), selftest_menu.clone(), selftest_snapshot.clone(), cx));
-                    if open_dialog {
-                        let m = m.clone();
-                        window.defer(cx, move |window, cx| m.update(cx, |m, cx| m.open_new_dialog(window, cx)));
-                    }
-                    if let Some(name) = &autostart {
-                        m.update(cx, |m, cx| m.autostart(name, cx));
-                    }
-                    ui::confirm_quit(&m, window, cx);
-                    let list = m.read(cx).list_focus.clone();
-                    window.focus(&list, cx);
-                    m.into()
-                };
+        if fb_demo {
+            cx.open_window(main_window(cx), move |window, cx| {
+                let view = cx.new(|cx| fbdemo::FbDemo::new(fb_seconds, cx));
                 cx.new(|cx| Root::new(view, window, cx))
-            },
-        )
-        .detach();
+            })
+            .detach();
+        } else {
+            let m = cx.new(|cx| manager::Manager::new(selftest, selftest_screen, selftest_menu, selftest_snapshot, requests, cx));
+            // From the tray icon: only the window of that machine.
+            let only_vm = matches!(&request, Request::Show(name) if m.read(cx).state_of(name).active());
+            if !only_vm {
+                open_main(m.clone(), open_dialog, cx);
+            }
+            if request != Request::Open {
+                m.update(cx, |m, cx| m.serve(request, cx));
+            }
+        }
         cx.activate(true);
     });
 }

@@ -8,7 +8,7 @@ use crate::brand::ThemeChoice;
 
 const FILE: &str = "preferences.txt";
 
-/// What closing the window of a machine that is on does.
+/// What closing a window does to the machines that are on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OnClose {
     Ask,
@@ -49,7 +49,7 @@ impl Prefs {
         let get = |key: &str| text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim()));
         Self {
             theme: get("theme").and_then(ThemeChoice::from_key).unwrap_or(ThemeChoice::System),
-            on_close: get("on_close").and_then(|v| OnClose::ALL.into_iter().find(|c| c.key() == v)).unwrap_or(OnClose::Ask),
+            on_close: get("on_close").and_then(|v| OnClose::ALL.into_iter().find(|c| c.key() == v)).unwrap_or(OnClose::Keep),
         }
     }
 
@@ -93,7 +93,7 @@ mod tests {
                 assert_eq!(Prefs::parse(&p.text()), p);
             }
         }
-        let default = Prefs { theme: ThemeChoice::System, on_close: OnClose::Ask };
+        let default = Prefs { theme: ThemeChoice::System, on_close: OnClose::Keep };
         assert_eq!(Prefs::parse(""), default);
         assert_eq!(Prefs::parse("theme=otro\nbasura\non_close"), default);
     }

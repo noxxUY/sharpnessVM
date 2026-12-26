@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use devices::display::{Display, DisplayMode};
-use devices::i8042::Ps2Input;
-use devices::virtio::input::{ABS_MAX, PointerInput};
+use devices::virtio::input::ABS_MAX;
+use engine::client::{Keyboard, Pointer};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, Corners, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
@@ -39,9 +39,9 @@ enum Action {
 
 pub struct ScreenView {
     display: Option<Arc<dyn Display>>,
-    ps2: Option<Ps2Input>,
+    ps2: Option<Keyboard>,
     /// Absolute pointer (virtio tablet); the host cursor over the picture drives it, no capture needed.
-    pointer: Option<PointerInput>,
+    pointer: Option<Pointer>,
     /// Where the picture was last painted (window coordinates, letterbox excluded).
     image_rect: Option<Bounds<Pixels>>,
     /// Buttons the guest believes are down: bit 0 left, 1 right, 2 middle.
@@ -142,7 +142,7 @@ impl ScreenView {
     }
 
     /// Connects a (new) machine; a guest reset calls this again with the rebuilt devices.
-    pub fn attach(&mut self, display: Option<Arc<dyn Display>>, ps2: Ps2Input, pointer: Option<PointerInput>, cx: &mut Context<Self>) {
+    pub fn attach(&mut self, display: Option<Arc<dyn Display>>, ps2: Keyboard, pointer: Option<Pointer>, cx: &mut Context<Self>) {
         self.display = display;
         self.ps2 = Some(ps2);
         self.pointer = pointer;

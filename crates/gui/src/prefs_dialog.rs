@@ -82,14 +82,14 @@ impl PrefsView {
         let current = prefs::get(cx).on_close;
         v_flex()
             .gap_3()
-            .child(div().text_sm().child("Al cerrar la ventana de una máquina encendida"))
+            .child(div().text_sm().child("Al cerrar una ventana con máquinas encendidas"))
             .children(OnClose::ALL.map(|c| {
                 Radio::new(c.label()).label(c.label()).checked(c == current).on_click(cx.listener(move |_, _, _w, cx| {
                     prefs::set(cx, |p| p.on_close = c);
                     cx.notify();
                 }))
             }))
-            .child(note("Una máquina que sigue encendida se vuelve a ver con «Mostrar». Al cerrar la ventana principal se detienen todas.", cx))
+            .child(note("Una máquina que sigue encendida se vuelve a ver con «Mostrar» o desde el ícono junto al reloj.", cx))
             .into_any_element()
     }
 

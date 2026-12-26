@@ -2,11 +2,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use devices::{StopReason, VmControl};
+use devices::StopReason;
+use engine::app::Request;
+use engine::client::{self, Control, Event, Session};
 use gpui::prelude::*;
 use gpui::{AnyWindowHandle, App, Context, Entity, FocusHandle, Styled, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
@@ -16,7 +18,6 @@ use gpui_component::{Sizable, WindowExt, h_flex, v_flex};
 use library::snapshot::{self, Snapshot};
 use library::{Library, NewVm, Vm, VmConfig};
 
-use crate::runner::{self, Event, Session};
 use crate::screen::{ScreenPreview, ScreenView};
 use crate::terminal::{SharedInput, TerminalView};
 
@@ -54,7 +55,7 @@ impl RunState {
 
 pub(crate) struct Runtime {
     pub(crate) state: RunState,
-    pub(crate) control: Option<Arc<VmControl>>,
+    pub(crate) control: Option<Control>,
     session: Session,
     input: SharedInput,
     pub(crate) terminal: Entity<TerminalView>,
@@ -65,9 +66,15 @@ pub(crate) struct Runtime {
     pub(crate) failed: bool,
     /// The window with the screen and the console, while it is open.
     pub(crate) window: Option<AnyWindowHandle>,
+    stopped_at: Option<Instant>,
 }
 
 pub struct Manager {
+    /// The main window, while it is open.
+    pub(crate) window: Option<AnyWindowHandle>,
+    /// What programs started later ask of this one.
+    requests: Option<Receiver<Request>>,
+    looked: Instant,
     pub(crate) lib: Arc<Library>,
     pub(crate) vms: Vec<Vm>,
     pub(crate) selected: Option<String>,
@@ -144,6 +151,7 @@ impl Manager {
         selftest_screen_vm: Option<String>,
         selftest_menu_vm: Option<String>,
         selftest_snapshot_vm: Option<String>,
+        requests: Option<Receiver<Request>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let lib = Arc::new(Library::default_location());
@@ -160,7 +168,7 @@ impl Manager {
         })
         .detach();
         let snapshot_test = selftest_snapshot_vm.is_some();
-        Self { lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
+        let mut this = Self { window: None, requests, looked: Instant::now(), lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
             snap_busy: Arc::new(Mutex::new(None)),
             snapshots: Vec::new(),
             snapshots_of: None,
@@ -185,7 +193,54 @@ impl Manager {
                 frames_mark: 0,
                 snapshot: snapshot_test,
                 snapshot_id: None,
-            }) }
+            }) };
+        this.adopt(cx);
+        this
+    }
+
+    /// Connects to the VMs that are on without this program having started them.
+    fn adopt(&mut self, cx: &mut Context<Self>) {
+        self.looked = Instant::now();
+        // The engine of a VM that just stopped stays a moment.
+        let settling = |r: &Runtime| r.state.active() || r.stopped_at.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        let on: Vec<Vm> = self
+            .vms
+            .iter()
+            .filter(|v| !self.runtimes.get(&v.config.name).is_some_and(settling) && engine::is_running(&v.dir))
+            .cloned()
+            .collect();
+        for vm in on {
+            self.follow(&vm, client::attach(&vm.dir), cx);
+        }
+    }
+
+    /// Does what a program started later, or the tray icon, asks for.
+    pub(crate) fn serve(&mut self, request: Request, cx: &mut Context<Self>) {
+        match request {
+            Request::Open => crate::show_main(cx.entity(), cx),
+            Request::Show(name) | Request::Start(name) if !self.vms.iter().any(|v| v.config.name == name) => {
+                self.flash = Some(format!("No hay una máquina llamada «{name}»"));
+                crate::show_main(cx.entity(), cx);
+            }
+            Request::Show(name) => {
+                self.adopt(cx);
+                self.selected = Some(name.clone());
+                if self.state_of(&name).active() {
+                    self.show_window(&name, cx);
+                } else {
+                    crate::show_main(cx.entity(), cx);
+                }
+            }
+            Request::Start(name) => {
+                self.adopt(cx);
+                if self.state_of(&name).active() {
+                    self.show_window(&name, cx);
+                } else {
+                    self.autostart(&name, cx); // opens the window too
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn refresh(&mut self) {
@@ -207,6 +262,12 @@ impl Manager {
 
     /// Drains VM events; runs every 100 ms.
     fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.looked.elapsed() > Duration::from_secs(1) {
+            self.adopt(cx);
+        }
+        while let Some(r) = self.requests.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.serve(r, cx);
+        }
         let mut changed = self.creating.lock().unwrap().is_some() || self.snap_busy.lock().unwrap().is_some();
         let shown = self.selected.clone().map(|n| (n, self.page()));
         for (name, rt) in self.runtimes.iter_mut() {
@@ -218,15 +279,24 @@ impl Manager {
                         *rt.input.lock().unwrap() = Some(input);
                         rt.screen.update(cx, |s, cx| s.attach(display, ps2, pointer, cx));
                         if rt.state == RunState::Stopping {
-                            control.request_stop(StopReason::HostRequest);
+                            control.stop();
                         } else {
                             rt.state = RunState::Running;
                         }
                         rt.control = Some(control);
                         changed = true;
                     }
+                    Ok(Event::Paused(p)) => {
+                        match (p, rt.state) {
+                            (true, RunState::Running) => rt.state = RunState::Paused,
+                            (false, RunState::Paused) => rt.state = RunState::Running,
+                            _ => {}
+                        }
+                        changed = true;
+                    }
                     Ok(Event::Exited(r)) => {
-                        rt.note = Some(runner::describe(&r)).filter(|_| !matches!(r, Ok(StopReason::HostRequest)));
+                        rt.stopped_at = Some(Instant::now());
+                        rt.note = Some(describe(&r)).filter(|_| !matches!(r, Ok(StopReason::HostRequest)));
                         rt.failed = matches!(r, Err(_) | Ok(StopReason::Error(_)));
                         rt.state = RunState::Stopped;
                         rt.control = None;
@@ -469,7 +539,7 @@ impl Manager {
                         let s = rt.screen.read(cx);
                         let frames = s.frames - st.frames_mark;
                         println!(
-                            "selftest: scrolling guest for {wall:.1}s: {frames} unique frames shown = {:.1} fps; process CPU {:.0}% of one core (includes the vCPU threads); GUI cost per new frame: {}",
+                            "selftest: scrolling guest for {wall:.1}s: {frames} unique frames shown = {:.1} fps; CPU of the app {:.0}% of one core (the VM is another process); GUI cost per new frame: {}",
                             frames as f64 / wall,
                             cpu / wall * 100.0,
                             s.cost_summary(),
@@ -567,17 +637,25 @@ impl Manager {
             51 => {
                 if rt.is_some_and(|r| r.terminal.read(cx).screen_text().contains("WROTE_A")) {
                     self.toggle_pause(&st.vm, cx);
-                    let rt = self.runtimes.get(&st.vm).unwrap();
-                    let paused = rt.state == RunState::Paused && rt.control.as_ref().is_some_and(|c| c.is_paused());
-                    if !paused {
-                        fail("Pausar did not pause the VM", cx);
-                    }
+                    st.stage = 57;
+                    st.since = std::time::Instant::now();
+                }
+            }
+            57 => {
+                if rt.is_some_and(|r| r.state == RunState::Paused && r.control.as_ref().is_some_and(|c| c.is_paused())) {
                     println!("selftest: PAUSE_OK the VM is paused");
                     self.toggle_pause(&st.vm, cx);
-                    let rt = self.runtimes.get(&st.vm).unwrap();
-                    if rt.state != RunState::Running || rt.control.as_ref().is_some_and(|c| c.is_paused()) {
-                        fail("Reanudar did not resume the VM", cx);
-                    }
+                    st.stage = 58;
+                    st.since = std::time::Instant::now();
+                } else if elapsed > Duration::from_secs(6) {
+                    fail("Pausar did not pause the VM", cx);
+                }
+            }
+            58 => {
+                if elapsed > Duration::from_secs(6) {
+                    fail("Reanudar did not resume the VM", cx);
+                }
+                if rt.is_some_and(|r| r.state == RunState::Running && r.control.as_ref().is_some_and(|c| !c.is_paused())) {
                     println!("selftest: RESUME_OK; taking a snapshot while the VM runs");
                     self.take_snapshot(&st.vm, "selftest A".into(), cx);
                     st.stage = 52;
@@ -585,7 +663,9 @@ impl Manager {
                 }
             }
             52 => {
-                if self.snap_busy.lock().unwrap().is_none() {
+                // The news that it runs again may come just after the end of the copy.
+                let settled = self.state_of(&st.vm) != RunState::Paused || elapsed > Duration::from_secs(20);
+                if self.snap_busy.lock().unwrap().is_none() && settled {
                     let vm = self.vms.iter().find(|v| v.config.name == st.vm).cloned().expect("vm");
                     let Some(snap) = snapshot::list(&vm).into_iter().rev().find(|s| s.name == "selftest A") else {
                         fail(&format!("the snapshot was not created: {:?}", self.flash), cx);
@@ -698,7 +778,13 @@ impl Manager {
         if self.state_of(&name).active() || self.quit_by.is_some() {
             return;
         }
-        let mut session = runner::start(&vm);
+        self.follow(&vm, client::start(&vm.dir), cx);
+        self.show_window(&name, cx);
+    }
+
+    /// Shows the VM behind `session` as one that is on.
+    fn follow(&mut self, vm: &Vm, mut session: Session, cx: &mut Context<Self>) {
+        let name = vm.config.name.clone();
         let rx = session.serial_rx.take().expect("serial rx");
         let input: SharedInput = Arc::new(Mutex::new(None));
         let terminal = cx.new(|cx| TerminalView::new(input.clone(), rx, cx));
@@ -707,9 +793,8 @@ impl Manager {
         self.pages.insert(name.clone(), Page::Details);
         self.runtimes.insert(
             name.clone(),
-            Runtime { state: RunState::Starting, control: None, session, input, terminal, screen, preview, note: None, failed: false, window: None },
+            Runtime { state: RunState::Starting, control: None, session, input, terminal, screen, preview, note: None, failed: false, window: None, stopped_at: None },
         );
-        self.show_window(&name, cx);
         cx.notify();
     }
 
@@ -731,7 +816,7 @@ impl Manager {
         if let Some(rt) = self.runtimes.get_mut(name) {
             if rt.state.active() && rt.state != RunState::Stopping {
                 match &rt.control {
-                    Some(c) => c.request_stop(StopReason::HostRequest),
+                    Some(c) => c.stop(),
                     None => {} // still starting: stop as soon as it is ready
                 }
                 rt.state = RunState::Stopping;
@@ -744,7 +829,7 @@ impl Manager {
     pub(crate) fn reset(&mut self, name: &str, cx: &mut Context<Self>) {
         if let Some(rt) = self.runtimes.get_mut(name).filter(|r| matches!(r.state, RunState::Running | RunState::Paused)) {
             if let Some(c) = &rt.control {
-                c.request_stop(StopReason::Reset);
+                c.reset();
                 rt.state = RunState::Starting;
                 cx.notify();
             }
@@ -832,22 +917,23 @@ impl Manager {
     pub(crate) fn toggle_pause(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(rt) = self.runtimes.get_mut(name) else { return };
         let Some(control) = rt.control.clone() else { return };
+        // The new state shows when the engine tells about it.
         match rt.state {
             RunState::Running => {
-                if control.pause(Duration::from_secs(5)) {
-                    rt.state = RunState::Paused;
-                } else {
-                    control.resume();
-                    self.flash = Some("No se pudo pausar la VM".into());
-                }
+                let task = cx.background_spawn(async move { control.pause() });
+                cx.spawn(async move |this, cx| {
+                    if !task.await {
+                        let _ = this.update(cx, |m, cx| {
+                            m.flash = Some("No se pudo pausar la VM".into());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
             }
-            RunState::Paused => {
-                control.resume();
-                rt.state = RunState::Running;
-            }
+            RunState::Paused => control.resume(),
             _ => {}
         }
-        cx.notify();
     }
 
     pub(crate) fn reload_snapshots(&mut self) {
@@ -920,10 +1006,7 @@ impl Manager {
         let task = cx.background_spawn(async move {
             let was_paused = control.as_ref().is_some_and(|c| c.is_paused());
             if let Some(c) = &control {
-                if !c.pause(Duration::from_secs(10)) {
-                    if !was_paused {
-                        c.resume();
-                    }
+                if !c.pause() {
                     return Err("no se pudo pausar la VM".to_string());
                 }
             }
@@ -1157,6 +1240,17 @@ impl Manager {
         .detach();
         cx.notify();
         Ok(())
+    }
+}
+
+fn describe(r: &Result<StopReason, String>) -> String {
+    match r {
+        Ok(StopReason::PowerOff) => "El invitado se apagó".into(),
+        Ok(StopReason::Reset) => "El invitado se reinició".into(),
+        Ok(StopReason::HostRequest) => "VM detenida".into(),
+        Ok(StopReason::DebugExit(c)) => format!("El invitado terminó con código {c}"),
+        Ok(StopReason::Error(e)) => format!("La VM se detuvo con un error: {e}"),
+        Err(e) => format!("No se pudo iniciar la VM: {e}"),
     }
 }
 

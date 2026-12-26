@@ -10,7 +10,7 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb, StdSyncHandler};
-use devices::serial::SerialInput;
+use engine::client::SerialInput;
 use gpui::{
     App, Bounds, Context, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, SharedString,

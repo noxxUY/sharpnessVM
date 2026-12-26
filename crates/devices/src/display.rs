@@ -6,8 +6,16 @@
 //! from the guest-visible framebuffer memory: there is no per-frame callback and the guest
 //! never exits to the host to draw.
 
-use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW,
+    PAGE_READWRITE, UnmapViewOfFile,
+};
+use windows::core::HSTRING;
 
 /// Pixel layouts the host knows how to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,44 +50,114 @@ impl DisplayMode {
     }
 }
 
-/// Page-aligned, zero-initialised host memory that backs a guest framebuffer. It is mapped into
-/// the guest with `Vm::map_memory`, so guest pixel writes never exit to the host.
-pub struct FbMemory {
+/// Zero-initialised memory in a named section, so that another process of the same user can map it too.
+pub struct Mapping {
     ptr: *mut u8,
     size: usize,
+    section: HANDLE,
+    name: String,
 }
 
 // Plain memory shared with the guest (like RAM): races are the guest's and the viewer's business.
-unsafe impl Send for FbMemory {}
-unsafe impl Sync for FbMemory {}
+unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
 
-impl FbMemory {
-    pub fn new(size: usize) -> Self {
-        let layout = Layout::from_size_align(size, 4096).expect("framebuffer layout");
-        let ptr = unsafe { alloc_zeroed(layout) };
-        assert!(!ptr.is_null(), "out of memory allocating {size} bytes of video memory");
-        Self { ptr, size }
+impl Mapping {
+    fn create(size: usize) -> windows::core::Result<Self> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        // `RandomState` is seeded by the system: names cannot be guessed and taken beforehand.
+        let random = || RandomState::new().hash_one(std::process::id());
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("Local\\SharpnessVM-{}-{n}-{:016x}{:016x}", std::process::id(), random(), random());
+        let len = size as u64;
+        let section = unsafe {
+            CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, (len >> 32) as u32, len as u32, &HSTRING::from(&name))
+        }?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(section) }?;
+            return Err(ERROR_ALREADY_EXISTS.into());
+        }
+        Self::map(section, name, size, FILE_MAP_ALL_ACCESS)
     }
 
-    pub fn as_ptr(&self) -> *mut u8 {
-        self.ptr
+    /// Maps, read-only, the memory another process created under `name`.
+    pub fn open(name: &str, size: usize) -> windows::core::Result<Self> {
+        let section = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name)) }?;
+        Self::map(section, name.to_string(), size, FILE_MAP_READ)
+    }
+
+    fn map(section: HANDLE, name: String, size: usize, access: FILE_MAP) -> windows::core::Result<Self> {
+        // Fails if the section is smaller than `size`.
+        let view = unsafe { MapViewOfFile(section, access, 0, 0, size) };
+        if view.Value.is_null() {
+            let e = windows::core::Error::from_thread();
+            let _ = unsafe { CloseHandle(section) };
+            return Err(e);
+        }
+        Ok(Self { ptr: view.Value.cast(), size, section, name })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn size(&self) -> usize {
         self.size
     }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr.cast() });
+            let _ = CloseHandle(self.section);
+        }
+    }
+}
+
+/// Page-aligned, zero-initialised host memory that backs a guest framebuffer. It is mapped into
+/// the guest with `Vm::map_memory`, so guest pixel writes never exit to the host.
+pub struct FbMemory {
+    mapping: Arc<Mapping>,
+    on_drop: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl FbMemory {
+    pub fn new(size: usize) -> Self {
+        let mapping = Mapping::create(size).unwrap_or_else(|e| panic!("allocating {size} bytes of video memory: {e}"));
+        Self { mapping: Arc::new(mapping), on_drop: None }
+    }
+
+    /// Memory of another process, for looking only. `on_drop` runs when nobody looks at it any more.
+    pub fn view(mapping: Arc<Mapping>, on_drop: impl Fn() + Send + Sync + 'static) -> Self {
+        Self { mapping, on_drop: Some(Box::new(on_drop)) }
+    }
+
+    pub fn mapping(&self) -> &Arc<Mapping> {
+        &self.mapping
+    }
+
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.mapping.ptr
+    }
+
+    pub fn size(&self) -> usize {
+        self.mapping.size
+    }
 
     /// Zeroes `len` bytes starting at `offset` (clamped to the memory size).
     pub fn clear(&self, offset: usize, len: usize) {
-        let offset = offset.min(self.size);
-        let len = len.min(self.size - offset);
-        unsafe { std::ptr::write_bytes(self.ptr.add(offset), 0, len) };
+        let offset = offset.min(self.size());
+        let len = len.min(self.size() - offset);
+        unsafe { std::ptr::write_bytes(self.as_ptr().add(offset), 0, len) };
     }
 }
 
 impl Drop for FbMemory {
     fn drop(&mut self) {
-        unsafe { dealloc(self.ptr, Layout::from_size_align(self.size, 4096).unwrap()) };
+        if let Some(f) = &self.on_drop {
+            f();
+        }
     }
 }
 
@@ -98,6 +176,14 @@ pub struct Scanout {
 impl Scanout {
     pub fn new(mode: DisplayMode, generation: u64, memory: Arc<FbMemory>, offset: usize) -> Self {
         Self { mode, generation, memory, offset }
+    }
+
+    pub fn memory(&self) -> &Arc<FbMemory> {
+        &self.memory
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
     }
 
     /// Copies the visible picture into `dst` as tightly packed rows (`width * 4` bytes each,
