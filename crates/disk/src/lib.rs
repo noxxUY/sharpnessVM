@@ -1,9 +1,12 @@
 use anyhow::Context;
 use std::{
     fs::{File, OpenOptions},
-    io,
+    io::{self, Seek},
     path::{Path, PathBuf},
 };
+
+mod cache;
+use cache::CachedRange;
 
 const ALPINE_ROOT: &str = "https://dl-cdn.alpinelinux.org/alpine";
 
@@ -456,8 +459,8 @@ pub fn fetch_alpine(dest_dir: impl AsRef<Path>, version: Option<&str>) -> anyhow
     Ok(out)
 }
 
-/// The file system of the EFI System Partition of an image.
-fn open_esp(img: &RawImage) -> anyhow::Result<fatfs::FileSystem<ImageRange>> {
+/// The EFI System Partition of an image.
+fn open_esp(img: &RawImage) -> anyhow::Result<CachedRange> {
     let mut header = [0; 512];
     img.read_at(&mut header, SECTOR)?;
     anyhow::ensure!(
@@ -480,7 +483,7 @@ fn open_esp(img: &RawImage) -> anyhow::Result<fatfs::FileSystem<ImageRange>> {
         len: (last - first + 1) * SECTOR,
         pos: 0,
     };
-    Ok(fatfs::FileSystem::new(range, fatfs::FsOptions::new())?)
+    Ok(CachedRange::new(range))
 }
 
 /// Lists entries in a directory on the EFI System Partition.
@@ -489,7 +492,7 @@ pub fn list_esp(
     path: &str,
 ) -> anyhow::Result<Vec<(String, u64, bool)>> {
     let img = RawImage::open(image_path, true)?;
-    let fs = open_esp(&img)?;
+    let fs = fatfs::FileSystem::new(open_esp(&img)?, fatfs::FsOptions::new())?;
     let mut dir = fs.root_dir();
     for part in path
         .trim_matches('\\')
@@ -512,7 +515,7 @@ pub fn list_esp(
 /// Reads one file from the ESP, primarily for diagnostics and round-trip verification.
 pub fn read_esp_file(image_path: impl AsRef<Path>, path: &str) -> anyhow::Result<Vec<u8>> {
     let img = RawImage::open(image_path, true)?;
-    let fs = open_esp(&img)?;
+    let fs = fatfs::FileSystem::new(open_esp(&img)?, fatfs::FsOptions::new())?;
     let normalized = path.trim_matches('\\');
     let (parent, name) = normalized.rsplit_once('\\').unwrap_or(("", normalized));
     let mut dir = fs.root_dir();
@@ -529,7 +532,8 @@ pub fn read_esp_file(image_path: impl AsRef<Path>, path: &str) -> anyhow::Result
 pub fn put_esp_file(image_path: impl AsRef<Path>, dest: &str, data: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     let img = RawImage::open(image_path, false)?;
-    let fs = open_esp(&img)?;
+    let range = open_esp(&img)?.shared();
+    let fs = fatfs::FileSystem::new(range.clone(), fatfs::FsOptions::new())?;
     let normalized = dest.trim_matches('\\');
     let (parent, name) = normalized.rsplit_once('\\').unwrap_or(("", normalized));
     let dir = ensure_dir(&fs.root_dir(), parent)?;
@@ -537,6 +541,11 @@ pub fn put_esp_file(image_path: impl AsRef<Path>, dest: &str, data: &[u8]) -> an
     file.truncate()?;
     file.write_all(data)?;
     file.flush()?;
+    drop(file);
+    drop(dir);
+    fs.unmount()?;
+    range.write_back()?;
+    img.flush()?;
     Ok(())
 }
 
@@ -747,20 +756,21 @@ pub fn create_boot_disk(spec: &BootDiskSpec) -> anyhow::Result<()> {
     );
     write_gpt(&img, total_lbas, &parts)?;
 
-    let mut range = ImageRange {
+    let mut range = CachedRange::new(ImageRange {
         file: img.file.try_clone()?,
         start: esp_first * SECTOR,
         len: spec.esp_size_bytes,
         pos: 0,
-    };
+    });
     fatfs::format_volume(
         &mut range,
         fatfs::FormatVolumeOptions::new()
             .fat_type(fatfs::FatType::Fat32)
             .volume_label(*b"SHARPNESSVM"),
     )?;
-    range.pos = 0;
-    let fs = fatfs::FileSystem::new(range, fatfs::FsOptions::new())?;
+    range.seek(io::SeekFrom::Start(0))?;
+    let range = range.shared();
+    let fs = fatfs::FileSystem::new(range.clone(), fatfs::FsOptions::new())?;
     let root = fs.root_dir();
     let config = boot_config(spec);
     let cfg_dir = ensure_dir(&root, "sharpnessvm")?;
@@ -787,7 +797,8 @@ pub fn create_boot_disk(spec: &BootDiskSpec) -> anyhow::Result<()> {
     }
     drop(cfg_dir);
     drop(root);
-    drop(fs);
+    fs.unmount()?;
+    range.write_back()?;
     img.flush()?;
     Ok(())
 }
