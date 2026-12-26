@@ -7,6 +7,7 @@ pub mod output;
 mod placement;
 
 pub use net::{HostFwd, UserNetConfig};
+pub use sound::SoundTarget;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex, Weak};
@@ -61,6 +62,8 @@ pub struct MachineConfig {
     /// virtio-gpu (3D on the host's OpenGL when it can) instead of the plain std-VGA. The guest needs the
     /// `virtio-gpu` driver. Only meaningful with `display`.
     pub gpu: bool,
+    /// Intel HD Audio sound card and where its sound goes; `None` leaves the VM without one.
+    pub sound: Option<SoundTarget>,
 }
 
 /// Backs a device's host memory with a guest-physical mapping (video memory behind a PCI BAR).
@@ -394,6 +397,14 @@ impl<H: Hypervisor> Machine<H> {
         } else {
             None
         };
+        if let Some(target) = &cfg.sound {
+            // A PC without speakers, or a file that cannot be written, must not keep the VM from starting.
+            let out = sound::open(target).or_else(|e| {
+                log::warn!("the VM starts without sound: {e}");
+                sound::open(&SoundTarget::Silent)
+            })?;
+            pci.lock().unwrap().add(Box::new(sound::Hda::new(mem_access.clone(), irq.clone(), out)?));
+        }
         // The absolute pointer only makes sense with a screen to point at.
         let pointer = if cfg.display {
             let (function, pointer): (Box<dyn devices::pci::PciFunction>, _) = if no_virtio {

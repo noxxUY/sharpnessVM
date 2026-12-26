@@ -71,6 +71,12 @@ enum Command {
         /// The guest needs the `virtio-gpu` driver (see docs/gpu.md).
         #[arg(long, conflicts_with = "no_display")]
         gpu: bool,
+        /// Start the VM without a sound card.
+        #[arg(long, conflicts_with = "sound_file")]
+        no_sound: bool,
+        /// Record what the guest plays in this WAV file instead of playing it on this PC.
+        #[arg(long, value_name = "FILE")]
+        sound_file: Option<PathBuf>,
         /// Test hook: every second, save the guest's screen to this BMP file and print its frame rate to stderr.
         #[arg(long, hide = true, value_name = "FILE")]
         screenshot: Option<PathBuf>,
@@ -146,7 +152,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, no_sound, sound_file, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
             let virtio = disks.iter().map(|p| (p, vmm::DiskBus::Virtio, read_only, cpus as usize));
             let sata = sata.iter().map(|p| (p, vmm::DiskBus::Sata, read_only, 1));
             let cdroms = cdroms.iter().map(|p| (p, vmm::DiskBus::Cdrom, true, 1));
@@ -200,6 +206,7 @@ fn real_main() -> Result<i32> {
                         display: !no_display,
                         resolution,
                         gpu,
+                        sound: (!no_sound).then(|| sound_file.clone().map_or(vmm::SoundTarget::Speakers, vmm::SoundTarget::Wav)),
                         net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
                     },
                 )?;

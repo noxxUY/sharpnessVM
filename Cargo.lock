@@ -5977,6 +5977,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sound"
+version = "0.1.0"
+dependencies = [
+ "devices",
+ "log",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6852,6 +6861,7 @@ dependencies = [
  "hv",
  "log",
  "net",
+ "sound",
  "windows 0.101.0",
 ]
 

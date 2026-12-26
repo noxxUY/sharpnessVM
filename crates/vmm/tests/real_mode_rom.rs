@@ -70,6 +70,7 @@ fn real_mode_rom_prints_and_exits() {
             display: false,
             resolution: None,
             gpu: false,
+            sound: None,
         },
     )
     .unwrap();
@@ -92,6 +93,7 @@ fn config(display: bool, resolution: Option<(u32, u32)>) -> MachineConfig {
         display,
         resolution,
         gpu: false,
+            sound: None,
     }
 }
 

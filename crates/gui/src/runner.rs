@@ -101,6 +101,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 display: true,
                 resolution: Some(resolution),
                 gpu: cfg.gpu,
+                sound: Some(vmm::SoundTarget::Speakers),
             },
         )?;
         let _ = ev.send(Event::Ready {
