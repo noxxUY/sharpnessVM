@@ -1,0 +1,4 @@
+# One line ending for everybody: branches with different ones conflict in whole files.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
