@@ -87,30 +87,34 @@ impl<S: Read + Write> Client<S> {
         self.cancel.clone()
     }
 
-    /// The next message, or `None` if nothing came for now.
+    /// The next message, or `None` if there is none yet. It reads once at most: a guest that sends noise without end must not keep us
+    /// here, away from the time limits.
     fn receive(&mut self) -> Result<Option<FromGuest>, Error> {
-        loop {
-            match self.decoder.next() {
-                // A good frame with something else inside: as if it had not come.
-                Some(Incoming::Payload(p)) => match parse(&p) {
-                    Some(m) => return Ok(Some(m)),
-                    None => continue,
-                },
-                Some(Incoming::OtherVersion(v)) => return Err(Error::OtherVersion(v)),
-                None => {}
+        for read in [false, true] {
+            if read {
+                let mut buf = [0; 16 * 1024];
+                match self.stream.read(&mut buf) {
+                    Ok(0) => return Err(Error::Io(io::ErrorKind::UnexpectedEof.into())),
+                    Ok(n) => self.decoder.push(&buf[..n]),
+                    Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
             }
-            let mut buf = [0; 16 * 1024];
-            match self.stream.read(&mut buf) {
-                Ok(0) => return Err(Error::Io(io::ErrorKind::UnexpectedEof.into())),
-                Ok(n) => self.decoder.push(&buf[..n]),
-                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(None),
-                Err(e) => return Err(e.into()),
-            }
-            // A guest that only sends noise must not keep us here.
-            if !self.decoder.waiting() {
-                return Ok(None);
+            while let Some(incoming) = self.decoder.next() {
+                match incoming {
+                    // A good frame with something else inside is as if it had not come.
+                    Incoming::Payload(p) => {
+                        if let Some(m) = parse(&p) {
+                            return Ok(Some(m));
+                        }
+                    }
+                    Incoming::OtherVersion(v) => return Err(Error::OtherVersion(v)),
+                }
             }
         }
+        Ok(None)
     }
 
     /// Sends a request and gives its replies to `take` until it returns something. It fails after `quiet` without a message, or
@@ -132,7 +136,7 @@ impl<S: Read + Write> Client<S> {
                 return Err(Error::Timeout);
             }
             match self.receive()? {
-                None => std::thread::sleep(Duration::from_millis(1)),
+                None => {}
                 Some(FromGuest::Events(batch)) => {
                     heard = Instant::now();
                     (self.events)(batch);

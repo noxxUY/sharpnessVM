@@ -1,5 +1,12 @@
-//! Tries the lab without the engine: `lab-run <tcp address | helper.exe> <sample> <path in the VM> <seconds> <report folder> [arguments]`.
-//! With the path of the helper, it starts it on this PC and talks through its standard input and output.
+//! Tries the lab without the engine:
+//!   lab-run <target> <sample> <path in the VM> <seconds> <report folder> [arguments]
+//!   lab-run <target> put <file> <path in the VM>
+//!   lab-run <target> run <command>
+//!   lab-run <target> starts x        what starts by itself, counted
+//!   lab-run boot <image> <image>     compares two raw disks
+//! The target is the TCP address of a serial port, or the path of the helper, which then runs on this PC.
+
+use std::time::Duration;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -12,7 +19,15 @@ use lab::{Analysis, Channel, Client, Job, examine, report};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let [_, target, sample, path, seconds, out, rest @ ..] = &args[..] else { return Err("see the start of the source".into()) };
+    if let [_, boot, before, after] = &args[..] {
+        if boot == "boot" {
+            let read = |p: &str| lab::boot::read_file(p.as_ref());
+            let (before, after) = (read(before)?, read(after)?);
+            println!("{before:#?}\nchanges: {:#?}", lab::boot::compare(&before, &after));
+            return Ok(());
+        }
+    }
+    let [_, target, sample, path, rest @ ..] = &args[..] else { return Err("see the start of the source".into()) };
     let (mut from, mut to): (Box<dyn Read + Send>, Box<dyn Write>) = if target.ends_with(".exe") {
         let child = Command::new(target).arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         (Box::new(child.stdout.unwrap()), Box::new(child.stdin.unwrap()))
@@ -32,6 +47,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream = Channel::new(receive, move |b: &[u8]| {
         let _ = to.write_all(b).and_then(|_| to.flush());
     });
+    match (sample.as_str(), rest) {
+        ("put", [to]) => return Ok(Client::new(stream, |_| {}).put(to, std::fs::File::open(path)?)?),
+        ("starts", []) => {
+            let (items, problems) = Client::new(stream, |_| {}).persistence()?;
+            let mut areas = std::collections::BTreeMap::new();
+            for i in &items {
+                areas.entry(i.area).or_insert((0, &i.name, &i.value)).0 += 1;
+            }
+            println!("{areas:#?}\nproblems: {problems:?}");
+            return Ok(());
+        }
+        ("run", []) => {
+            let out = Client::new(stream, |_| {}).run(path, Duration::from_secs(60))?;
+            println!("{}\n[code {:?}, timed out: {}, cut: {}]", out.text, out.code, out.timed_out, out.cut);
+            return Ok(());
+        }
+        _ => {}
+    }
+    let [seconds, out, rest @ ..] = rest else { return Err("see the start of the source".into()) };
     let data = std::fs::read(sample)?;
     let analysis = Arc::new(Mutex::new(Analysis::new()));
     let mut client = Client::new(stream, collect(&analysis));

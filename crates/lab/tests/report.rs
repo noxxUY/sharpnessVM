@@ -100,6 +100,9 @@ fn with_nothing_seen_it_does_not_say_safe() {
     a.sort();
     let r = build(&a);
     assert!(r.verdict.nothing_malicious_observed && r.verdict.text.contains("OBSERVED") && r.verdict.text.contains("does not mean that the file is safe"));
+    a.sample.exit_code = Some(0xC000_0135_u32 as i32);
+    let r = build(&a);
+    assert!(!r.verdict.nothing_malicious_observed && r.verdict.incomplete && r.verdict.text.contains("could not start"));
     a.sample.ran = false;
     let r = build(&a);
     assert!(!r.verdict.nothing_malicious_observed && r.verdict.incomplete && r.verdict.text.contains("did not run"));

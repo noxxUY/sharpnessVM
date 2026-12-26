@@ -70,12 +70,18 @@ fn persistence_and_monitoring_without_permission() {
 
 #[test]
 fn a_guest_that_talks_nonsense() {
-    // Noise without end: the time limit holds.
+    // Noise without end and without a pause: neither the time limit nor the cancelling wait for one.
     let (mut c, to_host, _guest_in) = pair();
     let noise = std::thread::spawn(move || {
         let mut seed = 0xBAD_5EED_u64;
-        while to_host.send((0..512).map(|_| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as u8 }).collect()).is_ok() {
-            std::thread::sleep(Duration::from_millis(1));
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        };
+        while to_host.send((0..512).map(|_| next()).collect()).is_ok() {
+            std::thread::sleep(Duration::from_micros(100));
         }
     });
     let start = Instant::now();
