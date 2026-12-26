@@ -1,0 +1,15 @@
+[package]
+name = "lab"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fwcore = { path = "../firmware/fwcore" }
+guest-helper = { path = "../guest-helper" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
