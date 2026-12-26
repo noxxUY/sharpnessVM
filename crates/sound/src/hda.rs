@@ -1,7 +1,8 @@
 //! Intel HD Audio controller (ICH6) with one codec: Windows and Linux bring the driver.
 //!
 //! The stream position is a function of time: whoever looks (the worker thread every few milliseconds, or the guest
-//! reading the position register) first moves the DMA up to now. Interrupts are MSI only.
+//! reading the position register) first moves the DMA up to now. Interrupts are MSI, or the slot's
+//! interrupt line when the driver does not turn MSI on: the one in Windows never does.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -114,6 +115,9 @@ struct State {
     started: Instant,
     mem: Arc<dyn GuestMemoryAccess>,
     irq: Arc<dyn InterruptSink>,
+    /// I/O APIC input of the interrupt line, and its level.
+    gsi: u32,
+    line: bool,
     out: Box<dyn SoundOut>,
     ended: bool,
 }
@@ -135,7 +139,7 @@ pub struct Hda {
 }
 
 impl Hda {
-    pub fn new(mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>, out: Box<dyn SoundOut>) -> std::io::Result<Self> {
+    pub fn new(mem: Arc<dyn GuestMemoryAccess>, irq: Arc<dyn InterruptSink>, gsi: u32, out: Box<dyn SoundOut>) -> std::io::Result<Self> {
         let state = State {
             msi: Msi::default(),
             regs: Regs::default(),
@@ -143,6 +147,8 @@ impl Hda {
             started: Instant::now(),
             mem,
             irq,
+            gsi,
+            line: false,
             out,
             ended: false,
         };
@@ -193,9 +199,22 @@ impl State {
         if v & r.intctl != 0 { v | INT_GLOBAL } else { v }
     }
 
-    fn interrupt(&self) {
-        if self.msi.enabled && self.regs.intctl & INT_GLOBAL != 0 && self.causes() & INT_GLOBAL != 0 {
+    fn asserted(&self) -> bool {
+        self.regs.intctl & INT_GLOBAL != 0 && self.causes() & INT_GLOBAL != 0
+    }
+
+    /// Something that interrupts happened, or was just enabled.
+    fn interrupt(&mut self) {
+        if self.msi.enabled && self.asserted() {
             self.irq.msi(self.msi.addr, self.msi.data);
+        }
+        self.update_line();
+    }
+
+    fn update_line(&mut self) {
+        let level = !self.msi.enabled && self.asserted();
+        if level != std::mem::replace(&mut self.line, level) {
+            self.irq.set_gsi(self.gsi, level);
         }
     }
 
@@ -498,6 +517,7 @@ impl PciFunction for Hda {
             addr: u64::from_le_bytes(cap[4..12].try_into().unwrap()) & !3,
             data: u16::from_le_bytes([cap[12], cap[13]]).into(),
         };
+        s.update_line();
     }
 
     fn bar_read(&mut self, _bar: u8, offset: u64, data: &mut [u8]) {
@@ -525,6 +545,7 @@ impl PciFunction for Hda {
             started |= s.write(at & !3, u32::from_le_bytes(value), u32::from_le_bytes(mask));
             done += n;
         }
+        s.update_line();
         if started {
             self.shared.wake.notify_one();
         }
@@ -547,13 +568,16 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Msis(Mutex<u32>);
+    struct Msis(Mutex<u32>, Mutex<bool>);
     impl InterruptSink for Msis {
         fn msi(&self, address: u64, data: u32) {
             assert_eq!((address, data), (0xFEE0_0000, 0x61));
             *self.0.lock().unwrap() += 1;
         }
-        fn set_gsi(&self, _: u32, _: bool) {}
+        fn set_gsi(&self, gsi: u32, level: bool) {
+            assert_eq!(gsi, 20);
+            *self.1.lock().unwrap() = level;
+        }
     }
 
     #[derive(Clone, Default)]
@@ -575,7 +599,7 @@ mod tests {
     impl Rig {
         fn new() -> Self {
             let (mem, msis, heard) = (Arc::new(Memory(UnsafeCell::new(vec![0; 1 << 20]))), Arc::new(Msis::default()), Recorder::default());
-            let mut dev = Hda::new(mem.clone(), msis.clone(), Box::new(heard.clone())).unwrap();
+            let mut dev = Hda::new(mem.clone(), msis.clone(), 20, Box::new(heard.clone())).unwrap();
             dev.config_write(CAP_MSI as u16 + 4, &0xFEE0_0000u32.to_le_bytes());
             dev.config_write(CAP_MSI as u16 + 12, &0x61u16.to_le_bytes());
             dev.config_write(CAP_MSI as u16 + 2, &1u16.to_le_bytes());
@@ -676,6 +700,18 @@ mod tests {
         assert_eq!(r.r32(SD) & 0xFF_FFFF, 1);
         r.w8(SD, 0);
         assert_eq!((r.r32(SD), r.r32(SD + 4)), (0, 0));
+    }
+
+    #[test]
+    fn without_msi_the_line_follows_the_cause() {
+        let mut r = Rig::new();
+        r.dev.config_write(CAP_MSI as u16 + 2, &0u16.to_le_bytes());
+        let line = |r: &Rig| *r.msis.1.lock().unwrap();
+        assert!(!line(&r));
+        r.w32(0x0C, 1); // the codec's announcement may interrupt now
+        assert!(line(&r));
+        r.w32(0x0C, 1 << 16 | 1);
+        assert!(!line(&r));
     }
 
     #[test]

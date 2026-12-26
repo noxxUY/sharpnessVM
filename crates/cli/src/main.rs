@@ -54,6 +54,9 @@ enum Command {
         /// Hide the Hyper-V enlightenments (paravirtual clock and timers) from the guest.
         #[arg(long)]
         no_enlightenments: bool,
+        /// Let the guest run virtual machines of its own (WSL2, Docker).
+        #[arg(long)]
+        nested: bool,
         /// Network backend: `user` (NAT in user mode, no admin rights, the default).
         #[arg(long, default_value = "user", value_parser = ["user"])]
         net: String,
@@ -152,7 +155,7 @@ fn real_main() -> Result<i32> {
             println!("Windows Hypervisor Platform: OK");
             Ok(0)
         }
-        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, net: _, no_net, no_display, resolution, gpu, no_sound, sound_file, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
+        Command::Run { firmware, mem, cpus, debugcon, boot_timeout, disks, sata, cdroms, read_only, doorbells, no_enlightenments, nested, net: _, no_net, no_display, resolution, gpu, no_sound, sound_file, screenshot, hostfwd, pointer_demo, inject_keys, remote } => {
             let virtio = disks.iter().map(|p| (p, vmm::DiskBus::Virtio, read_only, cpus as usize));
             let sata = sata.iter().map(|p| (p, vmm::DiskBus::Sata, read_only, 1));
             let cdroms = cdroms.iter().map(|p| (p, vmm::DiskBus::Cdrom, true, 1));
@@ -203,6 +206,7 @@ fn real_main() -> Result<i32> {
                             .collect(),
                         doorbells,
                         enlightenments: !no_enlightenments,
+                        nested,
                         display: !no_display,
                         resolution,
                         gpu,

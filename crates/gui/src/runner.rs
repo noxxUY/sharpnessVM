@@ -97,6 +97,7 @@ fn run_vm(vm: &Vm, serial: Sender<Vec<u8>>, ev: &Sender<Event>) -> Result<StopRe
                 disks: disks.iter().map(|d| DiskConfig { backend: d.backend.clone(), read_only: d.read_only, bus: d.bus }).collect(),
                 doorbells: false,
                 enlightenments: true,
+                nested: false,
                 net: Some(vmm::UserNetConfig::default()),
                 display: true,
                 resolution: Some(resolution),

@@ -157,3 +157,28 @@ impl Drop for Device {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays silence. On a PC without speakers there is nothing to check.
+    #[test]
+    fn the_device_takes_the_sound_at_its_pace() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        if let Err(e) = Device::open(48000) {
+            eprintln!("no playback device, skipping: {e}");
+            return;
+        }
+        let mut s = Speakers::start().unwrap();
+        let start = Instant::now();
+        for i in 1..=50 {
+            s.play(48000, &[[0; 2]; 480]);
+            std::thread::sleep((start + Duration::from_millis(i * 10)).saturating_duration_since(Instant::now()));
+        }
+        let waiting = s.0.0.lock().unwrap().samples.len();
+        assert!(waiting < 48000 * MAX_MS as usize / 1000 / 2, "{waiting} frames were not played");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(s.0.0.lock().unwrap().samples.len(), 0);
+    }
+}

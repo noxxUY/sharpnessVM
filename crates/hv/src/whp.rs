@@ -67,6 +67,10 @@ impl Hypervisor for Whp {
             size_of::<WHV_X64_LOCAL_APIC_EMULATION_MODE>(),
             "set LocalApicEmulationMode",
         )?;
+        if config.nested {
+            let on = 1u32; // BOOL
+            set(WHvPartitionPropertyCodeNestedVirtualization, (&raw const on).cast(), size_of_val(&on), "set NestedVirtualization")?;
+        }
         if config.enlightenments {
             enable_enlightenments(handle);
         }
@@ -509,6 +513,7 @@ impl Vcpu for WhpVcpu {
             WHvRunVpExitReasonX64IoPortAccess => self.handle_io(&ctx),
             WHvRunVpExitReasonMemoryAccess => self.handle_mmio(&ctx),
             WHvRunVpExitReasonX64Cpuid => self.handle_cpuid(&ctx),
+            WHvRunVpExitReasonX64ApicEoi => Ok(Exit::Eoi { vector: unsafe { ctx.Anonymous.ApicEoi.InterruptVector } as u8 }),
             WHvRunVpExitReasonX64Halt => Ok(Exit::Halt),
             WHvRunVpExitReasonCanceled => Ok(Exit::Canceled),
             WHvRunVpExitReasonUnrecoverableException => {
