@@ -1,7 +1,7 @@
 //! AHCI 1.3 SATA controller (Intel ICH9, `8086:2922`) with ATA disks and ATAPI DVD drives.
 //!
 //! Every mainstream OS has a driver for it, Windows and its installer included. Registers live in BAR5; interrupts
-//! are MSI only. Each port has a worker thread that runs its commands in order, so vCPUs never wait for host I/O.
+//! are MSI only. Each port has a worker thread for commands that cannot safely run on a vCPU thread.
 
 use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -95,7 +95,7 @@ struct Regs {
 
 struct Hba {
     regs: Mutex<Regs>,
-    work: Condvar,
+    work: Vec<Condvar>,
     signatures: Vec<u32>,
     mem: Arc<dyn GuestMemoryAccess>,
     irq: Arc<dyn InterruptSink>,
@@ -106,19 +106,19 @@ impl Hba {
         self.regs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Records port interrupt causes and sends the message if they are enabled.
-    fn raise(&self, r: &mut Regs, port: usize, causes: u32) {
+    /// Records port interrupt causes and returns the message for delivery after unlocking.
+    fn raise(&self, r: &mut Regs, port: usize, causes: u32) -> Option<(u64, u32)> {
         r.ports[port].is |= causes;
         if r.ports[port].is & r.ports[port].ie != 0 {
             r.is |= 1 << port;
-            self.send(r);
+            self.message(r)
+        } else {
+            None
         }
     }
 
-    fn send(&self, r: &Regs) {
-        if r.ghc & GHC_IE != 0 && r.msi.enabled && r.is != 0 {
-            self.irq.msi(r.msi.addr, r.msi.data);
-        }
+    fn message(&self, r: &Regs) -> Option<(u64, u32)> {
+        (r.ghc & GHC_IE != 0 && r.msi.enabled && r.is != 0).then_some((r.msi.addr, r.msi.data))
     }
 
     fn reset_port(&self, r: &mut Regs, port: usize) {
@@ -146,7 +146,9 @@ impl Hba {
             0x0C => (1 << ports) - 1,
             0x10 => 0x0001_0300,
             0x100.. => {
-                let Some(p) = r.ports.get(((offset - 0x100) / 0x80) as usize) else { return 0 };
+                let Some(p) = r.ports.get(((offset - 0x100) / 0x80) as usize) else {
+                    return 0;
+                };
                 match (offset - 0x100) % 0x80 {
                     0x00 => p.clb as u32,
                     0x04 => (p.clb >> 32) as u32,
@@ -178,6 +180,8 @@ impl Hba {
     fn write(&self, offset: u64, v: u32) {
         let mut guard = self.lock();
         let r = &mut *guard;
+        let mut wake = Vec::new();
+        let mut msi = None;
         match offset {
             0x04 => {
                 r.ghc = v & (GHC_IE | GHC_HR);
@@ -187,16 +191,17 @@ impl Hba {
                         let old = std::mem::take(&mut r.ports[i]);
                         r.ports[i] = Port { epoch: old.epoch, busy: old.busy, ..Port::default() };
                         self.reset_port(r, i);
+                        wake.push(i);
                     }
                 }
-                self.send(r);
+                msi = self.message(r);
             }
             0x08 => {
                 r.is &= !v;
                 let again = r.ports.iter().enumerate().filter(|(_, p)| p.is & p.ie != 0).fold(0, |m, (i, _)| m | 1 << i);
                 if again != 0 {
                     r.is |= again;
-                    self.send(r);
+                    msi = self.message(r);
                 }
             }
             0x100.. => {
@@ -213,7 +218,7 @@ impl Hba {
                     0x10 => p.is &= !v,
                     0x14 => {
                         p.ie = v;
-                        self.raise(r, i, 0);
+                        msi = self.raise(r, i, 0);
                     }
                     0x18 => {
                         let was = p.cmd;
@@ -228,13 +233,14 @@ impl Hba {
                             p.halted = false;
                             p.next_slot = 0;
                         }
-                        self.work.notify_all();
+                        wake.push(i);
                     }
                     0x2C => {
                         let was = p.sctl & 0xF;
                         p.sctl = v & 0xFFF;
                         if was == 1 && v & 0xF == 0 {
                             self.reset_port(r, i); // COMRESET done
+                            wake.push(i);
                         }
                     }
                     0x30 => p.serr &= !v,
@@ -242,13 +248,22 @@ impl Hba {
                     0x38 => {
                         if p.cmd & CMD_ST != 0 {
                             p.ci |= v;
-                            self.work.notify_all();
+                            wake.push(i);
                         }
                     }
                     _ => {}
                 }
             }
             _ => {}
+        }
+        drop(guard);
+        wake.sort_unstable();
+        wake.dedup();
+        for port in wake {
+            self.work[port].notify_one();
+        }
+        if let Some((addr, data)) = msi {
+            self.irq.msi(addr, data);
         }
     }
 }
@@ -266,7 +281,7 @@ impl Ahci {
         assert!(!drives.is_empty() && drives.len() <= MAX_DRIVES, "1 to {MAX_DRIVES} SATA drives");
         let signatures: Vec<u32> = drives.iter().map(|d| if matches!(d.kind, DriveKind::Cdrom) { 0xEB14_0101 } else { 0x101 }).collect();
         let regs = Regs { ghc: 0, is: 0, msi: Msi::default(), ports: drives.iter().map(|_| Port::default()).collect(), stop: false };
-        let hba = Arc::new(Hba { regs: Mutex::new(regs), work: Condvar::new(), signatures, mem, irq });
+        let hba = Arc::new(Hba { regs: Mutex::new(regs), work: (0..drives.len()).map(|_| Condvar::new()).collect(), signatures, mem, irq });
         {
             let mut r = hba.lock();
             (0..drives.len()).for_each(|i| hba.reset_port(&mut r, i));
@@ -287,7 +302,9 @@ impl Ahci {
 impl Drop for Ahci {
     fn drop(&mut self) {
         self.hba.lock().stop = true;
-        self.hba.work.notify_all();
+        for work in &self.hba.work {
+            work.notify_one();
+        }
         for w in self.workers.drain(..) {
             let _ = w.join();
         }
@@ -404,7 +421,7 @@ impl Worker {
                         p.busy = true;
                         break (slot, p.epoch, p.clb);
                     }
-                    r = hba.work.wait(r).unwrap_or_else(|e| e.into_inner());
+                    r = hba.work[self.port].wait(r).unwrap_or_else(|e| e.into_inner());
                 }
             };
             let (done, moved, fis) = match self.fetch(clb + u64::from(slot) * 32) {
@@ -475,7 +492,11 @@ impl Worker {
                 let mut sdb = [0xA1, 0x40, ST_READY & 0x77, 0, 0, 0, 0, 0];
                 sdb[4..].copy_from_slice(&(1u32 << slot).to_le_bytes());
                 post(0x58, &sdb);
-                hba.raise(r, self.port, IS_SDBS);
+                let msi = hba.raise(r, self.port, IS_SDBS);
+                drop(guard);
+                if let Some((addr, data)) = msi {
+                    hba.irq.msi(addr, data);
+                }
                 return;
             }
             Done::Reset(released) => {
@@ -523,7 +544,11 @@ impl Worker {
         reply[3] = error;
         reply[15] = 0;
         post(0x40, &reply);
-        hba.raise(r, self.port, causes | IS_DHRS);
+        let msi = hba.raise(r, self.port, causes | IS_DHRS);
+        drop(guard);
+        if let Some((addr, data)) = msi {
+            hba.irq.msi(addr, data);
+        }
     }
 
     fn execute(&mut self, c: &Command, moved: &mut usize) -> Done {
@@ -597,7 +622,9 @@ impl Worker {
     }
 
     fn read(&mut self, c: &Command, lba: u64, count: u64, pio: bool, moved: &mut usize) -> Done {
-        let Some(range) = self.range(c, lba, count) else { return Done::Failed(0x10 | ERR_ABRT) };
+        let Some(range) = self.range(c, lba, count) else {
+            return Done::Failed(0x10 | ERR_ABRT);
+        };
         match self.load(&c.transfer, range, moved) {
             Ok(()) => Done::Ok { pio },
             Err(e) => self.host_error("read", e),
@@ -623,7 +650,9 @@ impl Worker {
     }
 
     fn write(&mut self, c: &Command, lba: u64, count: u64, flush: bool, moved: &mut usize) -> Done {
-        let Some(range) = self.range(c, lba, count) else { return Done::Failed(0x10 | ERR_ABRT) };
+        let Some(range) = self.range(c, lba, count) else {
+            return Done::Failed(0x10 | ERR_ABRT);
+        };
         let len = (range.end - range.start) as usize;
         let result = match c.transfer.segments[..] {
             // SAFETY: as in `load`.
