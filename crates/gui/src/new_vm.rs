@@ -1,5 +1,6 @@
 //! The "Nueva máquina" dialog.
 
+use i18n::{app::tr, trf};
 use std::path::PathBuf;
 
 use gpui::prelude::*;
@@ -87,14 +88,14 @@ impl NewVmForm {
     fn read(&self, cx: &App) -> Result<NewVm, String> {
         let c = self.hardware.read(&self.base, cx)?;
         if self.taken.iter().any(|n| n.eq_ignore_ascii_case(&c.name)) {
-            return Err(format!("Ya hay una máquina llamada «{}»", c.name));
+            return Err(trf!("Ya hay una máquina llamada «{}»", c.name));
         }
-        let file = |what: &str| self.file.clone().ok_or_else(|| format!("Elegí {what}"));
+        let file = |what: &str| self.file.clone().ok_or_else(|| trf!("Elegí {}", what));
         let source = match (self.os, self.start) {
             (Os::Alpine, _) => Source::Alpine,
-            (Os::Windows, _) => Source::Windows { iso: file("la ISO de Windows 11")?, unattended: self.unattended },
-            (_, Start::Iso) => Source::Iso(file("la ISO del instalador")?),
-            (_, Start::Image) => Source::Image(file("la imagen de disco")?),
+            (Os::Windows, _) => Source::Windows { iso: file(tr("la ISO de Windows 11"))?, unattended: self.unattended },
+            (_, Start::Iso) => Source::Iso(file(tr("la ISO del instalador"))?),
+            (_, Start::Image) => Source::Image(file(tr("la imagen de disco"))?),
             (_, Start::Empty) => Source::Empty,
         };
         match &source {
@@ -104,10 +105,10 @@ impl NewVmForm {
         }
         let disk_size_mib = if self.needs_disk() { parse_gb(&self.disk_gb.read(cx).value())? } else { 0 };
         if self.os == Os::Windows && (c.memory_mib < 4096 || c.cpus < 2) {
-            return Err("Windows 11 necesita al menos 4096 MiB de memoria y 2 procesadores".into());
+            return Err(tr("Windows 11 necesita al menos 4096 MiB de memoria y 2 procesadores").into());
         }
         if self.os == Os::Windows && disk_size_mib < 52 << 10 {
-            return Err("Windows 11 necesita un disco de al menos 52 GB".into());
+            return Err(tr("Windows 11 necesita un disco de al menos 52 GB").into());
         }
         let resolution = c.resolution.is_some().then(|| c.resolution()).transpose().map_err(|e| e.to_string())?;
         Ok(NewVm { name: c.name, memory_mib: c.memory_mib, cpus: c.cpus, source, disk_size_mib, resolution, gpu: c.gpu })
@@ -117,7 +118,7 @@ impl NewVmForm {
         let theme = cx.theme();
         let (text, color) = match &self.file {
             Some(p) => (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), theme.foreground),
-            None => ("Ningún archivo elegido".to_string(), theme.muted_foreground),
+            None => (tr("Ningún archivo elegido").to_string(), theme.muted_foreground),
         };
         row(
             label,
@@ -125,7 +126,7 @@ impl NewVmForm {
                 .gap_2()
                 .items_center()
                 .child(div().flex_1().min_w_0().truncate().text_color(color).child(text))
-                .child(Button::new("pick-file").label("Elegir archivo…").small().on_click(cx.listener(|_, _, _w, cx| pick_file(cx, |this, path, _| this.file = Some(path))))),
+                .child(Button::new("pick-file").label(tr("Elegir archivo…")).small().on_click(cx.listener(|_, _, _w, cx| pick_file(cx, |this, path, _| this.file = Some(path))))),
         )
     }
 }
@@ -135,7 +136,7 @@ fn defaults(os: Os, taken: &[String]) -> (VmConfig, &'static str) {
     let (name, memory_mib, cpus, resolution, gpu, disk) = match os {
         Os::Alpine => ("Alpine", 1024, 2, None, true, "1"),
         Os::Windows => ("Windows 11", 4096, 4, Some("1280x720".to_string()), false, "64"),
-        Os::Other => ("Máquina", 2048, 2, None, false, "20"),
+        Os::Other => (tr("Máquina"), 2048, 2, None, false, "20"),
     };
     let name = free_name(name, taken);
     (VmConfig { memory_mib, cpus: host_cpus().min(cpus), resolution, gpu, ..VmConfig::new(name) }, disk)
@@ -153,52 +154,52 @@ pub fn free_name(name: &str, taken: &[String]) -> String {
 pub fn parse_gb(text: &str) -> Result<u64, String> {
     match text.trim().replace(',', ".").parse::<f64>() {
         Ok(gb) if (0.1..=8192.0).contains(&gb) => Ok((gb * 1024.0).round() as u64),
-        _ => Err("El tamaño del disco tiene que ser un número de GB entre 0,1 y 8192".into()),
+        _ => Err(tr("El tamaño del disco tiene que ser un número de GB entre 0,1 y 8192").into()),
     }
 }
 
 impl Render for NewVmForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut form = v_flex().gap_3().child(row(
-            "Sistema",
+            tr("Sistema"),
             TabBar::new("os")
                 .segmented()
                 .small()
-                .children(SYSTEMS.map(|(_, label)| Tab::new().label(label)))
+                .children(SYSTEMS.map(|(_, label)| Tab::new().label(tr(label))))
                 .selected_index(SYSTEMS.iter().position(|(o, _)| *o == self.os).unwrap_or(0))
                 .on_click(cx.listener(|this, i: &usize, window, cx| this.set_os(SYSTEMS[*i].0, window, cx))),
         ));
         form = match self.os {
-            Os::Alpine => form.child(help("Listo para arrancar. La primera vez se descarga y puede tardar un rato.", cx)),
+            Os::Alpine => form.child(help(tr("Listo para arrancar. La primera vez se descarga y puede tardar un rato."), cx)),
             Os::Windows => form
-                .child(self.file_row("ISO de Windows", cx))
+                .child(self.file_row(tr("ISO de Windows"), cx))
                 .child(
                     h_flex().pl(px(128.0)).mt(px(-6.0)).text_xs().child(
-                        Link::new("get-windows").href("https://www.microsoft.com/es-es/software-download/windows11").child("Descargarla del sitio de Microsoft"),
+                        Link::new("get-windows").href("https://www.microsoft.com/es-es/software-download/windows11").child(tr("Descargarla del sitio de Microsoft")),
                     ),
                 )
                 .child(row(
-                    "Instalación",
-                    Checkbox::new("unattended").label("Automática, sin preguntas").checked(self.unattended).on_click(cx.listener(|this, on: &bool, _w, cx| {
+                    tr("Instalación"),
+                    Checkbox::new("unattended").label(tr("Automática, sin preguntas")).checked(self.unattended).on_click(cx.listener(|this, on: &bool, _w, cx| {
                         this.unattended = *on;
                         cx.notify();
                     })),
                 ))
                 .child(help(
                     if self.unattended {
-                        "Para una ISO en español. Acepta la licencia de Windows por vos y crea el usuario «Usuario», administrador y sin contraseña. Windows queda sin activar."
+                        tr("Para una ISO en español. Acepta la licencia de Windows por vos y crea el usuario «Usuario», administrador y sin contraseña. Windows queda sin activar.")
                     } else {
-                        "El instalador te pregunta todo. Solo se saltean los requisitos de TPM y arranque seguro, que esta máquina no tiene."
+                        tr("El instalador te pregunta todo. Solo se saltean los requisitos de TPM y arranque seguro, que esta máquina no tiene.")
                     },
                     cx,
                 )),
             Os::Other => {
                 let form = form.child(row(
-                    "Empezar con",
+                    tr("Empezar con"),
                     TabBar::new("start")
                         .segmented()
                         .small()
-                        .children(STARTS.map(|(_, label)| Tab::new().label(label)))
+                        .children(STARTS.map(|(_, label)| Tab::new().label(tr(label))))
                         .selected_index(STARTS.iter().position(|(s, _)| *s == self.start).unwrap_or(0))
                         .on_click(cx.listener(|this, i: &usize, _w, cx| {
                             (this.start, this.file) = (STARTS[*i].0, None);
@@ -206,25 +207,25 @@ impl Render for NewVmForm {
                         })),
                 ));
                 match self.start {
-                    Start::Iso => form.child(self.file_row("Archivo ISO", cx)),
-                    Start::Image => form.child(self.file_row("Imagen", cx)).child(help("Imagen cruda (.img o .raw). Se usa donde está, sin copiarla.", cx)),
-                    Start::Empty => form.child(help("Sin discos. Se agregan después en Configuración.", cx)),
+                    Start::Iso => form.child(self.file_row(tr("Archivo ISO"), cx)),
+                    Start::Image => form.child(self.file_row(tr("Imagen"), cx)).child(help(tr("Imagen cruda (.img o .raw). Se usa donde está, sin copiarla."), cx)),
+                    Start::Empty => form.child(help(tr("Sin discos. Se agregan después en Configuración."), cx)),
                 }
             }
         };
         form = form.child(self.hardware.name_row()).child(self.hardware.power_rows(cx));
         if self.needs_disk() {
             form = form
-                .child(row("Disco nuevo", h_flex().gap_2().items_center().child(div().w(px(80.0)).child(Input::new(&self.disk_gb).small())).child("GB")))
-                .child(help("Ocupa en esta PC solo lo que la máquina vaya escribiendo.", cx));
+                .child(row(tr("Disco nuevo"), h_flex().gap_2().items_center().child(div().w(px(80.0)).child(Input::new(&self.disk_gb).small())).child("GB")))
+                .child(help(tr("Ocupa en esta PC solo lo que la máquina vaya escribiendo."), cx));
         }
         form = form.child(self.hardware.resolution_row());
         if self.os == Os::Windows {
             return form;
         }
         form.child(row(
-            "Aceleración 3D",
-            Checkbox::new("gpu").label("Usar la placa de video de esta PC").checked(self.base.gpu).on_click(cx.listener(|this, on: &bool, _w, cx| {
+            tr("Aceleración 3D"),
+            Checkbox::new("gpu").label(tr("Usar la placa de video de esta PC")).checked(self.base.gpu).on_click(cx.listener(|this, on: &bool, _w, cx| {
                 this.base.gpu = *on;
                 cx.notify();
             })),
@@ -239,7 +240,7 @@ impl Manager {
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (ok_form, this) = (form.clone(), this.clone());
-            dialog.title("Nueva máquina virtual").w(px(520.0)).margin_top(px(16.0)).child(form.clone()).footer(footer("Crear", false)).on_ok(move |_, window, cx| {
+            dialog.title(tr("Nueva máquina virtual")).w(px(520.0)).margin_top(px(16.0)).child(form.clone()).footer(footer(tr("Crear"), false)).on_ok(move |_, window, cx| {
                 match ok_form.read(cx).read(cx) {
                     Ok(o) => {
                         this.update(cx, |m, cx| m.create_vm(o, cx));

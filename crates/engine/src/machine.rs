@@ -1,13 +1,17 @@
 //! Builds and runs the `vmm::Machine` of a VM definition.
 
+use i18n::{app::tr, trf};
 use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use devices::virtio::blk::FileBackend;
 use devices::{StopReason, VmControl};
 use hv::whp::Whp;
-use library::Vm;
-use vmm::{DiskConfig, Machine, MachineConfig};
+use library::{DiskEntry, Vm, setup};
+use vmm::{DiskConfig, Machine, MachineConfig, SetupConfig};
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Time::SystemTimeToFileTime;
 
 /// The host side of a machine that is about to run.
 #[derive(Clone)]
@@ -19,52 +23,141 @@ pub struct Handles {
     pub pointer: Option<devices::virtio::input::PointerInput>,
 }
 
-/// Runs `vm` until it stops for good. `serial` makes the sink for COM1, and `ready` gets the handles of every machine
-/// that is built (a guest reset builds a new one).
-pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
+/// Seconds the local time of this PC is ahead of UTC.
+fn utc_offset() -> i64 {
+    let mut local = Default::default();
+    // SAFETY: both only read the clock, and `local` is a valid time.
+    let (utc, local) = unsafe { (GetSystemTimeAsFileTime(), SystemTimeToFileTime(&GetLocalTime(), &mut local).map(|_| local)) };
+    let secs = |t: windows::Win32::Foundation::FILETIME| ((t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64) / 10_000_000;
+    // Time zones are whole quarters of an hour; the two readings are not of the same instant.
+    local.map_or(0, |l| ((secs(l) - secs(utc)) as f64 / 900.0).round() as i64 * 900)
+}
+
+/// What this PC can give to a VM. The same limits as in the settings of the app.
+fn host_limits(whp: &Whp) -> setup::Host {
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: `m` is a valid MEMORYSTATUSEX with its length set.
+    let total = if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { m.ullTotalPhys >> 20 } else { 8192 };
+    setup::Host {
+        memory_max_mib: (total * 3 / 4 / 128 * 128).max(1024),
+        cpus_max: std::thread::available_parallelism().map_or(1, |n| n.get() as u32).min(64),
+        can_virtualize: whp.can_nest(),
+        utc_offset: utc_offset(),
+        ..Default::default()
+    }
+}
+
+type Disks = Vec<(DiskEntry, Arc<FileBackend>)>;
+
+fn open_disks(vm: &Vm) -> Result<Disks> {
+    let connected = vm.config.disks.iter().filter(|d| d.connected);
+    connected
+        .map(|d| {
+            let path = vm.resolve_disk(d);
+            let read_only = d.read_only || d.bus == library::DiskBus::Cdrom;
+            let f = FileBackend::open(&path, read_only, vm.config.cpus as usize).with_context(|| trf!("No se pudo abrir el disco {}", path.display()))?;
+            Ok((d.clone(), Arc::new(f)))
+        })
+        .collect()
+}
+
+fn build(whp: &Whp, vm: &Vm, host: &setup::Host, disks: &Disks, serial: Box<dyn Write + Send>) -> Result<Machine<Whp>> {
     let cfg = &vm.config;
     let fw_path = vm.firmware_path();
     let firmware = std::fs::read(&fw_path)
-        .with_context(|| format!("No se pudo leer el firmware ({}). Compilalo o configurá la ruta en vm.toml", fw_path.display()))?;
-    let disks = cfg
-        .disks
-        .iter()
-        .map(|d| {
-            let path = vm.resolve_disk(d);
-            let (bus, read_only) = match d.bus {
-                library::DiskBus::Virtio => (vmm::DiskBus::Virtio, d.read_only),
-                library::DiskBus::Sata => (vmm::DiskBus::Sata, d.read_only),
-                library::DiskBus::Cdrom => (vmm::DiskBus::Cdrom, true),
-            };
-            let f = devices::virtio::blk::FileBackend::open(&path, read_only, cfg.cpus as usize)
-                .with_context(|| format!("No se pudo abrir el disco {}", path.display()))?;
-            Ok(DiskConfig { backend: Arc::new(f), read_only, bus })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let resolution = cfg.resolution().map_err(|e| anyhow::anyhow!("Resolución inválida en vm.toml: {e:#}"))?;
+        .with_context(|| trf!("No se pudo leer el firmware ({}). Compilalo o configurá la ruta en vm.toml", fw_path.display()))?;
+    let resolution = cfg.resolution().map_err(|e| anyhow::anyhow!("{}", trf!("Resolución inválida en vm.toml: {}", format!("{:#}", e))))?;
     let local = |port| std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let hostfwd: Vec<_> = cfg.net.forwards.iter().map(|f| vmm::HostFwd { host: local(f.host), guest_port: f.guest }).collect();
-    let whp = Whp::new().context("Windows Hypervisor Platform no está disponible")?;
-    // A guest reset rebuilds the machine with the same disks (like pressing the reset button).
-    loop {
-        let machine = Machine::new(
-            &whp,
-            MachineConfig {
-                mem_bytes: cfg.memory_mib << 20,
-                cpus: cfg.cpus,
-                firmware: firmware.clone(),
-                serial_out: serial(),
-                debugcon_out: Box::new(std::io::sink()),
-                boot_timeout_ms: cfg.boot_timeout_ms,
-                disks: disks.iter().map(|d| DiskConfig { backend: d.backend.clone(), read_only: d.read_only, bus: d.bus }).collect(),
-                doorbells: false,
-                enlightenments: cfg.enlightenments,
-                net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
-                display: true,
-                resolution: Some(resolution),
-                gpu: cfg.gpu,
+    let on_save = {
+        let (vm, host) = (vm.clone(), host.clone());
+        move |text: &[u8]| match setup::save(&vm, &host, text) {
+            Ok(()) => {
+                log::info!("the firmware changed the settings");
+                String::new()
+            }
+            Err(e) => format!("{e:#}"),
+        }
+    };
+    Machine::new(
+        whp,
+        MachineConfig {
+            mem_bytes: cfg.memory_mib << 20,
+            cpus: cfg.cpus,
+            firmware,
+            serial_out: serial,
+            debugcon_out: Box::new(std::io::sink()),
+            boot_timeout_ms: cfg.boot_timeout_ms,
+            disks: disks
+                .iter()
+                .map(|(d, backend)| {
+                    let (bus, read_only) = match d.bus {
+                        library::DiskBus::Virtio => (vmm::DiskBus::Virtio, d.read_only),
+                        library::DiskBus::Sata => (vmm::DiskBus::Sata, d.read_only),
+                        library::DiskBus::Cdrom => (vmm::DiskBus::Cdrom, true),
+                    };
+                    DiskConfig { backend: backend.clone(), read_only, bus }
+                })
+                .collect(),
+            doorbells: false,
+            enlightenments: cfg.enlightenments,
+            net: cfg.net.enabled.then(|| vmm::UserNetConfig { hostfwd, ..Default::default() }),
+            display: true,
+            resolution: Some(resolution),
+            gpu: cfg.gpu,
+            setup: SetupConfig {
+                nested: cfg.virtualization && host.can_virtualize,
+                serial: cfg.serial,
+                clock_offset: cfg.clock.offset_s + if cfg.clock.local { host.utc_offset } else { 0 },
+                channel: Some((setup::encode(vm, host)?, Box::new(on_save))),
             },
-        )?;
+        },
+    )
+}
+
+/// Runs `vm` until it stops for good. `serial` makes the sink for COM1, and `ready` gets the handles of every machine
+/// that is built (a guest reset builds a new one, with the settings as they are then).
+pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
+    let mut vm = vm.clone();
+    let whp = Whp::new().context(tr("Windows Hypervisor Platform no está disponible"))?;
+    let mut host = host_limits(&whp);
+    let mut disks: Option<(u32, Disks)> = None;
+    // The last settings a machine could be built with.
+    let mut good: Option<library::VmConfig> = None;
+    loop {
+        host.name = vm.config.name.clone();
+        host.forwards = if vm.config.net.enabled { vm.config.net.forwards.len() as u32 } else { 0 };
+        host.utc_offset = utc_offset();
+        host.language = library::language::current();
+        i18n::set(host.language);
+        host.enter_setup = std::mem::take(&mut vm.config.boot.enter_setup);
+        if host.enter_setup {
+            vm.save()?;
+        }
+        // The same disks stay open across a reset. Changed ones are closed before they are opened another way.
+        let wanted: Vec<_> = vm.config.disks.iter().filter(|d| d.connected).collect();
+        if !disks.as_ref().is_some_and(|(cpus, open)| *cpus == vm.config.cpus && open.iter().map(|(d, _)| d).eq(wanted)) {
+            disks = None;
+        }
+        let built = (|| {
+            if disks.is_none() {
+                disks = Some((vm.config.cpus, open_disks(&vm)?));
+            }
+            build(&whp, &vm, &host, &disks.as_ref().unwrap().1, serial())
+        })();
+        let machine = match (built, good.take()) {
+            (Ok(m), _) => m,
+            (Err(e), Some(before)) if before != vm.config => {
+                log::error!("the new settings do not work: {e:#}");
+                host.notice = trf!("La máquina no pudo encender con los últimos cambios, así que volvió a la configuración anterior. ({})", format!("{:#}", e));
+                vm.config = before;
+                vm.save()?;
+                continue;
+            }
+            (Err(e), _) => return Err(e),
+        };
+        host.notice.clear();
+        good = Some(vm.config.clone());
         ready(Handles {
             control: machine.control(),
             input: machine.serial_input(),
@@ -73,8 +166,12 @@ pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(H
             pointer: machine.pointer_input(),
         });
         match machine.run() {
-            StopReason::Reset => continue,
+            StopReason::Reset => {}
             other => return Ok(other),
+        }
+        match vm.reload() {
+            Ok(new) => vm = new,
+            Err(e) => log::error!("vm.toml cannot be read, going on with the settings from before: {e:#}"),
         }
     }
 }

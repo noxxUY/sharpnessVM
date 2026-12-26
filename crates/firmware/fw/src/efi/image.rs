@@ -109,10 +109,26 @@ fn pe_error(e: pe::PeError) -> Status {
     }
 }
 
+/// Set while Secure Boot is on: every image has to pass.
+pub static SECURITY: crate::port::Global<Option<fwcore::settings::Settings>> = crate::port::Global::new(None);
+
+fn allowed(image: &[u8]) -> Result<(), Status> {
+    let Some(s) = SECURITY.get() else { return Ok(()) };
+    fwcore::secureboot::check(image, s).map(|_| ()).map_err(|why| {
+        crate::println!("[efi] LoadImage: refused by Secure Boot ({why:?})");
+        Status::SECURITY_VIOLATION
+    })
+}
+
 /// Loads a PE image from a file on a volume.
 pub fn load_from_volume(volume: usize, path: &str, parent: Handle, options: &[u16]) -> Result<Handle, Status> {
     let esp = st().volumes[volume].fs.as_mut().ok_or(Status::NOT_FOUND)?;
     let file = esp.lookup(path).map_err(|_| Status::NOT_FOUND)?;
+    if SECURITY.get().is_some() {
+        // Checked and loaded from the same copy, whatever happens to the disk.
+        let whole = esp.read_file(&file).map_err(|_| Status::DEVICE_ERROR)?;
+        return load_from_memory(&whole, parent, Some((volume, path)), options);
+    }
     let mut head = vec![0u8; (file.size as usize).min(64 * 1024)];
     esp.read_at(&file, 0, &mut head).map_err(|_| Status::DEVICE_ERROR)?;
     let info = pe::parse(&head).map_err(pe_error)?;
@@ -130,13 +146,14 @@ pub fn load_from_volume(volume: usize, path: &str, parent: Handle, options: &[u1
     Ok(make_handle(parent, base, info.size_of_image as u64, (base + info.entry_rva as u64) as usize, Some((volume, path)), options))
 }
 
-fn load_from_memory(src: &[u8], parent: Handle, file: Option<(usize, &str)>) -> Result<Handle, Status> {
+fn load_from_memory(src: &[u8], parent: Handle, file: Option<(usize, &str)>, options: &[u16]) -> Result<Handle, Status> {
+    allowed(src)?;
     let info = pe::parse(src).map_err(pe_error)?;
     let pages = (info.size_of_image as u64).div_ceil(PAGE);
     let base = memory::map().allocate(AllocKind::AnyPages, T_LOADER_CODE, pages).map_err(|_| Status::OUT_OF_RESOURCES)?;
     let dest = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, (pages * PAGE) as usize) };
     pe::load(src, &info, dest, base).map_err(pe_error)?;
-    Ok(make_handle(parent, base, info.size_of_image as u64, (base + info.entry_rva as u64) as usize, file, &[]))
+    Ok(make_handle(parent, base, info.size_of_image as u64, (base + info.entry_rva as u64) as usize, file, options))
 }
 
 /// Splits a full device path into a volume with a file system and the file path in it.
@@ -166,7 +183,7 @@ pub unsafe extern "efiapi" fn load_image_service(
     let file = if dp.is_null() { None } else { unsafe { resolve(dp as *const u8) } };
     let file = file.as_ref().map(|(v, p)| (*v, p.as_str()));
     let r = if !src.is_null() {
-        load_from_memory(unsafe { core::slice::from_raw_parts(src as *const u8, size) }, parent, file)
+        load_from_memory(unsafe { core::slice::from_raw_parts(src as *const u8, size) }, parent, file, &[])
     } else if let Some((volume, path)) = file {
         load_from_volume(volume, path, parent, &[])
     } else {

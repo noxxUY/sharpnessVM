@@ -16,6 +16,16 @@ pub enum Key {
     Enter,
     Esc,
     Backspace,
+    Left,
+    Right,
+    Tab,
+    Del,
+    F2,
+    F9,
+    F10,
+    F12,
+    /// A letter, or space, dash, dot or comma.
+    Char(char),
     /// A digit key, 0-9.
     Digit(u8),
     /// Anything else that was pressed (it still cancels the countdown).
@@ -29,7 +39,11 @@ pub struct Ps2Decoder {
     extended: bool,
     /// Bytes still to skip of an `E1` sequence (Pause).
     skip: u8,
+    shift: bool,
 }
+
+/// The rows of a US keyboard, from the scancode of their first key.
+const ROWS: [(u8, &[u8]); 3] = [(0x10, b"qwertyuiop"), (0x1E, b"asdfghjkl"), (0x2C, b"zxcvbnm,.")];
 
 impl Ps2Decoder {
     pub fn feed(&mut self, b: u8) -> Option<Key> {
@@ -47,6 +61,7 @@ impl Ps2Decoder {
                 return None;
             }
             // Controller/keyboard replies that can show up in the stream.
+            0xAA if self.shift => {} // not a reply: the left Shift was released
             0xFA | 0xFE | 0xAA | 0x00 | 0xFF => {
                 self.extended = false;
                 return None;
@@ -54,8 +69,14 @@ impl Ps2Decoder {
             _ => {}
         }
         let extended = core::mem::take(&mut self.extended);
+        if !extended && matches!(b & 0x7F, 0x2A | 0x36) {
+            self.shift = b & 0x80 == 0;
+        }
         if b & 0x80 != 0 {
             return None; // key release
+        }
+        if !extended && let Some(c) = ROWS.iter().find_map(|(first, row)| row.get(b.checked_sub(*first)? as usize)) {
+            return Some(Key::Char(if self.shift { c.to_ascii_uppercase() } else { *c } as char));
         }
         Some(match (extended, b) {
             (_, 0x01) => Key::Esc,
@@ -66,6 +87,16 @@ impl Ps2Decoder {
             // Arrows and Home/End: extended, or the keypad's 8/2/7/1 without NumLock (no E0).
             (_, 0x48) => Key::Up,
             (_, 0x50) => Key::Down,
+            (_, 0x4B) => Key::Left,
+            (_, 0x4D) => Key::Right,
+            (_, 0x53) => Key::Del,
+            (false, 0x0F) => Key::Tab,
+            (false, 0x3C) => Key::F2,
+            (false, 0x43) => Key::F9,
+            (false, 0x44) => Key::F10,
+            (false, 0x58) => Key::F12,
+            (false, 0x39) => Key::Char(' '),
+            (false, 0x0C) => Key::Char('-'),
             (_, 0x47) => Key::Home,
             (_, 0x4F) => Key::End,
             // Pure modifiers must not cancel the countdown: Shift, Ctrl, Alt, Caps/Num/Scroll lock.
@@ -85,25 +116,53 @@ impl SerialDecoder {
     pub fn feed(&mut self, c: u8) -> Option<Key> {
         if !self.esc.is_empty() || c == 0x1B {
             self.esc.push(c);
-            if self.esc.len() >= 3 {
-                let k = match self.esc[2] {
-                    b'A' => Key::Up,
-                    b'B' => Key::Down,
-                    b'H' => Key::Home,
-                    b'F' => Key::End,
-                    _ => Key::Other,
-                };
-                self.esc.clear();
-                return Some(k);
+            // `ESC [` numbers and a letter or `~`, or `ESC O` and a letter.
+            let done = match self.esc[..] {
+                [_] | [_, b'[' | b'O'] => false,
+                [_, b'[', ..] => (0x40..=0x7E).contains(&c) || self.esc.len() > 8,
+                _ => true,
+            };
+            if !done {
+                return None;
             }
-            return None;
+            let k = match &self.esc[1..] {
+                b"[A" | b"OA" => Key::Up,
+                b"[B" | b"OB" => Key::Down,
+                b"[C" | b"OC" => Key::Right,
+                b"[D" | b"OD" => Key::Left,
+                b"[H" | b"[1~" => Key::Home,
+                b"[F" | b"[4~" => Key::End,
+                b"[3~" => Key::Del,
+                b"OQ" | b"[12~" => Key::F2,
+                b"[20~" => Key::F9,
+                b"[21~" => Key::F10,
+                b"[24~" => Key::F12,
+                _ => Key::Other,
+            };
+            self.esc.clear();
+            return Some(k);
         }
         Some(match c {
             b'\r' | b'\n' => Key::Enter,
+            b'\t' => Key::Tab,
             b'0'..=b'9' => Key::Digit(c - b'0'),
             0x7F | 0x08 => Key::Backspace,
+            b' ' | b'-' | b'.' | b',' => Key::Char(c as char),
+            c if c.is_ascii_alphabetic() => Key::Char(c as char),
             _ => Key::Other,
         })
+    }
+
+    /// True between the bytes of a sequence.
+    pub fn pending(&self) -> bool {
+        !self.esc.is_empty()
+    }
+
+    /// Nothing followed for a while: a lone `ESC` was the key itself.
+    pub fn give_up(&mut self) -> Option<Key> {
+        let alone = self.esc.len() == 1;
+        self.esc.clear();
+        alone.then_some(Key::Esc)
     }
 }
 
@@ -174,7 +233,7 @@ impl MenuState {
                 self.typed = None;
                 return Outcome::Boot(self.sel);
             }
-            Key::Esc | Key::Other => {}
+            _ => {}
         }
         if before == (self.sel, self.typed) { Outcome::Idle } else { Outcome::Changed }
     }
@@ -212,8 +271,10 @@ mod tests {
         assert!(ps2(&[0x2A, 0xAA, 0x1D, 0x9D, 0x38, 0xB8]).is_empty());
         // Pause = E1 1D 45 E1 9D C5: swallowed whole.
         assert!(ps2(&[0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5]).is_empty());
-        // A letter is "other" (cancels the countdown) and its release is silent.
-        assert_eq!(ps2(&[0x1E, 0x9E]), [Key::Other]);
+        // A letter cancels the countdown too, and its release is silent.
+        assert_eq!(ps2(&[0x1E, 0x9E]), [Key::Char('a')]);
+        assert_eq!(ps2(&[0x2A, 0x32, 0xB2, 0xAA, 0x32]), [Key::Char('M'), Key::Char('m')]);
+        assert_eq!(ps2(&[0x3C, 0x43, 0x44, 0x58, 0xE0, 0x53, 0xE0, 0x4B]), [Key::F2, Key::F9, Key::F10, Key::F12, Key::Del, Key::Left]);
     }
 
     #[test]
@@ -224,6 +285,9 @@ mod tests {
             out.extend(d.feed(b));
         }
         assert_eq!(out, [Key::Up, Key::Down, Key::Enter, Key::Digit(3), Key::Backspace]);
+        let keys: Vec<_> = b"\x1bOQ\x1b[21~\x1b[24~\x1b[C".iter().filter_map(|&b| d.feed(b)).collect();
+        assert_eq!(keys, [Key::F2, Key::F10, Key::F12, Key::Right]);
+        assert_eq!((d.feed(0x1B), d.pending(), d.give_up(), d.pending()), (None, true, Some(Key::Esc), false));
     }
 
     #[test]

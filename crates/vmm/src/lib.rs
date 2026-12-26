@@ -61,6 +61,25 @@ pub struct MachineConfig {
     /// virtio-gpu (3D on the host's OpenGL when it can) instead of the plain std-VGA. The guest needs the
     /// `virtio-gpu` driver. Only meaningful with `display`.
     pub gpu: bool,
+    pub setup: SetupConfig,
+}
+
+/// What the setup utility of the firmware can change beyond the basics.
+pub struct SetupConfig {
+    /// Nested virtualization (see `hv::VmConfig`).
+    pub nested: bool,
+    /// COM1.
+    pub serial: bool,
+    /// Seconds the clock is ahead of UTC.
+    pub clock_offset: i64,
+    /// The settings offered to the firmware, and who stores them when it changes them. `None` = no setup utility.
+    pub channel: Option<(String, devices::fw_cfg::OnWrite)>,
+}
+
+impl Default for SetupConfig {
+    fn default() -> Self {
+        Self { nested: false, serial: true, clock_offset: 0, channel: None }
+    }
 }
 
 /// Backs a device's host memory with a guest-physical mapping (video memory behind a PCI BAR).
@@ -244,7 +263,7 @@ impl<H: Hypervisor> Machine<H> {
             devices::edid::check_resolution(resolution.0, resolution.1, devices::bochs::VRAM_SIZE).map_err(anyhow::Error::msg)?;
         }
 
-        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments })?);
+        let vm = Arc::new(hv.create_vm(&VmConfig { cpu_count: cfg.cpus, enlightenments: cfg.enlightenments, nested: cfg.setup.nested })?);
         let control = Arc::new(VmControl::new());
 
         // RAM: below the PCI hole, and the rest above 4 GiB.
@@ -311,8 +330,10 @@ impl<H: Hypervisor> Machine<H> {
                 serial.lock().unwrap().update_irq();
             }
         });
-        pio.insert(0x3F8, 8, serial);
-        pio.insert(0x70, 2, shared(devices::cmos::Cmos::new()));
+        if cfg.setup.serial {
+            pio.insert(0x3F8, 8, serial);
+        }
+        pio.insert(0x70, 2, shared(devices::cmos::Cmos::new(cfg.setup.clock_offset)));
         pio.insert(0x402, 1, shared(devices::debug::DebugCon::new(cfg.debugcon_out)));
         pio.insert(0x501, 1, shared(devices::debug::DebugExit::new(control.clone())));
         pio.insert(PM_BASE as u64, 0x80, shared(devices::pm::AcpiPm::new(control.clone())));
@@ -425,6 +446,10 @@ impl<H: Hypervisor> Machine<H> {
         }
         if let Some(t) = cfg.boot_timeout_ms {
             fw_cfg.add_file("opt/sharpnessvm/boot-timeout", t.to_le_bytes().to_vec());
+        }
+        if let Some((text, on_write)) = cfg.setup.channel {
+            fw_cfg.add_file("opt/sharpnessvm/setup", text.into_bytes());
+            fw_cfg.add_inbox("opt/sharpnessvm/setup-save", 32 << 10, on_write);
         }
         pio.insert(0x510, 2, shared(fw_cfg));
 

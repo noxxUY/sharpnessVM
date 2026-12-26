@@ -201,6 +201,7 @@ fn real_main() -> Result<i32> {
                         resolution,
                         gpu,
                         net: (!no_net).then(|| vmm::UserNetConfig { hostfwd: hostfwd.clone(), ..Default::default() }),
+                        setup: Default::default(),
                     },
                 )?;
                 if let (Some(path), Some(display)) = (screenshot.clone(), machine.display()) {

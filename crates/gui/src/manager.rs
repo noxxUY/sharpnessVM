@@ -1,5 +1,6 @@
 //! State of the main window: the VMs, what runs, snapshots and the self-tests. Drawn by `ui.rs`.
 
+use i18n::{app::tr, trf};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -41,11 +42,11 @@ pub(crate) enum RunState {
 impl RunState {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            RunState::Starting => "Iniciando…",
-            RunState::Running => "En ejecución",
-            RunState::Paused => "En pausa",
-            RunState::Stopping => "Deteniéndose…",
-            RunState::Stopped => "Detenida",
+            RunState::Starting => tr("Iniciando…"),
+            RunState::Running => tr("En ejecución"),
+            RunState::Paused => tr("En pausa"),
+            RunState::Stopping => tr("Deteniéndose…"),
+            RunState::Stopped => tr("Detenida"),
         }
     }
     pub(crate) fn active(self) -> bool {
@@ -140,7 +141,7 @@ pub(crate) fn footer(ok_label: &'static str, danger: bool) -> DialogFooter {
             .w_full()
             .justify_end()
             .gap_2()
-            .child(div().flex_none().child(DialogClose::new().trigger(|b| b.label("Cancelar").small())))
+            .child(div().flex_none().child(DialogClose::new().trigger(|b| b.label(tr("Cancelar")).small())))
             .child(div().flex_none().child(DialogAction::new().child(ok))),
     )
 }
@@ -219,7 +220,7 @@ impl Manager {
         match request {
             Request::Open => crate::show_main(cx.entity(), cx),
             Request::Show(name) | Request::Start(name) if !self.vms.iter().any(|v| v.config.name == name) => {
-                self.flash = Some(format!("No hay una máquina llamada «{name}»"));
+                self.flash = Some(trf!("No hay una máquina llamada «{}»", name));
                 crate::show_main(cx.entity(), cx);
             }
             Request::Show(name) => {
@@ -269,6 +270,7 @@ impl Manager {
             self.serve(r, cx);
         }
         let mut changed = self.creating.lock().unwrap().is_some() || self.snap_busy.lock().unwrap().is_some();
+        let mut ready = false;
         let shown = self.selected.clone().map(|n| (n, self.page()));
         for (name, rt) in self.runtimes.iter_mut() {
             let details = shown.as_ref().is_some_and(|(n, p)| n == name && *p == Page::Details);
@@ -284,6 +286,7 @@ impl Manager {
                             rt.state = RunState::Running;
                         }
                         rt.control = Some(control);
+                        ready = true; // the firmware may have changed the settings before this start
                         changed = true;
                     }
                     Ok(Event::Paused(p)) => {
@@ -327,6 +330,9 @@ impl Manager {
             (Some(f), _) => self.flash_shown = Some((f.clone(), Instant::now())),
             (None, _) => self.flash_shown = None,
         }
+        if ready {
+            self.refresh();
+        }
         if changed {
             cx.notify();
         }
@@ -365,7 +371,7 @@ impl Manager {
                         return;
                     }
                     // Test ROM banner, or a real guest (Alpine) at its login prompt.
-                    let reply: Option<&[u8]> = if text.contains("Escribi algo") {
+                    let reply: Option<&[u8]> = if text.contains(tr("Escribi algo")) {
                         Some(b"hola\r")
                     } else if text.contains("login:") {
                         Some(b"root\r")
@@ -767,7 +773,7 @@ impl Manager {
             self.stop(&name, cx);
         }
         self.quit_by = Some(Instant::now() + Duration::from_secs(10));
-        self.flash = Some("Deteniendo las máquinas…".into());
+        self.flash = Some(tr("Deteniendo las máquinas…").into());
         cx.notify();
     }
 
@@ -841,11 +847,15 @@ impl Manager {
         let (this, name) = (cx.entity(), name.to_string());
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (this, name) = (this.clone(), name.clone());
-            let (title, act, inside) = if reset { ("Reiniciar la máquina", "Reiniciar", "reiniciala") } else { ("Detener la máquina", "Detener", "apagala") };
+            let (title, act, text) = if reset {
+                (tr("Reiniciar la máquina"), tr("Reiniciar"), trf!("Es como cortarle la luz a «{}»: se pierde lo que no se guardó. Si podés, reiniciala desde adentro.", name))
+            } else {
+                (tr("Detener la máquina"), tr("Detener"), trf!("Es como cortarle la luz a «{}»: se pierde lo que no se guardó. Si podés, apagala desde adentro.", name))
+            };
             dialog
                 .title(title)
                 .w(px(420.0))
-                .child(div().text_sm().child(format!("Es como cortarle la luz a «{name}»: se pierde lo que no se guardó. Si podés, {inside} desde adentro.")))
+                .child(div().text_sm().child(text))
                 .footer(footer(act, true))
                 .on_ok(move |_, _w, cx| {
                     this.update(cx, |m, cx| if reset { m.reset(&name, cx) } else { m.stop(&name, cx) });
@@ -884,16 +894,21 @@ impl Manager {
     /// `new_disks` are files (with their size in MiB) to create in its directory.
     pub(crate) fn apply_settings(&mut self, name: &str, config: VmConfig, new_disks: &[(PathBuf, u64)], cx: &mut Context<Self>) -> Result<(), String> {
         if self.state_of(name).active() {
-            return Err("Apagá la VM para cambiar su configuración".into());
+            return Err(tr("Apagá la VM para cambiar su configuración").into());
         }
-        let Some(vm) = self.vms.iter().find(|v| v.config.name == name) else { return Err("La VM ya no existe".into()) };
-        let new = Vm { dir: vm.dir.clone(), config: VmConfig { name: name.to_string(), ..config.clone() } };
+        let Some(vm) = self.vms.iter().find(|v| v.config.name == name) else { return Err(tr("La VM ya no existe").into()) };
+        let mut new = Vm { dir: vm.dir.clone(), config: VmConfig { name: name.to_string(), ..config.clone() } };
         let mut created = Vec::new();
         let stored = new_disks
             .iter()
             .try_for_each(|(file, mib)| {
                 Library::new_disk_file(&new, file, *mib)?;
                 created.push(new.dir.join(file));
+                Ok(())
+            })
+            .and_then(|()| {
+                // The boot order names the disks by their place in the list.
+                new.renumber_boot_order(&vm.config.disks);
                 Ok(())
             })
             .and_then(|()| if config.name == name { self.lib.save(&new) } else { self.lib.rename(&new, &config.name).map(|_| ()) });
@@ -909,7 +924,7 @@ impl Manager {
             self.selected = Some(config.name);
         }
         self.refresh();
-        self.flash = Some("Configuración guardada".into());
+        self.flash = Some(tr("Configuración guardada").into());
         cx.notify();
         Ok(())
     }
@@ -924,7 +939,7 @@ impl Manager {
                 cx.spawn(async move |this, cx| {
                     if !task.await {
                         let _ = this.update(cx, |m, cx| {
-                            m.flash = Some("No se pudo pausar la VM".into());
+                            m.flash = Some(tr("No se pudo pausar la VM").into());
                             cx.notify();
                         });
                     }
@@ -956,8 +971,8 @@ impl Manager {
     }
 
     pub(crate) fn open_snapshot_dialog(&mut self, vm: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let default = format!("Snapshot {}", chrono::Local::now().format("%d/%m %H:%M"));
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(default).placeholder("Nombre del snapshot"));
+        let default = trf!("Snapshot {}", chrono::Local::now().format("%d/%m %H:%M"));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(default).placeholder(tr("Nombre del snapshot")));
         let running = self.state_of(vm).active();
         let vm = vm.to_string();
         let this = cx.entity();
@@ -967,13 +982,13 @@ impl Manager {
                 "Se guarda una copia de los discos. La VM se pausa un momento mientras se copia. Lo que Linux todavía no \
                  escribió al disco no queda en el snapshot (como si se cortara la luz en ese instante)."
             } else {
-                "Se guarda una copia de los discos de la VM, para poder volver a este punto más adelante."
+                tr("Se guarda una copia de los discos de la VM, para poder volver a este punto más adelante.")
             };
             dialog
-                .title("Tomar snapshot")
+                .title(tr("Tomar snapshot"))
                 .w(px(400.0))
                 .child(v_flex().gap_3().child(Input::new(&input)).child(div().text_sm().child(note)))
-                .footer(footer("Guardar", false))
+                .footer(footer(tr("Guardar"), false))
                 .on_ok(move |_, _window, cx| {
                     let name = input_ok.read(cx).value().to_string();
                     this.update(cx, |m, cx| m.take_snapshot(&vm, name, cx));
@@ -987,7 +1002,7 @@ impl Manager {
     fn take_snapshot(&mut self, vm: &str, name: String, cx: &mut Context<Self>) {
         let Some(vm) = self.vms.iter().find(|v| v.config.name == vm).cloned() else { return };
         if self.snap_busy.lock().unwrap().is_some() {
-            self.flash = Some("Ya hay un snapshot en curso, esperá a que termine".into());
+            self.flash = Some(tr("Ya hay un snapshot en curso, esperá a que termine").into());
             cx.notify();
             return;
         }
@@ -995,23 +1010,23 @@ impl Manager {
             RunState::Stopped => None,
             RunState::Running | RunState::Paused => self.runtimes.get(&vm.config.name).and_then(|r| r.control.clone()),
             RunState::Starting | RunState::Stopping => {
-                self.flash = Some("Esperá a que la VM termine de iniciar o de detenerse".into());
+                self.flash = Some(tr("Esperá a que la VM termine de iniciar o de detenerse").into());
                 cx.notify();
                 return;
             }
         };
         let label = name.trim().to_string();
-        *self.snap_busy.lock().unwrap() = Some(format!("Guardando el snapshot «{label}»…"));
+        *self.snap_busy.lock().unwrap() = Some(trf!("Guardando el snapshot «{}»…", label));
         let busy = self.snap_busy.clone();
         let task = cx.background_spawn(async move {
             let was_paused = control.as_ref().is_some_and(|c| c.is_paused());
             if let Some(c) = &control {
                 if !c.pause() {
-                    return Err("no se pudo pausar la VM".to_string());
+                    return Err(tr("no se pudo pausar la VM").to_string());
                 }
             }
             let r = snapshot::take(&vm, &name, control.is_some(), &mut |done, total| {
-                *busy.lock().unwrap() = Some(format!("Guardando el snapshot «{label}»… {}%", done * 100 / total.max(1)));
+                *busy.lock().unwrap() = Some(trf!("Guardando el snapshot «{}»… {}%", label, done * 100 / total.max(1)));
             });
             if let Some(c) = &control {
                 if !was_paused {
@@ -1026,8 +1041,8 @@ impl Manager {
             *busy.lock().unwrap() = None;
             let _ = this.update(cx, |m, cx| {
                 m.flash = Some(match result {
-                    Ok(n) => format!("Snapshot «{n}» guardado"),
-                    Err(e) => format!("No se pudo guardar el snapshot: {e}"),
+                    Ok(n) => trf!("Snapshot «{}» guardado", n),
+                    Err(e) => trf!("No se pudo guardar el snapshot: {}", e),
                 });
                 m.snapshots_of = None;
                 cx.notify();
@@ -1042,12 +1057,12 @@ impl Manager {
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (this, id) = (this.clone(), id.clone());
             dialog
-                .title("Restaurar snapshot")
+                .title(tr("Restaurar snapshot"))
                 .child(format!(
                     "¿Volver los discos a como estaban en «{label}»? Todo lo que cambió en los discos desde entonces se pierde \
                      (si querés conservarlo, tomá antes otro snapshot)."
                 ))
-                .footer(footer("Restaurar", true))
+                .footer(footer(tr("Restaurar"), true))
                 .on_ok(move |_, _w, cx| {
                     this.update(cx, |m, cx| m.restore_snapshot(id.clone(), cx));
                     true
@@ -1058,19 +1073,19 @@ impl Manager {
     fn restore_snapshot(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(vm) = self.selected_vm().cloned() else { return };
         if self.state_of(&vm.config.name).active() {
-            self.flash = Some("Apagá la VM antes de restaurar un snapshot".into());
+            self.flash = Some(tr("Apagá la VM antes de restaurar un snapshot").into());
             cx.notify();
             return;
         }
         if self.snap_busy.lock().unwrap().is_some() {
             return;
         }
-        *self.snap_busy.lock().unwrap() = Some("Restaurando el snapshot…".into());
+        *self.snap_busy.lock().unwrap() = Some(tr("Restaurando el snapshot…").into());
         let busy = self.snap_busy.clone();
         let task = cx.background_spawn(async move {
             let name = snapshot::list(&vm).into_iter().find(|s| s.id == id).map(|s| s.name).unwrap_or_default();
             snapshot::restore(&vm, &id, &mut |done, total| {
-                *busy.lock().unwrap() = Some(format!("Restaurando «{name}»… {}%", done * 100 / total.max(1)));
+                *busy.lock().unwrap() = Some(trf!("Restaurando «{}»… {}%", name, done * 100 / total.max(1)));
             })
             .map(|()| name)
             .map_err(|e| format!("{e:#}"))
@@ -1081,8 +1096,8 @@ impl Manager {
             *busy.lock().unwrap() = None;
             let _ = this.update(cx, |m, cx| {
                 m.flash = Some(match result {
-                    Ok(n) => format!("Se restauró «{n}»: los discos volvieron a ese punto"),
-                    Err(e) => format!("No se pudo restaurar: {e}"),
+                    Ok(n) => trf!("Se restauró «{}»: los discos volvieron a ese punto", n),
+                    Err(e) => trf!("No se pudo restaurar: {}", e),
                 });
                 cx.notify();
             });
@@ -1096,15 +1111,15 @@ impl Manager {
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (this, id) = (this.clone(), id.clone());
             dialog
-                .title("Eliminar snapshot")
-                .child(format!("¿Eliminar el snapshot «{label}»? Los discos actuales de la VM no cambian."))
-                .footer(footer("Eliminar", true))
+                .title(tr("Eliminar snapshot"))
+                .child(trf!("¿Eliminar el snapshot «{}»? Los discos actuales de la VM no cambian.", label))
+                .footer(footer(tr("Eliminar"), true))
                 .on_ok(move |_, _w, cx| {
                     this.update(cx, |m, cx| {
                         if let Some(vm) = m.selected_vm().cloned() {
                             m.flash = Some(match snapshot::delete(&vm, &id) {
-                                Ok(()) => "Snapshot eliminado".into(),
-                                Err(e) => format!("No se pudo eliminar el snapshot: {e:#}"),
+                                Ok(()) => tr("Snapshot eliminado").into(),
+                                Err(e) => trf!("No se pudo eliminar el snapshot: {}", format!("{:#}", e)),
                             });
                         }
                         m.snapshots_of = None;
@@ -1125,17 +1140,17 @@ impl Manager {
             let this = this.clone();
             let name = name.clone();
             dialog
-                .title("Eliminar máquina virtual")
-                .child(format!("Se borra la carpeta de «{name}» con sus discos y snapshots, y no se puede deshacer. Las imágenes y las ISO que están en otras carpetas quedan."))
-                .footer(footer("Eliminar", true))
+                .title(tr("Eliminar máquina virtual"))
+                .child(trf!("Se borra la carpeta de «{}» con sus discos y snapshots, y no se puede deshacer. Las imágenes y las ISO que están en otras carpetas quedan.", name))
+                .footer(footer(tr("Eliminar"), true))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |m, cx| {
                         match m.lib.delete(&name) {
                             Ok(()) => {
                                 m.runtimes.remove(&name);
-                                m.flash = Some(format!("Se eliminó «{name}»"));
+                                m.flash = Some(trf!("Se eliminó «{}»", name));
                             }
-                            Err(e) => m.flash = Some(format!("No se pudo eliminar: {e:#}")),
+                            Err(e) => m.flash = Some(trf!("No se pudo eliminar: {}", format!("{:#}", e))),
                         }
                         m.refresh();
                         cx.notify();
@@ -1151,21 +1166,21 @@ impl Manager {
         if self.state_of(&vm.config.name).active() {
             return;
         }
-        let name = crate::new_vm::free_name(&format!("{} copia", vm.config.name), &self.names());
+        let name = crate::new_vm::free_name(&trf!("{} copia", vm.config.name), &self.names());
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (this, input_ok, vm) = (this.clone(), input.clone(), vm.clone());
             dialog
-                .title(format!("Duplicar {}", vm.config.name))
+                .title(trf!("Duplicar {}", vm.config.name))
                 .w(px(420.0))
                 .child(
                     v_flex()
                         .gap_3()
                         .child(Input::new(&input).small())
-                        .child(div().text_sm().child("Copia la configuración y los discos. Los snapshots quedan en la original.")),
+                        .child(div().text_sm().child(tr("Copia la configuración y los discos. Los snapshots quedan en la original."))),
                 )
-                .footer(footer("Duplicar", false))
+                .footer(footer(tr("Duplicar"), false))
                 .on_ok(move |_, window, cx| {
                     let name = input_ok.read(cx).value().trim().to_string();
                     match this.update(cx, |m, cx| m.duplicate(&vm, name, cx)) {
@@ -1179,11 +1194,11 @@ impl Manager {
     fn duplicate(&mut self, vm: &Vm, name: String, cx: &mut Context<Self>) -> Result<(), String> {
         library::validate_name(&name).map_err(|e| e.to_string())?;
         if self.names().iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-            return Err(format!("Ya hay una máquina llamada «{name}»"));
+            return Err(trf!("Ya hay una máquina llamada «{}»", name));
         }
         let (lib, vm, to) = (self.lib.clone(), vm.clone(), name.clone());
-        self.build(format!("Duplicando «{}»…", vm.config.name), format!("Se creó «{name}»"), cx, move |progress| {
-            lib.duplicate(&vm, &to, &mut |done, total| progress(format!("Duplicando «{}»… {}%", vm.config.name, done * 100 / total.max(1))))
+        self.build(trf!("Duplicando «{}»…", vm.config.name), trf!("Se creó «{}»", name), cx, move |progress| {
+            lib.duplicate(&vm, &to, &mut |done, total| progress(trf!("Duplicando «{}»… {}%", vm.config.name, done * 100 / total.max(1))))
         })
     }
 
@@ -1200,7 +1215,7 @@ impl Manager {
 
     pub(crate) fn create_vm(&mut self, opts: NewVm, cx: &mut Context<Self>) {
         let (lib, name) = (self.lib.clone(), opts.name.clone());
-        let r = self.build(format!("Creando «{name}»…"), format!("Se creó «{name}»"), cx, move |progress| lib.create(opts, &mut |s| progress(s.to_string())));
+        let r = self.build(trf!("Creando «{}»…", name), trf!("Se creó «{}»", name), cx, move |progress| lib.create(opts, &mut |s| progress(s.to_string())));
         if let Err(e) = r {
             self.flash = Some(e);
             cx.notify();
@@ -1216,7 +1231,7 @@ impl Manager {
         work: impl FnOnce(&dyn Fn(String)) -> anyhow::Result<Vm> + Send + 'static,
     ) -> Result<(), String> {
         if self.creating.lock().unwrap().is_some() {
-            return Err("Ya hay una máquina creándose, esperá a que termine".into());
+            return Err(tr("Ya hay una máquina creándose, esperá a que termine").into());
         }
         *self.creating.lock().unwrap() = Some(starting);
         let progress = self.creating.clone();
@@ -1232,7 +1247,7 @@ impl Manager {
                         m.refresh();
                         m.selected = Some(name);
                     }
-                    Err(e) => m.flash = Some(format!("No se pudo crear la máquina: {e:#}")),
+                    Err(e) => m.flash = Some(trf!("No se pudo crear la máquina: {}", format!("{:#}", e))),
                 }
                 cx.notify();
             });
@@ -1245,12 +1260,12 @@ impl Manager {
 
 fn describe(r: &Result<StopReason, String>) -> String {
     match r {
-        Ok(StopReason::PowerOff) => "El invitado se apagó".into(),
-        Ok(StopReason::Reset) => "El invitado se reinició".into(),
-        Ok(StopReason::HostRequest) => "VM detenida".into(),
-        Ok(StopReason::DebugExit(c)) => format!("El invitado terminó con código {c}"),
-        Ok(StopReason::Error(e)) => format!("La VM se detuvo con un error: {e}"),
-        Err(e) => format!("No se pudo iniciar la VM: {e}"),
+        Ok(StopReason::PowerOff) => tr("El invitado se apagó").into(),
+        Ok(StopReason::Reset) => tr("El invitado se reinició").into(),
+        Ok(StopReason::HostRequest) => tr("VM detenida").into(),
+        Ok(StopReason::DebugExit(c)) => trf!("El invitado terminó con código {}", c),
+        Ok(StopReason::Error(e)) => trf!("La VM se detuvo con un error: {}", e),
+        Err(e) => trf!("No se pudo iniciar la VM: {}", e),
     }
 }
 

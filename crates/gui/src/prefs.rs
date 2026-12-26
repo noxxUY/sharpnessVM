@@ -1,12 +1,13 @@
 //! Preferences of the program, kept as `key=value` lines in the folder of the machines.
 
+use i18n::app::tr;
 use std::path::PathBuf;
 
 use gpui::{App, Global};
+use i18n::Lang;
+use library::language::{self, PREFERENCES};
 
 use crate::brand::ThemeChoice;
-
-const FILE: &str = "preferences.txt";
 
 /// What closing a window does to the machines that are on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,9 +22,9 @@ impl OnClose {
 
     pub fn label(self) -> &'static str {
         match self {
-            OnClose::Ask => "Preguntar",
-            OnClose::Keep => "Dejar la máquina encendida",
-            OnClose::Stop => "Detener la máquina",
+            OnClose::Ask => tr("Preguntar"),
+            OnClose::Keep => tr("Dejar la máquina encendida"),
+            OnClose::Stop => tr("Detener la máquina"),
         }
     }
 
@@ -40,6 +41,8 @@ impl OnClose {
 pub struct Prefs {
     pub theme: ThemeChoice,
     pub on_close: OnClose,
+    /// `None` = the one of Windows.
+    pub language: Option<Lang>,
 }
 
 impl Global for Prefs {}
@@ -50,20 +53,22 @@ impl Prefs {
         Self {
             theme: get("theme").and_then(ThemeChoice::from_key).unwrap_or(ThemeChoice::System),
             on_close: get("on_close").and_then(|v| OnClose::ALL.into_iter().find(|c| c.key() == v)).unwrap_or(OnClose::Keep),
+            language: language::chosen(text),
         }
     }
 
     fn text(&self) -> String {
-        format!("theme={}\non_close={}\n", self.theme.key(), self.on_close.key())
+        format!("theme={}\non_close={}\nlanguage={}\n", self.theme.key(), self.on_close.key(), self.language.map_or("windows", Lang::code))
     }
 }
 
 fn path() -> PathBuf {
-    library::default_root().join(FILE)
+    library::default_root().join(PREFERENCES)
 }
 
 pub fn load(cx: &mut App) {
     let prefs = Prefs::parse(&std::fs::read_to_string(path()).unwrap_or_default());
+    i18n::set(prefs.language.unwrap_or_else(language::of_windows));
     cx.set_global(prefs);
 }
 
@@ -89,11 +94,13 @@ mod tests {
     fn survive_the_file_and_tolerate_garbage() {
         for theme in ThemeChoice::ALL {
             for on_close in OnClose::ALL {
-                let p = Prefs { theme, on_close };
-                assert_eq!(Prefs::parse(&p.text()), p);
+                for language in [None, Some(Lang::En)] {
+                    let p = Prefs { theme, on_close, language };
+                    assert_eq!(Prefs::parse(&p.text()), p);
+                }
             }
         }
-        let default = Prefs { theme: ThemeChoice::System, on_close: OnClose::Keep };
+        let default = Prefs { theme: ThemeChoice::System, on_close: OnClose::Keep, language: None };
         assert_eq!(Prefs::parse(""), default);
         assert_eq!(Prefs::parse("theme=otro\nbasura\non_close"), default);
     }

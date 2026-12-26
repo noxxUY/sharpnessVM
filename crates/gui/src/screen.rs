@@ -6,6 +6,7 @@
 //! previous one so atlas textures do not pile up. While the view is not on screen the timer does
 //! nothing.
 
+use i18n::app::tr;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -665,8 +666,8 @@ impl Render for ScreenView {
         }
         let view = cx.entity();
         let message = match (&self.display, self.mode) {
-            (None, _) => Some("Sin señal"),
-            (Some(_), None) => Some("Esperando la pantalla…"),
+            (None, _) => Some(tr("Sin señal")),
+            (Some(_), None) => Some(tr("Esperando la pantalla…")),
             (Some(_), Some(_)) => None,
         };
         div()
@@ -734,13 +735,13 @@ impl ScreenView {
     /// Where the keyboard goes and how to change it, for the bar of the window.
     pub fn status(&self, focused: bool) -> &'static str {
         if self.capturing() {
-            "Ctrl derecho suelta el teclado"
+            tr("Ctrl derecho suelta el teclado")
         } else if focused && self.hook_error.is_some() {
-            "Teclado en la máquina, sin Alt+Tab ni tecla Windows"
+            tr("Teclado en la máquina, sin Alt+Tab ni tecla Windows")
         } else if focused {
-            "Teclado en la máquina"
+            tr("Teclado en la máquina")
         } else {
-            "Clic en la pantalla para usar el teclado"
+            tr("Clic en la pantalla para usar el teclado")
         }
     }
 }

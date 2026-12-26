@@ -21,6 +21,11 @@ fn api<T>(op: &'static str, r: windows::core::Result<T>) -> Result<T> {
 pub struct Whp;
 
 impl Whp {
+    /// Whether this PC lets a guest run virtual machines of its own. Setting it up is the only way to know.
+    pub fn can_nest(&self) -> bool {
+        self.create_vm(&VmConfig { cpu_count: 1, enlightenments: false, nested: true }).is_ok()
+    }
+
     /// Checks that the Windows Hypervisor Platform feature is enabled.
     pub fn new() -> Result<Self> {
         let mut cap = WHV_CAPABILITY::default();
@@ -67,6 +72,10 @@ impl Hypervisor for Whp {
             size_of::<WHV_X64_LOCAL_APIC_EMULATION_MODE>(),
             "set LocalApicEmulationMode",
         )?;
+        if config.nested {
+            let on = 1u32;
+            set(WHvPartitionPropertyCodeNestedVirtualization, (&raw const on).cast(), size_of_val(&on), "set NestedVirtualization")?;
+        }
         if config.enlightenments {
             enable_enlightenments(handle);
         }

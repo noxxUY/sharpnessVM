@@ -1,5 +1,6 @@
 //! The icon by the clock: shows that VMs are on while no window does, and leads back to them.
 
+use i18n::{app::tr, trf};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -93,8 +94,8 @@ fn balloon(hwnd: HWND, tip: &str, title: &str, text: &str) {
 fn tip_for(vms: &[Info]) -> String {
     match vms {
         [] => "SharpnessVM".into(),
-        [one] => format!("SharpnessVM: {} encendida", one.name),
-        many => format!("SharpnessVM: {} máquinas encendidas", many.len()),
+        [one] => trf!("SharpnessVM: {} encendida", one.name),
+        many => trf!("SharpnessVM: {} máquinas encendidas", many.len()),
     }
 }
 
@@ -117,10 +118,10 @@ fn tick(hwnd: HWND) {
         if t.app_open && !open && !vms.is_empty() && !t.told {
             t.told = true;
             let text = match &vms[..] {
-                [one] => format!("«{}» quedó encendida. Tocá este ícono para verla o detenerla.", one.name),
-                many => format!("Quedaron {} máquinas encendidas. Tocá este ícono para verlas o detenerlas.", many.len()),
+                [one] => trf!("«{}» quedó encendida. Tocá este ícono para verla o detenerla.", one.name),
+                many => trf!("Quedaron {} máquinas encendidas. Tocá este ícono para verlas o detenerlas.", many.len()),
             };
-            balloon(hwnd, &t.tip, "SharpnessVM sigue funcionando", &text);
+            balloon(hwnd, &t.tip, tr("SharpnessVM sigue funcionando"), &text);
         }
         t.app_open = open;
     });
@@ -150,10 +151,10 @@ fn open_app(vm: Option<&Info>, show: bool) {
 fn confirm_stop(hwnd: HWND, vms: &[Info]) {
     let text = match vms {
         [] => return,
-        [one] => format!("¿Detener «{}»?", one.name),
-        many => format!("¿Detener las {} máquinas encendidas?", many.len()),
+        [one] => trf!("¿Detener «{}»?", one.name),
+        many => trf!("¿Detener las {} máquinas encendidas?", many.len()),
     };
-    let text = format!("{text}\n\nEs como cortar la luz: se pierde lo que no se guardó. Si podés, apagá desde adentro.");
+    let text = format!("{text}\n\n{}", tr("Es como cortar la luz: se pierde lo que no se guardó. Si podés, apagá desde adentro."));
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND;
     if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("SharpnessVM"), style) } != IDYES {
         return;
@@ -171,17 +172,17 @@ fn menu(hwnd: HWND) -> Result<()> {
         let menu = CreatePopupMenu()?;
         for (i, vm) in vms.iter().enumerate() {
             let sub = CreatePopupMenu()?;
-            AppendMenuW(sub, MF_STRING, FIRST + 2 * i, w!("Mostrar"))?;
-            AppendMenuW(sub, MF_STRING, FIRST + 2 * i + 1, w!("Detener…"))?;
+            AppendMenuW(sub, MF_STRING, FIRST + 2 * i, &HSTRING::from(tr("Mostrar")))?;
+            AppendMenuW(sub, MF_STRING, FIRST + 2 * i + 1, &HSTRING::from(tr("Detener…")))?;
             // "&" would underline the next letter.
             AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(vm.name.replace('&', "&&")))?;
         }
         if !vms.is_empty() {
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
         }
-        AppendMenuW(menu, MF_STRING, OPEN, w!("Abrir SharpnessVM"))?;
+        AppendMenuW(menu, MF_STRING, OPEN, &HSTRING::from(tr("Abrir SharpnessVM")))?;
         if vms.len() > 1 {
-            AppendMenuW(menu, MF_STRING, STOP_ALL, w!("Detener todas…"))?;
+            AppendMenuW(menu, MF_STRING, STOP_ALL, &HSTRING::from(tr("Detener todas…")))?;
         }
         let _ = SetMenuDefaultItem(menu, OPEN as u32, 0);
         let mut at = POINT::default();

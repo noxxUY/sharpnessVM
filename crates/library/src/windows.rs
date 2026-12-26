@@ -3,6 +3,7 @@
 //! The answers are `docs/windows/autounattend.xml`. Setup refuses a PC without TPM and Secure Boot unless
 //! its `LabConfig` switches are set, so the ISO is needed even when the user answers the questions.
 
+use i18n::{app::tr, trf};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -14,7 +15,7 @@ const DEFAULT_TIME_ZONE: &str = "Montevideo Standard Time";
 /// administrator `Usuario` without a password). Otherwise it only lifts the TPM and Secure Boot checks.
 pub fn write_answers_iso(path: &Path, unattended: bool) -> Result<()> {
     let xml = answers(unattended, &host_time_zone().unwrap_or_else(|| DEFAULT_TIME_ZONE.into()))?;
-    std::fs::write(path, iso("ANSWERS", &[("AUTOUNATTEND.XML", xml.as_bytes())])).with_context(|| format!("escribiendo {}", path.display()))
+    std::fs::write(path, iso("ANSWERS", &[("AUTOUNATTEND.XML", xml.as_bytes())])).with_context(|| trf!("escribiendo {}", path.display()))
 }
 
 fn answers(unattended: bool, time_zone: &str) -> Result<String> {
@@ -126,14 +127,14 @@ fn iso(label: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
 /// Refuses files that are clearly not what they are used for.
 pub fn check_iso(path: &Path) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).with_context(|| format!("no se pudo abrir {}", path.display()))?;
+    let mut f = std::fs::File::open(path).with_context(|| trf!("no se pudo abrir {}", path.display()))?;
     let mut id = [0; 6];
     let ok = f.seek(SeekFrom::Start(16 * SECTOR as u64)).is_ok() && f.read_exact(&mut id).is_ok();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // Programs that download in pieces leave holes where a piece is missing.
     let len = f.metadata()?.len();
-    ensure!(!has_holes(&f, path, len), "«{name}» está incompleta: hay que volver a descargarla");
-    ensure!(ok && matches!(&id[1..], b"CD001" | b"BEA01"), "«{name}» no es una imagen ISO");
+    ensure!(!has_holes(&f, path, len), "{}", trf!("«{}» está incompleta: hay que volver a descargarla", name));
+    ensure!(ok && matches!(&id[1..], b"CD001" | b"BEA01"), "{}", trf!("«{}» no es una imagen ISO", name));
     Ok(())
 }
 

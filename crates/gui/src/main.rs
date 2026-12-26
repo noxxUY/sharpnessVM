@@ -98,6 +98,7 @@ fn main() {
         }));
     }
     let args: Vec<String> = std::env::args().collect();
+    i18n::set(library::language::current());
     let fb_demo = args.iter().any(|a| a == "--fb-demo");
     let selftest = args.iter().position(|a| a == "--selftest").and_then(|i| args.get(i + 1)).cloned();
     let selftest_screen = args.iter().position(|a| a == "--selftest-screen").and_then(|i| args.get(i + 1)).cloned();

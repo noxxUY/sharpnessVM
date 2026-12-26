@@ -12,8 +12,8 @@ test = false
 bench = false
 
 [dependencies]
+i18n = { path = "../../i18n" }
 fwcore = { path = "../fwcore" }
 linked_list_allocator = { version = "0.10", default-features = false }
 acpi = { path = "../../acpi" }
 r-efi = "7.2.0"
-font8x8 = { version = "0.3", default-features = false }

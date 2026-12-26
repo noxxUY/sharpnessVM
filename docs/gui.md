@@ -14,18 +14,24 @@ VMs live in `%USERPROFILE%\SharpnessVM\<name>\vm.toml` (override the root with `
   machine stops. In full screen the bar hides while the guest has the keyboard; right Ctrl brings it back.
 - A picture is uploaded to the texture atlas of each window that paints it, so the screen and the thumbnail each drop their own previous
   image. The thumbnail refreshes every 400 ms, not at the guest's rate.
-- **Themes** (`brand.rs`): *Como Windows* follows the light/dark setting of Windows; *Claro*, *Oscuro*, *Bosque*, *Menta*, *Océano* and *Ciruela*
-  are fixed. The choice is kept in `preferences.txt` in the folder of the machines (`prefs.rs`). Each theme is one `Palette` of colors by role; a unit test checks the
+- **Themes** (`brand.rs`): *Como Windows* follows the light/dark setting of Windows; *Claro* and *Oscuro*
+  are fixed. Everything is black, white or gray; red is only for errors and what cannot be undone. The choice is kept in `preferences.txt` in the folder of the machines (`prefs.rs`). Each theme is one `Palette` of colors by role; a unit test checks the
   contrast of the pairs that meet on screen, so a new theme is a new constant plus an entry in `ThemeChoice`.
+
+## Languages
+
+`crates/i18n` has a table for the app and another for the firmware, one row per text with its six languages. The Spanish text is the key:
+`tr("Guardar")`, or `trf!("Hay {} de {}", a, b)` with values. Its tests read the sources and fail if a text has no row or a row is not used. The language is the
+first one of Windows' own list that there is (English if none), or `language=` in `preferences.txt` (`library::language`); the engine gives it to the firmware.
 
 ## Dialogs
 
 - **Nueva máquina** (`new_vm.rs`): Alpine Linux (downloaded), Windows 11 (an ISO; the unattended install uses the answers of `docs/windows/autounattend.xml`,
   the manual one only skips the TPM/Secure Boot checks) or another system (ISO, raw disk image, or no disks). An ISO with holes, which is what an
   unfinished download leaves, is refused before anything is created.
-- **Configuración** (`settings.rs`, machine off): General, Sistema, Pantalla, Almacenamiento (new disk, image, DVD, bus, read-only, order), Red (NAT on/off
-  and TCP ports of 127.0.0.1 forwarded to the guest) and Avanzado (firmware, Hyper-V clocks). New disks are created on *Guardar*; removing a disk keeps its file.
-- **Preferencias** (`prefs_dialog.rs`): theme, what closing a machine's window does, hypervisor and folder, keyboard, about.
+- **Configuración** (`settings.rs`, machine off): General, Sistema (with nested virtualization and the clock), Arranque (what the firmware's setup utility has too: language, password, logo, menu, order, Secure Boot), Pantalla, Almacenamiento (new disk, image, DVD, connected, bus, read-only, order), Red (NAT on/off
+  and TCP ports of 127.0.0.1 forwarded to the guest) and Avanzado (firmware, Hyper-V clocks, serial port). New disks are created on *Guardar*; removing a disk keeps its file.
+- **Preferencias** (`prefs_dialog.rs`): theme, language, what closing a machine's window does, hypervisor and folder, keyboard, about.
 - **Duplicar** copies the configuration and the disks, not the snapshots. Read-only disks and DVDs outside the folder are shared, not copied.
 - *Detener* and *Reiniciar* are the power and reset buttons, not a shutdown of the guest, so they ask first.
 - Keys in the list: Enter, F2 (settings), Supr (delete), Ctrl+N, Ctrl+comma (preferences).

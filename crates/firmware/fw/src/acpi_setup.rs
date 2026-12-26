@@ -16,6 +16,7 @@ pub fn install(plat: &Platform) -> u64 {
         mmio32_size: plat.mmio32_size as u32,
         mmio64_base: plat.mmio64_base,
         mmio64_size: plat.mmio64_size,
+        com1: crate::console::present(),
     };
     let size = acpi::build(&cfg, 0).len() as u64;
     let pages = size.div_ceil(PAGE);

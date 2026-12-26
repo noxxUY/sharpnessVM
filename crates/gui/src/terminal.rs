@@ -1,5 +1,6 @@
 //! Serial console: `alacritty_terminal` grid + a GPUI view that paints it and forwards keys.
 
+use i18n::app::tr;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -277,7 +278,7 @@ impl Render for TerminalView {
         div()
             .id("serial-terminal")
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(tr("Terminal"))
             .size_full()
             .bg(rgb(DEFAULT_BG))
             .overflow_hidden()

@@ -48,6 +48,8 @@ pub struct VmConfig {
     /// Expose paravirtual timekeeping/interrupt interfaces to the guest (on WHP: the
     /// Hyper-V enlightenments — reference TSC page, synthetic timers, APIC MSRs).
     pub enlightenments: bool,
+    /// Let the guest use the virtualization of the processor (SVM or VT-x) itself.
+    pub nested: bool,
 }
 
 /// An interrupt to inject into the guest's local APIC(s), as produced by the IOAPIC or an MSI.

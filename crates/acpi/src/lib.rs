@@ -27,6 +27,8 @@ pub struct Config {
     pub mmio32_size: u32,
     pub mmio64_base: u64,
     pub mmio64_size: u64,
+    /// The machine has a serial port.
+    pub com1: bool,
 }
 
 const OEM_ID: &[u8; 6] = b"SHARPV";
@@ -207,7 +209,9 @@ pub fn build_dsdt(cfg: &Config) -> Vec<u8> {
     mbrd.extend(aml::name_int("_UID", 1));
     mbrd.extend(aml::name_obj("_CRS", &aml::buffer(&mb)));
 
-    pci.extend(aml::device("COM1", &com1));
+    if cfg.com1 {
+        pci.extend(aml::device("COM1", &com1));
+    }
     pci.extend(aml::device("KBD", &kbd));
     pci.extend(aml::device("MOU", &mou));
     let mut sb = Vec::new();

@@ -265,6 +265,7 @@ pub fn init(devs: &[Device], requested: Option<(u32, u32)>) -> bool {
         index = 0;
     }
     *MODE_LIST.get() = list;
+    crate::paging::cache_framebuffer(gop.fb, gop.fb_size);
     apply(&gop, index as u32);
     let (w, h) = mode_list()[index];
     crate::println!("gop: {}x{} BGRX framebuffer at {:#x} ({} MiB), {} modes", w, h, gop.fb, gop.fb_size >> 20, mode_list().len());

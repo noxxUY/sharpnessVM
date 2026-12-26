@@ -1,5 +1,6 @@
 //! The window of a running VM: a thin bar over its screen or its serial console.
 
+use i18n::{app::tr, trf};
 use gpui::prelude::*;
 use gpui::{App, Bounds, Context, Entity, Focusable, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size};
 use gpui_component::button::{Button, ButtonVariants};
@@ -129,22 +130,22 @@ impl VmWindow {
         window.open_dialog(cx, move |dialog, _w, _cx| {
             let (manager, name) = (manager.clone(), name.clone());
             dialog
-                .title("La máquina está encendida")
+                .title(tr("La máquina está encendida"))
                 .w(px(420.0))
-                .child(div().text_sm().child("Puede seguir encendida sin esta ventana. Detenerla es como cortarle la luz: se pierde lo que no se guardó."))
+                .child(div().text_sm().child(tr("Puede seguir encendida sin esta ventana. Detenerla es como cortarle la luz: se pierde lo que no se guardó.")))
                 .footer(
                     DialogFooter::new().child(
                         h_flex()
                             .w_full()
                             .justify_end()
                             .gap_2()
-                            .child(Button::new("close-cancel").label("Cancelar").ghost().small().on_click(|_, window, cx| window.close_dialog(cx)))
-                            .child(Button::new("close-stop").label("Detener").small().on_click(move |_, window, cx| {
+                            .child(Button::new("close-cancel").label(tr("Cancelar")).ghost().small().on_click(|_, window, cx| window.close_dialog(cx)))
+                            .child(Button::new("close-stop").label(tr("Detener")).small().on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 manager.update(cx, |m, cx| m.stop(&name, cx));
                             }))
                             .child(
-                                Button::new("close-keep").label("Dejar encendida").primary().small().on_click(|_, window, _| window.remove_window()),
+                                Button::new("close-keep").label(tr("Dejar encendida")).primary().small().on_click(|_, window, _| window.remove_window()),
                             ),
                     ),
                 )
@@ -157,7 +158,7 @@ impl VmWindow {
         let mut raw = Vec::new();
         let size = self.screen.read(cx).display_handle().and_then(|d| d.scanout()).filter(|s| s.copy_packed(&mut raw)).map(|s| (s.mode.width, s.mode.height));
         let Some((w, h)) = size else {
-            window.push_notification(Notification::error("Todavía no hay imagen en la pantalla"), cx);
+            window.push_notification(Notification::error(tr("Todavía no hay imagen en la pantalla")), cx);
             return;
         };
         let dir = std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Pictures")).filter(|p| p.is_dir()).unwrap_or_default();
@@ -168,8 +169,8 @@ impl VmWindow {
             let saved = crate::capture::save_bgrx_png(&path, w, h, &raw);
             let _ = cx.update(|window, cx| {
                 let n = match saved {
-                    Ok(()) => Notification::success("Captura guardada"),
-                    Err(e) => Notification::error(format!("No se pudo guardar la captura: {e:#}")),
+                    Ok(()) => Notification::success(tr("Captura guardada")),
+                    Err(e) => Notification::error(trf!("No se pudo guardar la captura: {}", format!("{:#}", e))),
                 };
                 window.push_notification(n, cx);
             });
@@ -197,19 +198,19 @@ impl VmWindow {
             Button::new(id).ghost().small().icon(Icon::empty().path(path)).tooltip(tip).accessibility_label(tip)
         };
         let (pause_icon, pause_tip) =
-            if state == RunState::Paused { ("icons/play.svg", "Reanudar") } else { ("icons/pause.svg", "Pausar") };
+            if state == RunState::Paused { ("icons/play.svg", tr("Reanudar")) } else { ("icons/pause.svg", tr("Pausar")) };
         let (view_icon, view_tip) =
-            if self.console { ("icons/monitor.svg", "Ver la pantalla") } else { ("icons/square-terminal.svg", "Ver la consola serie") };
+            if self.console { ("icons/monitor.svg", tr("Ver la pantalla")) } else { ("icons/square-terminal.svg", tr("Ver la consola serie")) };
         let (full_icon, full_tip) = if window.is_fullscreen() {
-            ("icons/minimize.svg", "Salir de pantalla completa")
+            ("icons/minimize.svg", tr("Salir de pantalla completa"))
         } else {
-            ("icons/maximize.svg", "Pantalla completa")
+            ("icons/maximize.svg", tr("Pantalla completa"))
         };
         let focused = self.screen.focus_handle(cx).is_focused(window) && window.is_window_active();
         let status: SharedString = match self.manager.read(cx).message() {
             Some(m) => m.into(),
             None if state != RunState::Running => state.label().into(),
-            None if self.console => "Consola serie".into(),
+            None if self.console => tr("Consola serie").into(),
             None => self.screen.read(cx).status(focused).into(),
         };
         let screen = self.screen.clone();
@@ -228,27 +229,27 @@ impl VmWindow {
                 v.manager.update(cx, |m, cx| m.toggle_pause(&name, cx));
                 v.focus_content(window, cx);
             })))
-            .child(icon("vm-reset", "icons/rotate-ccw.svg", "Reiniciar").disabled(!on).on_click(cx.listener(|v, _, window, cx| {
+            .child(icon("vm-reset", "icons/rotate-ccw.svg", tr("Reiniciar")).disabled(!on).on_click(cx.listener(|v, _, window, cx| {
                 let name = v.name.clone();
                 v.manager.update(cx, |m, cx| m.confirm_power(&name, true, window, cx));
             })))
-            .child(icon("vm-stop", "icons/power.svg", "Detener").disabled(state == RunState::Stopping).on_click(cx.listener(|v, _, window, cx| {
+            .child(icon("vm-stop", "icons/power.svg", tr("Detener")).disabled(state == RunState::Stopping).on_click(cx.listener(|v, _, window, cx| {
                 let name = v.name.clone();
                 v.manager.update(cx, |m, cx| m.confirm_power(&name, false, window, cx));
             })))
-            .child(icon("vm-snapshot", "icons/camera.svg", "Tomar snapshot").disabled(!on).on_click(cx.listener(|v, _, window, cx| {
+            .child(icon("vm-snapshot", "icons/camera.svg", tr("Tomar snapshot")).disabled(!on).on_click(cx.listener(|v, _, window, cx| {
                 let name = v.name.clone();
                 v.manager.update(cx, |m, cx| m.open_snapshot_dialog(&name, window, cx));
             })))
             .child(div().flex_1().min_w_0().px_2().truncate().text_xs().text_right().text_color(theme.muted_foreground).child(status))
-            .child(icon("vm-keys", "icons/keyboard.svg", "Mandar una combinación de teclas").disabled(state != RunState::Running).dropdown_menu(move |mut menu, _w, _cx| {
+            .child(icon("vm-keys", "icons/keyboard.svg", tr("Mandar una combinación de teclas")).disabled(state != RunState::Running).dropdown_menu(move |mut menu, _w, _cx| {
                 for (label, keys) in COMBOS {
                     let screen = screen.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _w, cx| screen.update(cx, |s, _| s.press_combo(keys))));
+                    menu = menu.item(PopupMenuItem::new(tr(label)).on_click(move |_, _w, cx| screen.update(cx, |s, _| s.press_combo(keys))));
                 }
                 menu
             }))
-            .child(icon("vm-picture", "icons/image-down.svg", "Guardar una captura").disabled(!on).on_click(cx.listener(|v, _, window, cx| v.save_picture(window, cx))))
+            .child(icon("vm-picture", "icons/image-down.svg", tr("Guardar una captura")).disabled(!on).on_click(cx.listener(|v, _, window, cx| v.save_picture(window, cx))))
             .child(icon("vm-console", view_icon, view_tip).on_click(cx.listener(|v, _, window, cx| v.show_console(!v.console, window, cx))))
             .child(icon("vm-full", full_icon, full_tip).on_click(cx.listener(|v, _, window, cx| {
                 window.toggle_fullscreen();

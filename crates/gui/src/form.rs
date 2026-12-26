@@ -1,5 +1,6 @@
 //! Pieces shared by the dialogs: rows, the hardware fields, file pickers.
 
+use i18n::{app::tr, trf};
 use std::path::PathBuf;
 
 use gpui::prelude::*;
@@ -68,6 +69,7 @@ pub fn sections<T: Render>(
 ) -> AnyElement {
     let mut nav = v_flex().w(px(150.0)).h_full().flex_none().gap(px(2.0)).pr_3().border_r_1().border_color(cx.theme().border);
     for (i, (title, icon)) in items.iter().copied().enumerate() {
+        let title = tr(title);
         nav = nav.child(
             Button::new(title).ghost().small().w_full().selected(i == current).accessibility_label(title)
                 .child(h_flex().w_full().gap_2().items_center().child(svg().path(icon).size(px(14.0)).flex_none().text_color(cx.theme().foreground)).child(title))
@@ -83,7 +85,7 @@ pub fn sections<T: Render>(
         .child(nav)
         .child(
             div().id("section").flex_1().min_w_0().h_full().overflow_y_scroll().pl_4().pr_1()
-                .child(v_flex().gap_3().child(heading(items[current].0)).child(body)),
+                .child(v_flex().gap_3().child(heading(tr(items[current].0))).child(body)),
         )
         .into_any_element()
 }
@@ -106,7 +108,7 @@ pub fn pick_file<T: 'static>(cx: &mut Context<T>, then: impl FnOnce(&mut T, Path
 
 /// Shows what is wrong, below the dialog, which stays open.
 pub fn reject(msg: String, window: &mut Window, cx: &mut App) -> bool {
-    window.push_notification(Notification::error(msg).title("Revisá los datos").placement(Anchor::BottomRight), cx);
+    window.push_notification(Notification::error(msg).title(tr("Revisá los datos")).placement(Anchor::BottomRight), cx);
     false
 }
 
@@ -130,7 +132,7 @@ impl Hardware {
         }
         let resolution = c.resolution.clone().unwrap_or_else(|| "1024x768".into());
         Self {
-            name: cx.new(|cx| InputState::new(window, cx).default_value(c.name.clone()).placeholder("Nombre de la máquina")),
+            name: cx.new(|cx| InputState::new(window, cx).default_value(c.name.clone()).placeholder(tr("Nombre de la máquina"))),
             memory,
             cpus,
             resolution: cx.new(|cx| InputState::new(window, cx).default_value(resolution).placeholder("1024x768")),
@@ -164,7 +166,7 @@ impl Hardware {
     }
 
     pub fn name_row(&self) -> Div {
-        row("Nombre", Input::new(&self.name).small())
+        row(tr("Nombre"), Input::new(&self.name).small())
     }
 
     fn slider_row(&self, label: &'static str, state: &Entity<SliderState>, value: String) -> Div {
@@ -183,26 +185,26 @@ impl Hardware {
         let cpus = self.cpus.read(cx).value().end().round() as u64;
         let free = host_memory_mib().1;
         let memory = if mem > free {
-            format!("Ahora hay {} libres en esta PC: con esta memoria puede no arrancar.", human_bytes(free << 20))
+            trf!("Ahora hay {} libres en esta PC: con esta memoria puede no arrancar.", human_bytes(free << 20))
         } else {
-            format!("Ahora hay {} libres en esta PC.", human_bytes(free << 20))
+            trf!("Ahora hay {} libres en esta PC.", human_bytes(free << 20))
         };
         v_flex()
             .gap_3()
-            .child(self.slider_row("Memoria", &self.memory, format!("{mem} MiB")))
+            .child(self.slider_row(tr("Memoria"), &self.memory, format!("{mem} MiB")))
             .child(help(memory, cx))
-            .child(self.slider_row("Procesadores", &self.cpus, cpus.to_string()))
+            .child(self.slider_row(tr("Procesadores"), &self.cpus, cpus.to_string()))
     }
 
     pub fn resolution_row(&self) -> Div {
         let input = self.resolution.clone();
-        let presets = Button::new("presets").label("Elegir").small().dropdown_caret(true).dropdown_menu(move |mut menu, _w, _cx| {
+        let presets = Button::new("presets").label(tr("Elegir")).small().dropdown_caret(true).dropdown_menu(move |mut menu, _w, _cx| {
             for r in RESOLUTIONS {
                 let input = input.clone();
                 menu = menu.item(PopupMenuItem::new(r).on_click(move |_, window, cx| input.update(cx, |i, cx| i.set_value(r, window, cx))));
             }
             menu
         });
-        row("Resolución", h_flex().gap_2().child(div().flex_1().child(Input::new(&self.resolution).small())).child(presets))
+        row(tr("Resolución"), h_flex().gap_2().child(div().flex_1().child(Input::new(&self.resolution).small())).child(presets))
     }
 }

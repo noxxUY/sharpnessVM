@@ -1,5 +1,6 @@
 //! Brand assets, themes and the saw mark (the source of the assets is `docs/brand`).
 
+use i18n::app::tr;
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -34,112 +35,41 @@ pub struct Palette {
     danger: u32,
 }
 
+/// Black and white: the only color is the red of errors and of what cannot be undone.
 const LIGHT: Palette = Palette {
     dark: false,
     background: 0xFFFFFF,
-    panel: 0xF6F7F7,
-    hover: 0xECEEEE,
-    line: 0xDCDFDF,
-    field: 0x868C8C,
-    text: 0x1A1D1D,
-    muted: 0x5B6262,
-    accent: 0x1F2424,
-    accent_hover: 0x3A4141,
+    panel: 0xF6F6F6,
+    hover: 0xEBEBEB,
+    line: 0xDADADA,
+    field: 0x868686,
+    text: 0x000000,
+    muted: 0x5C5C5C,
+    accent: 0x000000,
+    accent_hover: 0x333333,
     on_accent: 0xFFFFFF,
-    selected: 0xE1E5E5,
-    on: 0x0B7A53,
-    warning: 0x8A5A00,
+    selected: 0xE0E0E0,
+    on: 0x000000,
+    warning: 0x000000,
     danger: 0xC0322B,
 };
 
 const DARK: Palette = Palette {
     dark: true,
-    background: 0x1B1D1F,
-    panel: 0x232628,
-    hover: 0x2E3235,
-    line: 0x363B3F,
-    field: 0x7B858C,
-    text: 0xECEFF1,
-    muted: 0xA9B1B6,
-    accent: 0xECEFF1,
-    accent_hover: 0xFFFFFF,
-    on_accent: 0x1B1D1F,
-    selected: 0x3A4044,
-    on: 0x5FD39A,
-    warning: 0xF2C14E,
+    background: 0x000000,
+    panel: 0x0F0F0F,
+    hover: 0x1F1F1F,
+    line: 0x2E2E2E,
+    field: 0x7A7A7A,
+    text: 0xFFFFFF,
+    muted: 0xA6A6A6,
+    accent: 0xFFFFFF,
+    accent_hover: 0xD9D9D9,
+    on_accent: 0x000000,
+    selected: 0x333333,
+    on: 0xFFFFFF,
+    warning: 0xFFFFFF,
     danger: 0xF0857D,
-};
-
-const FOREST: Palette = Palette {
-    dark: true,
-    background: 0x0A1F1A,
-    panel: 0x0F2A23,
-    hover: 0x163A31,
-    line: 0x1D463B,
-    field: 0x5E8A7C,
-    text: 0xEEF7F2,
-    muted: 0x9DBDB0,
-    accent: 0xC4F7D2,
-    accent_hover: 0xDDFBE5,
-    on_accent: 0x0A1F1A,
-    selected: 0x00513F,
-    on: 0xC4F7D2,
-    warning: 0xF2C14E,
-    danger: 0xF59A92,
-};
-
-const MINT: Palette = Palette {
-    dark: false,
-    background: 0xF4FBF6,
-    panel: 0xE6F5EA,
-    hover: 0xD8EEDF,
-    line: 0xC2DFCC,
-    field: 0x5F8A74,
-    text: 0x0A1F1A,
-    muted: 0x45655A,
-    accent: 0x00513F,
-    accent_hover: 0x0B6B54,
-    on_accent: 0xFFFFFF,
-    selected: 0xC4F7D2,
-    on: 0x00704F,
-    warning: 0x805200,
-    danger: 0xB3261E,
-};
-
-const OCEAN: Palette = Palette {
-    dark: true,
-    background: 0x0E1824,
-    panel: 0x142131,
-    hover: 0x1D2E43,
-    line: 0x27394F,
-    field: 0x66809C,
-    text: 0xEAF1F8,
-    muted: 0x9DB1C6,
-    accent: 0x8CC4FF,
-    accent_hover: 0xB0D7FF,
-    on_accent: 0x0E1824,
-    selected: 0x1B426B,
-    on: 0x6FDBA8,
-    warning: 0xF2C14E,
-    danger: 0xF59A92,
-};
-
-const PLUM: Palette = Palette {
-    dark: true,
-    background: 0x1C1420,
-    panel: 0x261B2B,
-    hover: 0x34253B,
-    line: 0x412F49,
-    field: 0x8B7396,
-    text: 0xF5EEF7,
-    muted: 0xBBA8C3,
-    accent: 0xE9B8F5,
-    accent_hover: 0xF4D5FB,
-    on_accent: 0x1C1420,
-    selected: 0x56306A,
-    on: 0x7FDDAE,
-    warning: 0xF2C14E,
-    danger: 0xF59A92,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -148,32 +78,20 @@ pub enum ThemeChoice {
     System,
     Light,
     Dark,
-    Forest,
-    Mint,
-    Ocean,
-    Plum,
 }
 
 impl ThemeChoice {
-    pub const ALL: [ThemeChoice; 7] = [
+    pub const ALL: [ThemeChoice; 3] = [
         ThemeChoice::System,
         ThemeChoice::Light,
         ThemeChoice::Dark,
-        ThemeChoice::Forest,
-        ThemeChoice::Mint,
-        ThemeChoice::Ocean,
-        ThemeChoice::Plum,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            ThemeChoice::System => "Como Windows",
-            ThemeChoice::Light => "Claro",
-            ThemeChoice::Dark => "Oscuro",
-            ThemeChoice::Forest => "Bosque",
-            ThemeChoice::Mint => "Menta",
-            ThemeChoice::Ocean => "Océano",
-            ThemeChoice::Plum => "Ciruela",
+            ThemeChoice::System => tr("Como Windows"),
+            ThemeChoice::Light => tr("Claro"),
+            ThemeChoice::Dark => tr("Oscuro"),
         }
     }
 
@@ -183,10 +101,6 @@ impl ThemeChoice {
             ThemeChoice::System => "system",
             ThemeChoice::Light => "light",
             ThemeChoice::Dark => "dark",
-            ThemeChoice::Forest => "forest",
-            ThemeChoice::Mint => "mint",
-            ThemeChoice::Ocean => "ocean",
-            ThemeChoice::Plum => "plum",
         }
     }
 
@@ -199,10 +113,6 @@ impl ThemeChoice {
             ThemeChoice::System if system_dark => DARK,
             ThemeChoice::System | ThemeChoice::Light => LIGHT,
             ThemeChoice::Dark => DARK,
-            ThemeChoice::Forest => FOREST,
-            ThemeChoice::Mint => MINT,
-            ThemeChoice::Ocean => OCEAN,
-            ThemeChoice::Plum => PLUM,
         }
     }
 }
@@ -466,6 +376,6 @@ mod tests {
         for t in ThemeChoice::ALL {
             assert_eq!(ThemeChoice::from_key(&format!("{}\n", t.key())), Some(t));
         }
-        assert_eq!(ThemeChoice::from_key("otro"), None);
+        assert_eq!(ThemeChoice::from_key("forest"), None);
     }
 }

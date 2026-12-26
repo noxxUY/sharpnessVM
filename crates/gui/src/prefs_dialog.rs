@@ -1,8 +1,11 @@
 //! The "Preferencias" dialog: look, windows, this PC, keyboard, about.
 
+use i18n::Lang;
+use i18n::{app::tr, trf};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, Styled, Window, div, px, svg};
 use gpui_component::button::Button;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::kbd::Kbd;
 use gpui_component::radio::Radio;
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
@@ -75,21 +78,39 @@ impl PrefsView {
                 }))
         };
         let tiles: Vec<_> = ThemeChoice::ALL.into_iter().map(tile).collect();
-        v_flex().gap_3().child(note("«Como Windows» cambia solo entre claro y oscuro cuando cambia Windows.", cx)).child(h_flex().flex_wrap().gap_3().children(tiles)).into_any_element()
+        v_flex().gap_3().child(note(tr("«Como Windows» cambia solo entre claro y oscuro cuando cambia Windows."), cx)).child(h_flex().flex_wrap().gap_3().children(tiles))
+            .child(div().pt_2().child(row(tr("Idioma"), h_flex().child(self.language(cx)))))
+            .child(help(tr("También es el idioma de la BIOS de las máquinas, salvo que elijas otro en la suya."), cx))
+            .into_any_element()
+    }
+
+    fn language(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = prefs::get(cx).language;
+        let name = |l: Option<Lang>| l.map_or(tr("Como Windows"), Lang::name);
+        Button::new("language").label(name(current)).small().dropdown_caret(true).dropdown_menu(move |mut menu, _w, _cx| {
+            for l in [None].into_iter().chain(Lang::ALL.map(Some)) {
+                menu = menu.item(PopupMenuItem::new(name(l)).checked(l == current).on_click(move |_, _w, cx| {
+                    prefs::set(cx, |p| p.language = l);
+                    i18n::set(l.unwrap_or_else(library::language::of_windows));
+                    cx.refresh_windows();
+                }));
+            }
+            menu
+        })
     }
 
     fn windows(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = prefs::get(cx).on_close;
         v_flex()
             .gap_3()
-            .child(div().text_sm().child("Al cerrar una ventana con máquinas encendidas"))
+            .child(div().text_sm().child(tr("Al cerrar una ventana con máquinas encendidas")))
             .children(OnClose::ALL.map(|c| {
                 Radio::new(c.label()).label(c.label()).checked(c == current).on_click(cx.listener(move |_, _, _w, cx| {
                     prefs::set(cx, |p| p.on_close = c);
                     cx.notify();
                 }))
             }))
-            .child(note("Una máquina que sigue encendida se vuelve a ver con «Mostrar» o desde el ícono junto al reloj.", cx))
+            .child(note(tr("Una máquina que sigue encendida se vuelve a ver con «Mostrar» o desde el ícono junto al reloj."), cx))
             .into_any_element()
     }
 
@@ -97,31 +118,31 @@ impl PrefsView {
         let m = self.manager.read(cx);
         let root = m.lib.root().display().to_string();
         let whp = m.no_hypervisor.clone();
-        let ready = if whp.is_none() { "Activado" } else { "No está activado" };
+        let ready = if whp.is_none() { tr("Activado") } else { tr("No está activado") };
         v_flex()
             .gap_3()
             .child(row(
-                "Hypervisor",
+                tr("Hypervisor"),
                 h_flex()
                     .gap_2()
                     .items_center()
                     .child(div().flex_1().child(ready))
-                    .child(Button::new("whp-check").label("Comprobar").small().on_click(cx.listener(|this, _, _w, cx| {
+                    .child(Button::new("whp-check").label(tr("Comprobar")).small().on_click(cx.listener(|this, _, _w, cx| {
                         this.manager.update(cx, |m, cx| m.check_hypervisor(cx));
                         cx.notify();
                     }))),
             ))
-            .child(help("Windows Hypervisor Platform, la parte de Windows que ejecuta las máquinas.", cx))
+            .child(help(tr("Windows Hypervisor Platform, la parte de Windows que ejecuta las máquinas."), cx))
             .child(row(
-                "Máquinas",
-                h_flex().gap_2().items_center().child(div().flex_1().min_w_0().truncate().child(root)).child(Button::new("root-open").label("Abrir").small().on_click(cx.listener(
+                tr("Máquinas"),
+                h_flex().gap_2().items_center().child(div().flex_1().min_w_0().truncate().child(root)).child(Button::new("root-open").label(tr("Abrir")).small().on_click(cx.listener(
                     |this, _, _w, cx| {
                         let dir = this.manager.read(cx).lib.root().to_path_buf();
                         cx.open_with_system(&dir);
                     },
                 ))),
             ))
-            .child(help("Cada máquina es una carpeta con su configuración, sus discos y sus snapshots.", cx))
+            .child(help(tr("Cada máquina es una carpeta con su configuración, sus discos y sus snapshots."), cx))
             .into_any_element()
     }
 
@@ -132,17 +153,17 @@ impl PrefsView {
                     .gap_3()
                     .items_center()
                     .text_sm()
-                    .child(h_flex().w(px(116.0)).flex_none().gap_1().children(keys.iter().map(|k| Kbd::label(*k))))
-                    .child(div().flex_1().min_w_0().child(*what))
+                    .child(h_flex().w(px(116.0)).flex_none().gap_1().children(keys.iter().map(|k| Kbd::label(tr(k)))))
+                    .child(div().flex_1().min_w_0().child(tr(what)))
             }))
         };
         v_flex()
             .gap_3()
-            .child(note("En la lista de máquinas", cx))
+            .child(note(tr("En la lista de máquinas"), cx))
             .child(list(&LIST_KEYS))
-            .child(note("En la ventana de una máquina", cx))
+            .child(note(tr("En la ventana de una máquina"), cx))
             .child(list(&VM_KEYS))
-            .child(note("Mientras la máquina tiene el teclado, Alt+Tab y la tecla Windows van para ella. Ctrl+Alt+Supr se manda desde el botón del teclado.", cx))
+            .child(note(tr("Mientras la máquina tiene el teclado, Alt+Tab y la tecla Windows van para ella. Ctrl+Alt+Supr se manda desde el botón del teclado."), cx))
             .into_any_element()
     }
 
@@ -151,8 +172,8 @@ impl PrefsView {
             .gap_3()
             .text_sm()
             .child(svg().path("brand/logo.svg").w(px(188.0)).h(px(22.0)).text_color(cx.theme().foreground))
-            .child(format!("Versión {}", env!("CARGO_PKG_VERSION")))
-            .child("Máquinas virtuales para Windows 11, escritas en Rust, sobre Windows Hypervisor Platform.")
+            .child(trf!("Versión {}", env!("CARGO_PKG_VERSION")))
+            .child(tr("Máquinas virtuales para Windows 11, escritas en Rust, sobre Windows Hypervisor Platform."))
             .into_any_element()
     }
 }
@@ -186,6 +207,6 @@ impl Manager {
     pub fn open_prefs(&mut self, section: usize, window: &mut Window, cx: &mut Context<Self>) {
         let manager = cx.entity();
         let view = cx.new(|_| PrefsView { manager, section });
-        window.open_dialog(cx, move |dialog, _w, _cx| dialog.title("Preferencias").w(px(640.0)).margin_top(px(16.0)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _w, _cx| dialog.title(tr("Preferencias")).w(px(640.0)).margin_top(px(16.0)).child(view.clone()));
     }
 }

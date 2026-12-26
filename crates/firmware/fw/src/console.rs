@@ -5,7 +5,16 @@ use core::fmt;
 const COM1: u16 = 0x3F8;
 const DEBUGCON: u16 = 0x402;
 
+/// The port may be turned off in the setup: its registers read as 0xFF then.
+static PRESENT: Global<bool> = Global::new(false);
+
+pub fn present() -> bool {
+    *PRESENT.get()
+}
+
 pub fn init() {
+    outb(COM1 + 7, 0x5A); // scratch register
+    *PRESENT.get() = inb(COM1 + 7) == 0x5A;
     outb(COM1 + 1, 0x00); // no interrupts
     outb(COM1 + 3, 0x80); // DLAB
     outb(COM1, 0x01); // 115200 baud
@@ -17,6 +26,9 @@ pub fn init() {
 
 pub fn putc(b: u8) {
     outb(DEBUGCON, b);
+    if !present() {
+        return;
+    }
     // Bounded wait for THRE so a VMM that does not model LSR cannot hang us.
     for _ in 0..20_000 {
         if inb(COM1 + 5) & 0x20 != 0 {
@@ -41,7 +53,7 @@ pub fn try_getc() -> Option<u8> {
     if let Some(b) = PUSHBACK.get().take() {
         return Some(b);
     }
-    if inb(COM1 + 5) & 0x01 != 0 { Some(inb(COM1)) } else { None }
+    if present() && inb(COM1 + 5) & 0x01 != 0 { Some(inb(COM1)) } else { None }
 }
 
 /// True if a byte is waiting (without consuming it).
@@ -49,7 +61,7 @@ pub fn key_pending() -> bool {
     if PUSHBACK.get().is_some() {
         return true;
     }
-    if inb(COM1 + 5) & 0x01 != 0 {
+    if present() && inb(COM1 + 5) & 0x01 != 0 {
         *PUSHBACK.get() = Some(inb(COM1));
         return true;
     }
