@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use devices::mem::{GuestMemoryAccess, GuestMemoryExt};
 use devices::virtio::QueueNotifier;
@@ -80,6 +80,7 @@ struct Worker {
     /// (resource, width, height) shown on the screen.
     scanout: Option<(u32, u32, u32)>,
     dirty: bool,
+    last_show: Option<Instant>,
     frames_in_flight: usize,
     frame_tag: u64,
     cursor: CursorState,
@@ -118,6 +119,7 @@ pub fn run(s: Setup, rx: Receiver<Msg>, info_tx: SyncSender<WorkerInfo>) {
         resources: HashMap::new(),
         scanout: None,
         dirty: false,
+        last_show: None,
         frames_in_flight: 0,
         frame_tag: 0,
         cursor: CursorState::default(),
@@ -170,6 +172,8 @@ impl Worker {
                     }
                     other => other.map_err(|_| RecvTimeoutError::Disconnected),
                 }
+            } else if self.dirty {
+                rx.recv_timeout(self.show_wait())
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
@@ -204,7 +208,18 @@ impl Worker {
     }
 
     fn busy(&self) -> bool {
-        !self.fenced.is_empty() || self.frames_in_flight > 0 || self.dirty || self.cursor.dirty || self.cursor.tag != 0
+        !self.fenced.is_empty()
+            || self.frames_in_flight > 0
+            || (self.dirty && self.show_wait().is_zero())
+            || self.cursor.dirty
+            || self.cursor.tag != 0
+    }
+
+    fn show_wait(&self) -> Duration {
+        if self.s.screen.watched() {
+            return Duration::ZERO;
+        }
+        self.last_show.map_or(Duration::ZERO, |last| Duration::from_millis(200).saturating_sub(last.elapsed()))
     }
 
     fn reset(&mut self) {
@@ -215,6 +230,7 @@ impl Worker {
         self.resources.clear();
         self.scanout = None;
         self.dirty = false;
+        self.last_show = None;
         self.frames_in_flight = 0;
         self.cursor = CursorState::default();
         self.fenced.clear();
@@ -259,10 +275,15 @@ impl Worker {
 
     fn refresh_screen(&mut self) {
         let screen = self.s.screen.clone();
+        let show = self.show_wait().is_zero();
         match &mut self.backend {
             Backend::Soft(soft) => {
-                if let (true, Some((res, w, h))) = (std::mem::take(&mut self.dirty), self.scanout) {
-                    screen.publish(w, h, |out| soft.read(res, w, h, out));
+                if self.dirty && show {
+                    self.dirty = false;
+                    if let Some((res, w, h)) = self.scanout {
+                        screen.publish(w, h, |out| soft.read(res, w, h, out));
+                        self.last_show = Some(Instant::now());
+                    }
                 }
                 if std::mem::take(&mut self.cursor.dirty) {
                     let (w, h) = self.cursor.size;
@@ -299,12 +320,13 @@ impl Worker {
                         self.cursor.dirty = false; // not a matter of waiting for a free slot
                     }
                 }
-                if let (true, Some((res, w, h))) = (self.dirty && self.frames_in_flight < READBACKS, self.scanout) {
+                if let (true, Some((res, w, h))) = (self.dirty && show && self.frames_in_flight < READBACKS, self.scanout) {
                     self.frame_tag += 1;
                     match r.readback_start(res, w, h, self.frame_tag) {
                         Ok(()) => {
                             self.frames_in_flight += 1;
                             self.dirty = false;
+                            self.last_show = Some(Instant::now());
                         }
                         Err(e) if self.frames_in_flight == 0 && self.cursor.tag == 0 => {
                             log::warn!("virtio-gpu: cannot show resource {res}: {e}");
@@ -482,6 +504,7 @@ impl Worker {
                 if res == 0 {
                     self.scanout = None;
                     self.dirty = false;
+                    self.last_show = None;
                     self.s.screen.blank();
                     return ok();
                 }
@@ -495,6 +518,7 @@ impl Worker {
                 }
                 self.scanout = Some((res, w, h));
                 self.dirty = true;
+                self.last_show = None;
                 ok()
             }
             proto::CMD_RESOURCE_FLUSH => {

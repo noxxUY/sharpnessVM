@@ -153,6 +153,67 @@ fn bad_requests_get_errors() {
     }
 }
 
+fn start_one_pixel_scanout(r: &Rig) {
+    assert_eq!(r.send(0, CMD_RESOURCE_CREATE_2D, &[1, 67, 1, 1]).0, RESP_OK_NODATA);
+    r.mem.write_bytes(0x20000, &[0, 0, 0, 255]).unwrap();
+    assert_eq!(r.send(0, CMD_RESOURCE_ATTACH_BACKING, &[1, 1, 0x20000, 0, 4, 0]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_TRANSFER_TO_HOST_2D, &[0, 0, 1, 1, 0, 0, 1, 0]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_SET_SCANOUT, &[0, 0, 1, 1, 0, 1]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_RESOURCE_FLUSH, &[0, 0, 1, 1, 1, 0]).0, RESP_OK_NODATA);
+    r.wait("initial scanout", |s| s.scanout().is_some());
+}
+
+fn flush_one_pixel(r: &Rig, value: u8) {
+    r.mem.write_bytes(0x20000, &[value, 0, 0, 255]).unwrap();
+    assert_eq!(r.send(0, CMD_TRANSFER_TO_HOST_2D, &[0, 0, 1, 1, 0, 0, 1, 0]).0, RESP_OK_NODATA);
+    assert_eq!(r.send(0, CMD_RESOURCE_FLUSH, &[0, 0, 1, 1, 1, 0]).0, RESP_OK_NODATA);
+}
+
+#[test]
+fn hidden_scanout_flushes_are_coalesced_and_the_last_frame_arrives() {
+    let r = Rig::new();
+    start_one_pixel_scanout(&r);
+    let before = r.screen.frame().unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    for value in 1..=50 {
+        flush_one_pixel(&r, value);
+    }
+    let after = r.screen.frame().unwrap();
+    assert!(after.saturating_sub(before) <= 2, "published {} frames during an unwatched burst", after - before);
+    r.wait("the final hidden frame is published", |s| {
+        let Some(scan) = s.scanout() else { return false };
+        let mut out = Vec::new();
+        scan.copy_packed(&mut out) && out[2] == 50
+    });
+}
+
+#[test]
+fn watched_scanout_publishes_flushes_promptly() {
+    let r = Rig::new();
+    start_one_pixel_scanout(&r);
+    let screen = r.screen.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread_stop = stop.clone();
+    let watcher = std::thread::spawn(move || {
+        while !thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            screen.frame();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    for value in 1..=10 {
+        let started = Instant::now();
+        flush_one_pixel(&r, value);
+        r.wait("watched flush is published", |s| {
+            let Some(scan) = s.scanout() else { return false };
+            let mut out = Vec::new();
+            scan.copy_packed(&mut out) && out[2] == value
+        });
+        assert!(started.elapsed() < Duration::from_millis(250), "watched flush took {:?}", started.elapsed());
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    watcher.join().unwrap();
+}
+
 #[test]
 fn chains_from_before_a_reset_are_dropped() {
     let mut r = Rig::new();

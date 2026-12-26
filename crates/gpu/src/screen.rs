@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use devices::display::{Cursor, Display, DisplayMode, FbMemory, PixelFormat, Scanout};
 
@@ -27,6 +28,8 @@ pub struct Screen {
     /// Mode changes on our side; added to the boot display's own counter.
     generation: AtomicU64,
     frame: AtomicU64,
+    created: Instant,
+    asked: AtomicU64,
 }
 
 const POOL_MAX: usize = 4;
@@ -34,7 +37,14 @@ const POOL_MAX: usize = 4;
 impl Screen {
     pub fn new(boot: Arc<dyn Display>) -> Self {
         let inner = Inner { source: Source::Boot, cursor: None, accelerator: None, pool: Vec::new() };
-        Self { boot, inner: Mutex::new(inner), generation: AtomicU64::new(0), frame: AtomicU64::new(0) }
+        Self {
+            boot,
+            inner: Mutex::new(inner),
+            generation: AtomicU64::new(0),
+            frame: AtomicU64::new(0),
+            created: Instant::now(),
+            asked: AtomicU64::new(0),
+        }
     }
 
     pub fn set_accelerator(&self, a: Option<String>) {
@@ -99,6 +109,15 @@ impl Screen {
         });
         f(c);
     }
+
+    pub fn watched(&self) -> bool {
+        let asked = self.asked.load(Ordering::Relaxed);
+        if asked == 0 {
+            return false;
+        }
+        let now = self.created.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
+        now.saturating_sub(asked) <= 100
+    }
 }
 
 impl Display for Screen {
@@ -120,7 +139,11 @@ impl Display for Screen {
 
     fn frame(&self) -> Option<u64> {
         let i = self.inner.lock().unwrap();
-        (!matches!(i.source, Source::Boot)).then(|| self.frame.load(Ordering::Acquire))
+        (!matches!(i.source, Source::Boot)).then(|| {
+            let now = self.created.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
+            self.asked.store(now, Ordering::Relaxed);
+            self.frame.load(Ordering::Acquire)
+        })
     }
 
     fn cursor(&self) -> Option<Cursor> {
