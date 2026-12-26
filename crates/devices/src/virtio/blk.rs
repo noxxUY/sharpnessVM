@@ -1,6 +1,7 @@
 //! virtio-blk (device type 2).
 
 use std::sync::Arc;
+use std::{cell::RefCell, thread_local};
 
 use super::queue::{DescChain, Queue};
 use super::{QueueProcessor, VIRTIO_F_RING_INDIRECT_DESC, VIRTIO_F_VERSION_1, VirtioDevice};
@@ -25,6 +26,10 @@ const S_IOERR: u8 = 1;
 const S_UNSUPP: u8 = 2;
 
 const SEG_MAX: u32 = 254;
+const DIRECT_MIN: usize = 64 * 1024;
+const BOUNCE_MAX: usize = 1024 * 1024;
+
+thread_local! { static BOUNCE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
 
 /// Storage behind a virtio-blk device. Positioned I/O so it can be shared across threads.
 pub trait BlockBackend: Send + Sync {
@@ -232,61 +237,24 @@ impl VirtioBlk {
 impl BlkCore {
     fn handle(&self, chain: &DescChain, mem: &dyn GuestMemoryAccess) -> (u8, u32) {
         let descs = &chain.descs;
-        let (Some(first), Some(last)) = (descs.first(), descs.last()) else { return (S_IOERR, 0) };
+        let (Some(first), Some(last)) = (descs.first(), descs.last()) else {
+            return (S_IOERR, 0);
+        };
         if first.write || first.len < 16 || !last.write || last.len < 1 || descs.len() < 2 {
             return (S_IOERR, 0);
         }
-        let (Ok(ty), Ok(sector)) = (mem.read_u32(first.addr), mem.read_u64(first.addr + 8)) else { return (S_IOERR, 0) };
+        let (Ok(ty), Ok(sector)) = (mem.read_u32(first.addr), mem.read_u64(first.addr + 8)) else {
+            return (S_IOERR, 0);
+        };
         let data = &descs[1..descs.len() - 1];
-        let mut offset = sector.saturating_mul(SECTOR);
+        let Some(offset) = sector.checked_mul(SECTOR) else {
+            return finish_status(mem, last, S_IOERR, 0);
+        };
         let mut written = 0u32;
         let status = match ty {
-            T_IN => {
-                let mut st = S_OK;
-                for d in data {
-                    if !d.write || offset + d.len as u64 > self.backend.len() {
-                        st = S_IOERR;
-                        break;
-                    }
-                    match mem.host_ptr(d.addr, d.len as usize) {
-                        Some(p) => {
-                            let dst = unsafe { std::slice::from_raw_parts_mut(p, d.len as usize) };
-                            if self.backend.read_at(offset, dst).is_err() {
-                                st = S_IOERR;
-                                break;
-                            }
-                        }
-                        None => {
-                            st = S_IOERR;
-                            break;
-                        }
-                    }
-                    offset += d.len as u64;
-                    written += d.len;
-                }
-                st
-            }
+            T_IN => transfer(self.backend.as_ref(), mem, data, true, offset, &mut written),
             T_OUT if self.read_only => S_IOERR,
-            T_OUT => {
-                let mut st = S_OK;
-                for d in data {
-                    if d.write || offset + d.len as u64 > self.backend.len() {
-                        st = S_IOERR;
-                        break;
-                    }
-                    let Some(p) = mem.host_ptr(d.addr, d.len as usize) else {
-                        st = S_IOERR;
-                        break;
-                    };
-                    let src = unsafe { std::slice::from_raw_parts(p as *const u8, d.len as usize) };
-                    if self.backend.write_at(offset, src).is_err() {
-                        st = S_IOERR;
-                        break;
-                    }
-                    offset += d.len as u64;
-                }
-                st
-            }
+            T_OUT => transfer(self.backend.as_ref(), mem, data, false, offset, &mut written),
             T_FLUSH => {
                 // Windows refuses to flush a file that is not open for writing.
                 if self.read_only || self.backend.flush().is_ok() {
@@ -309,11 +277,144 @@ impl BlkCore {
             },
             _ => S_UNSUPP,
         };
-        if mem.write_bytes(last.addr, &[status]).is_err() {
-            return (S_IOERR, written);
-        }
-        (status, written + 1)
+        finish_status(mem, last, status, written)
     }
+}
+
+fn finish_status(mem: &dyn GuestMemoryAccess, last: &super::queue::Descriptor, status: u8, written: u32) -> (u8, u32) {
+    if mem.write_bytes(last.addr, &[status]).is_err() {
+        return (S_IOERR, written);
+    }
+    (status, written + 1)
+}
+
+fn transfer(
+    backend: &dyn BlockBackend,
+    mem: &dyn GuestMemoryAccess,
+    descs: &[super::queue::Descriptor],
+    input: bool,
+    mut offset: u64,
+    written: &mut u32,
+) -> u8 {
+    BOUNCE.with(|slot| {
+        let mut bounce = slot.borrow_mut();
+        if bounce.capacity() < BOUNCE_MAX {
+            bounce.reserve_exact(BOUNCE_MAX);
+        }
+        let mut parts: Vec<(u64, usize)> = Vec::new();
+        let mut status = S_OK;
+        let mut i = 0;
+        let flush = |bounce: &mut Vec<u8>, parts: &mut Vec<(u64, usize)>, offset: u64, written: &mut u32| -> bool {
+            if bounce.is_empty() {
+                return true;
+            }
+            let result = if input { backend.read_at(offset, &mut bounce[..]) } else { backend.write_at(offset, &bounce[..]) };
+            if result.is_err() {
+                return false;
+            }
+            if input {
+                let mut start = 0;
+                for &(addr, size) in parts.iter() {
+                    let Some(p) = mem.host_ptr(addr, size) else {
+                        return false;
+                    };
+                    unsafe { std::ptr::copy_nonoverlapping(bounce.as_ptr().add(start), p, size) };
+                    *written = written.saturating_add(size as u32);
+                    start += size;
+                }
+            }
+            bounce.clear();
+            parts.clear();
+            true
+        };
+        while i < descs.len() {
+            let d = descs[i];
+            let good_dir = d.write == input;
+            let end = offset.checked_add(d.len as u64);
+            if !good_dir || end.is_none_or(|end| end > backend.len()) || mem.host_ptr(d.addr, d.len as usize).is_none() {
+                let run_offset = offset - bounce.len() as u64;
+                if !flush(&mut bounce, &mut parts, run_offset, written) {
+                    status = S_IOERR;
+                    break;
+                }
+                status = S_IOERR;
+                break;
+            }
+            let mut count = 1usize;
+            let mut total = d.len as usize;
+            while i + count < descs.len() {
+                let next = descs[i + count];
+                let Some(prev_end) = descs[i + count - 1].addr.checked_add(descs[i + count - 1].len as u64) else {
+                    break;
+                };
+                let Some(next_end) = offset.checked_add(total as u64).and_then(|x| x.checked_add(next.len as u64)) else {
+                    break;
+                };
+                if next.write != input || next.addr != prev_end || next_end > backend.len() {
+                    break;
+                }
+                let Some(new_total) = total.checked_add(next.len as usize) else {
+                    break;
+                };
+                if mem.host_ptr(d.addr, new_total).is_none() {
+                    break;
+                }
+                total = new_total;
+                count += 1;
+            }
+            let is_only_segment = i == 0 && count == descs.len();
+            if total >= DIRECT_MIN || (is_only_segment && bounce.is_empty()) {
+                let run_offset = offset - bounce.len() as u64;
+                if !flush(&mut bounce, &mut parts, run_offset, written) {
+                    status = S_IOERR;
+                    break;
+                }
+                let Some(p) = mem.host_ptr(d.addr, total) else {
+                    status = S_IOERR;
+                    break;
+                };
+                let result = if input {
+                    backend.read_at(offset, unsafe { std::slice::from_raw_parts_mut(p, total) })
+                } else {
+                    backend.write_at(offset, unsafe { std::slice::from_raw_parts(p, total) })
+                };
+                if result.is_err() {
+                    status = S_IOERR;
+                    break;
+                }
+                if input {
+                    *written = written.saturating_add(total as u32);
+                }
+                offset += total as u64;
+            } else {
+                if bounce.len() + total > BOUNCE_MAX {
+                    let run_offset = offset - bounce.len() as u64;
+                    if !flush(&mut bounce, &mut parts, run_offset, written) {
+                        status = S_IOERR;
+                        break;
+                    }
+                }
+                let start = bounce.len();
+                bounce.resize(start + total, 0);
+                if input {
+                    parts.push((d.addr, total));
+                } else {
+                    let Some(p) = mem.host_ptr(d.addr, total) else {
+                        status = S_IOERR;
+                        break;
+                    };
+                    unsafe { std::ptr::copy_nonoverlapping(p as *const u8, bounce.as_mut_ptr().add(start), total) };
+                }
+                offset += total as u64;
+            }
+            i += count;
+        }
+        let run_offset = offset - bounce.len() as u64;
+        if status == S_OK && !flush(&mut bounce, &mut parts, run_offset, written) {
+            status = S_IOERR;
+        }
+        status
+    })
 }
 
 impl QueueProcessor for BlkCore {
@@ -379,7 +480,7 @@ impl VirtioDevice for VirtioBlk {
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+mod file_tests {
     use super::*;
 
     fn image(name: &str) -> std::path::PathBuf {
@@ -417,5 +518,130 @@ mod tests {
         drop(readers);
         FileBackend::open(&path, false, 1).unwrap();
         std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::TestMemory;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Backend {
+        bytes: Mutex<Vec<u8>>,
+        calls: AtomicUsize,
+    }
+    impl BlockBackend for Backend {
+        fn len(&self) -> u64 {
+            self.bytes.lock().unwrap().len() as u64
+        }
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            buf.copy_from_slice(&self.bytes.lock().unwrap()[off as usize..off as usize + buf.len()]);
+            Ok(())
+        }
+        fn write_at(&self, off: u64, buf: &[u8]) -> std::io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.bytes.lock().unwrap()[off as usize..off as usize + buf.len()].copy_from_slice(buf);
+            Ok(())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn scattered_pages_are_batched_in_both_directions() {
+        let mem = TestMemory::new(3 * 1024 * 1024);
+        let backend = Arc::new(Backend { bytes: Mutex::new(vec![0; 2 * 1024 * 1024]), calls: AtomicUsize::new(0) });
+        for i in 0..256usize {
+            mem.write_bytes(0x1000 + i as u64 * 8192, &vec![i as u8; 4096]).unwrap();
+        }
+        let descs: Vec<_> =
+            (0..256usize).map(|i| super::super::queue::Descriptor { addr: 0x1000 + i as u64 * 8192, len: 4096, write: false }).collect();
+        let mut written = 0;
+        assert_eq!(transfer(backend.as_ref(), &mem, &descs, false, 0, &mut written), S_OK);
+        assert_eq!(backend.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(&backend.bytes.lock().unwrap()[255 * 4096..256 * 4096], &vec![255; 4096]);
+
+        backend.calls.store(0, Ordering::Relaxed);
+        backend.bytes.lock().unwrap().fill(7);
+        let mut read = 0;
+        assert_eq!(
+            transfer(
+                backend.as_ref(),
+                &mem,
+                &descs.iter().map(|d| super::super::queue::Descriptor { write: true, ..*d }).collect::<Vec<_>>(),
+                true,
+                0,
+                &mut read
+            ),
+            S_OK
+        );
+        assert_eq!(backend.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(read, 256 * 4096);
+        assert!(descs.iter().all(|d| {
+            let mut b = [0];
+            mem.read_bytes(d.addr, &mut b).unwrap();
+            b[0] == 7
+        }));
+    }
+
+    #[test]
+    fn overflowing_sector_is_rejected_before_backend_access() {
+        let mem = TestMemory::new(0x4000);
+        let backend = Arc::new(Backend { bytes: Mutex::new(vec![0; 4096]), calls: AtomicUsize::new(0) });
+        mem.write_u32(0, T_OUT).unwrap();
+        let chain = DescChain {
+            head: 0,
+            descs: vec![
+                super::super::queue::Descriptor { addr: 0, len: 16, write: false },
+                super::super::queue::Descriptor { addr: 0x100, len: 512, write: false },
+                super::super::queue::Descriptor { addr: 0x200, len: 1, write: true },
+            ],
+        };
+        let core = BlkCore { backend: backend.clone(), read_only: false, id: [0; 20] };
+        for sector in [u64::MAX, u64::MAX / SECTOR] {
+            mem.write_bytes(8, &sector.to_le_bytes()).unwrap();
+            assert_eq!(core.handle(&chain, &mem).0, S_IOERR);
+            assert_eq!(backend.calls.load(Ordering::Relaxed), 0);
+            assert_eq!(backend.len(), 4096);
+        }
+    }
+
+    #[test]
+    fn small_run_is_issued_before_a_bad_descriptor() {
+        let mem = TestMemory::new(0x10000);
+        let backend = Arc::new(Backend { bytes: Mutex::new(vec![0; 4096]), calls: AtomicUsize::new(0) });
+        let descs = [
+            super::super::queue::Descriptor { addr: 0x100, len: 512, write: false },
+            super::super::queue::Descriptor { addr: 0x20000, len: 512, write: false },
+        ];
+        let mut written = 0;
+        assert_eq!(transfer(backend.as_ref(), &mem, &descs, false, 0, &mut written), S_IOERR);
+        assert_eq!(backend.calls.load(Ordering::Relaxed), 1);
+        assert!(backend.bytes.lock().unwrap()[..512].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn small_and_large_segments_keep_request_order() {
+        let mem = TestMemory::new(0x30000);
+        let backend = Arc::new(Backend { bytes: Mutex::new(vec![0; 128 * 1024]), calls: AtomicUsize::new(0) });
+        let small = vec![3; 512];
+        mem.write_bytes(0x100, &small).unwrap();
+        mem.write_bytes(0x1000, &vec![9; 64 * 1024]).unwrap();
+        let descs = [
+            super::super::queue::Descriptor { addr: 0x100, len: 512, write: false },
+            super::super::queue::Descriptor { addr: 0x1000, len: 64 * 1024, write: false },
+        ];
+        let mut written = 0;
+        assert_eq!(transfer(backend.as_ref(), &mem, &descs, false, 0, &mut written), S_OK);
+        assert_eq!(backend.calls.load(Ordering::Relaxed), 2);
+        let bytes = backend.bytes.lock().unwrap();
+        assert_eq!(&bytes[..512], &small);
+        assert!(bytes[512..512 + 64 * 1024].iter().all(|&b| b == 9));
     }
 }
