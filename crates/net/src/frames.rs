@@ -44,6 +44,8 @@ pub struct Ipv4View<'a> {
     pub proto: u8,
     pub ttl: u8,
     pub fragment: bool,
+    /// Length of the packet; the frame may be longer.
+    pub total: usize,
     pub payload: &'a [u8],
 }
 
@@ -69,6 +71,7 @@ pub fn parse_ipv4(frame: &[u8]) -> Option<Ipv4View<'_>> {
         proto: ip[9],
         ttl: ip[8],
         fragment: frag & 0x3FFF != 0,
+        total,
         payload: &ip[ihl..total],
     })
 }

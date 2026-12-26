@@ -6,6 +6,9 @@
 //!   moves bytes both ways with smoltcp's windows providing back-pressure.
 //! * UDP (incl. DNS to the virtual resolver) and ICMP echo are NATed by hand.
 //! * DHCP is answered by [`crate::dhcp`].
+//! * With [`UserNetConfig::simulated`] the other side of everything is [`crate::sim`] and [`Outside`] is closed: no
+//!   socket of this PC is ever opened.
+//! * With [`UserNetConfig::record`] what the guest does is reported by [`crate::record`].
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -29,8 +32,14 @@ use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpListe
 use crate::dhcp::{self, DhcpParams};
 use crate::e1000e::{Core, E1000e, RxOutcome};
 use crate::frames::{self, Endpoints, PROTO_ICMP, PROTO_TCP, PROTO_UDP};
-use crate::host;
+use crate::host::{self, Outside};
+use crate::inspect::{Inspector, Item};
+use crate::record::{FlowKey, Log, Reason, Recorder, TcpLog};
+use crate::sim::{self, Service};
 use crate::virtio_net::{FrameBackend, VirtioNet};
+
+const ETHERTYPE_ARP: u16 = 0x0806;
+const ETHERTYPE_IPV6: u16 = 0x86DD;
 
 const TOKEN_WAKER: Token = Token(0);
 const KIND_SHIFT: usize = 56;
@@ -41,6 +50,11 @@ const KIND_FWD: usize = 3;
 const MAX_TCP_CONNS: usize = 1024;
 const MAX_UDP_FLOWS: usize = 512;
 const TCP_BUF: usize = 256 * 1024;
+/// Simulated connections are cheap to make for the guest, so they are smaller, and the quietest gives way to a new one.
+const MAX_SIM_CONNS: usize = 256;
+const SIM_TCP_BUF: usize = 16 * 1024;
+/// How long the guest has to close its side after a simulated service closed.
+const SIM_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 const UDP_IDLE: Duration = Duration::from_secs(60);
 const DNS_IDLE: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -53,6 +67,9 @@ const MAX_PINGS: usize = 16;
 const E1000E_RX_BATCH: usize = 64;
 /// Guest frames accepted while its replies pile up; past this, the rest wait in the guest's ring or are dropped.
 const MAX_BACKLOG: usize = 1024;
+const MAX_BACKLOG_BYTES: usize = 16 << 20;
+/// Largest frame taken from the guest: an IPv4 packet of the maximum size with its Ethernet header.
+const MAX_FRAME: usize = frames::ETH_HDR + 0xFFFF;
 /// Datagrams read per flow before the others, and the guest, get their turn.
 const UDP_BATCH: usize = 64;
 /// Interrupt delays shorter than this are waited for without sleeping (the poll timeout has 1 ms steps).
@@ -84,6 +101,11 @@ pub struct UserNetConfig {
     pub lan_access: bool,
     /// Use this upstream resolver instead of the host's (tests, overrides).
     pub dns_upstream: Option<SocketAddr>,
+    /// Simulated internet, to analyze malware: every name exists and every server answers, but nothing leaves the VM.
+    /// `hostfwd`, `host_access`, `lan_access` and `dns_upstream` have no effect.
+    pub simulated: bool,
+    /// Where to report what the guest does.
+    pub record: Option<Recorder>,
 }
 
 impl Default for UserNetConfig {
@@ -98,6 +120,8 @@ impl Default for UserNetConfig {
             host_access: true,
             lan_access: true,
             dns_upstream: None,
+            simulated: false,
+            record: None,
         }
     }
 }
@@ -114,7 +138,11 @@ fn smol_now() -> SmolInstant {
 // ---------------------------------------------------------------- smoltcp device
 
 struct StackDevice {
+    /// Goes before the others, whatever else is waiting. See [`UserNet::deliver_syn`].
+    first: Option<Vec<u8>>,
     incoming: VecDeque<Vec<u8>>,
+    /// Memory held by `incoming`.
+    incoming_bytes: usize,
     outgoing: VecDeque<Vec<u8>>,
 }
 
@@ -134,14 +162,24 @@ impl TxToken for TxTok<'_> {
         r
     }
 }
+impl StackDevice {
+    fn push(&mut self, frame: Vec<u8>) {
+        self.incoming_bytes += frame.capacity();
+        self.incoming.push_back(frame);
+    }
+}
 impl Device for StackDevice {
     type RxToken<'a> = RxTok;
     type TxToken<'a> = TxTok<'a>;
     fn receive(&mut self, _t: SmolInstant) -> Option<(RxTok, TxTok<'_>)> {
+        if let Some(f) = self.first.take() {
+            return Some((RxTok(f), TxTok(&mut self.outgoing)));
+        }
         if self.outgoing.len() >= OUT_LIMIT {
             return None;
         }
         let f = self.incoming.pop_front()?;
+        self.incoming_bytes -= f.capacity();
         Some((RxTok(f), TxTok(&mut self.outgoing)))
     }
     fn transmit(&mut self, _t: SmolInstant) -> Option<TxTok<'_>> {
@@ -168,10 +206,72 @@ struct TcpKey {
     dport: u16,
 }
 
+impl TcpKey {
+    fn flow(&self) -> FlowKey {
+        FlowKey::v4(PROTO_TCP, self.src, self.sport, self.dst, self.dport)
+    }
+}
+
+/// Who the guest is talking to.
+enum Peer {
+    Host(TcpStream),
+    Simulated(Box<Service>),
+}
+
+/// What is known of a connection that is being recorded or simulated.
+struct Watch {
+    inspector: Inspector,
+    log: Option<TcpLog>,
+}
+
+impl Watch {
+    /// Bytes from the guest.
+    fn sent(&mut self, data: &[u8], now: Instant, log: &Log, service: Option<&mut Service>) {
+        let Self { inspector, log: tcp } = self;
+        if let Some(t) = tcp {
+            t.sent += data.len() as u64;
+        }
+        inspector.feed(data, now, &mut Self::report(tcp, log, service));
+    }
+
+    fn report(tcp: &Option<TcpLog>, log: &Log, mut service: Option<&mut Service>) -> impl FnMut(Item) {
+        move |item| {
+            if let Some(t) = tcp {
+                log.tcp_item(t, &item);
+            }
+            if let Some(s) = &mut service {
+                s.item(&item);
+            }
+        }
+    }
+
+    fn received(&mut self, n: usize) {
+        if let Some(t) = &mut self.log {
+            t.received += n as u64;
+        }
+    }
+
+    fn because(&mut self, reason: Reason) {
+        if let Some(t) = &mut self.log {
+            t.reason.get_or_insert(reason);
+        }
+    }
+
+    fn end(mut self, log: &Log) {
+        self.inspector.finish(&mut Self::report(&self.log, log, None));
+        if let Some(t) = &self.log {
+            log.tcp_close(t);
+        }
+    }
+}
+
 struct TcpConn {
     handle: SocketHandle,
     id: usize,
-    host: TcpStream,
+    peer: Peer,
+    watch: Option<Watch>,
+    /// Last time the guest sent something (simulated connections only).
+    last: Instant,
     started: Instant,
     established: bool,
     host_read_open: bool,
@@ -182,6 +282,29 @@ struct TcpConn {
 }
 
 impl TcpConn {
+    fn new(handle: SocketHandle, id: usize, peer: Peer) -> Self {
+        Self {
+            handle,
+            id,
+            peer,
+            watch: None,
+            last: Instant::now(),
+            started: Instant::now(),
+            established: false,
+            host_read_open: true,
+            host_write_open: true,
+            want_read: true,
+            write_blocked: false,
+            dead: false,
+        }
+    }
+
+    fn because(&mut self, reason: Reason) {
+        if let Some(w) = &mut self.watch {
+            w.because(reason);
+        }
+    }
+
     /// Whether nothing is left to do now that the guest's side is over. What the guest sent before closing may still
     /// wait for a slow host peer.
     fn finished(&self, sock: &tcp::Socket) -> bool {
@@ -224,12 +347,14 @@ struct Forward {
 
 enum Done {
     Connect { key: TcpKey, result: io::Result<StdTcpStream> },
-    Frames(Vec<Vec<u8>>),
+    Pong { key: FlowKey, message: usize, frames: Vec<Vec<u8>> },
 }
 
 /// The user-mode NAT engine. Not thread-safe; owned by one worker thread.
 pub struct UserNet {
     config: UserNetConfig,
+    outside: Outside,
+    log: Log,
     poll: Poll,
     waker: Arc<Waker>,
     iface: Interface,
@@ -257,7 +382,12 @@ impl UserNet {
     pub fn new(config: UserNetConfig) -> io::Result<Self> {
         let poll = Poll::new()?;
         let waker = Arc::new(Waker::new(poll.registry(), TOKEN_WAKER)?);
-        let mut device = StackDevice { incoming: VecDeque::new(), outgoing: VecDeque::new() };
+        let mut device = StackDevice {
+            first: None,
+            incoming: VecDeque::new(),
+            incoming_bytes: 0,
+            outgoing: VecDeque::new(),
+        };
         let mut cfg = Config::new(HardwareAddress::Ethernet(EthernetAddress(config.gateway_mac)));
         cfg.random_seed = 0x5348_4152;
         let mut iface = Interface::new(cfg, &mut device, smol_now());
@@ -267,16 +397,21 @@ impl UserNet {
         let _ = iface.routes_mut().add_default_ipv4_route(config.gateway);
         iface.set_any_ip(true);
 
+        let outside = Outside::new(!config.simulated);
         let mut forwards = Vec::new();
-        for (i, f) in config.hostfwd.iter().enumerate() {
-            let mut listener = TcpListener::bind(f.host)
+        let hostfwd = if config.simulated { &[][..] } else { &config.hostfwd[..] };
+        for (i, f) in hostfwd.iter().enumerate() {
+            let mut listener = outside
+                .listen(f.host)
                 .map_err(|e| io::Error::new(e.kind(), format!("host forward {}: {e}", f.host)))?;
             poll.registry().register(&mut listener, Token((KIND_FWD << KIND_SHIFT) | i), Interest::READABLE)?;
             forwards.push(Forward { listener, guest_port: f.guest_port, ready: true });
         }
         let (done_tx, done_rx) = channel();
         Ok(Self {
+            log: Log::new(config.record.clone()),
             config,
+            outside,
             poll,
             waker,
             iface,
@@ -312,15 +447,18 @@ impl UserNet {
 
     /// Queue an Ethernet frame received from the guest.
     pub fn receive(&mut self, frame: Vec<u8>) {
+        self.log.frame(&frame);
+        if frame.len() > MAX_FRAME {
+            return;
+        }
         self.pending_in.push_back(frame);
     }
 
     /// Next frame for the guest, if any.
     pub fn take_tx(&mut self) -> Option<Vec<u8>> {
-        if let Some(f) = self.out.pop_front() {
-            return Some(f);
-        }
-        self.device.outgoing.pop_front()
+        let f = self.out.pop_front().or_else(|| self.device.outgoing.pop_front())?;
+        self.log.frame(&f);
+        Some(f)
     }
 
     pub fn has_tx(&self) -> bool {
@@ -330,6 +468,11 @@ impl UserNet {
     /// Guest frames accepted but not processed yet (the TCP engine stops while its replies pile up).
     fn backlog(&self) -> usize {
         self.pending_in.len() + self.device.incoming.len()
+    }
+
+    /// Whether the guest has to wait before sending more.
+    fn congested(&self) -> bool {
+        self.backlog() >= MAX_BACKLOG || self.device.incoming_bytes >= MAX_BACKLOG_BYTES
     }
 
     /// Address of the virtual DNS server (guest-visible).
@@ -441,51 +584,56 @@ impl UserNet {
         true
     }
 
-    fn classify(&mut self, frame: Vec<u8>) {
+    fn classify(&mut self, mut frame: Vec<u8>) {
         if frame.len() < frames::ETH_HDR {
             return;
         }
-        if u16::from_be_bytes([frame[12], frame[13]]) != frames::ETHERTYPE_IPV4 {
-            // ARP is answered by smoltcp (proxy ARP via any-IP); anything else is dropped there.
-            self.device.incoming.push_back(frame);
-            return;
+        match u16::from_be_bytes([frame[12], frame[13]]) {
+            frames::ETHERTYPE_IPV4 => {}
+            // Answered by smoltcp (proxy ARP via any-IP).
+            ETHERTYPE_ARP if frame.len() <= 1518 => return self.device.push(frame),
+            ETHERTYPE_IPV6 => {
+                if let Some(key) = FlowKey::v6(&frame[frames::ETH_HDR..]) {
+                    self.log.datagram(key, &[], true);
+                }
+                return;
+            }
+            _ => return,
         }
         let Some(v) = frames::parse_ipv4(&frame) else { return };
+        let other = |log: &mut Log| log.datagram(FlowKey::v4(v.proto, v.src, 0, v.dst, 0), v.payload, true);
         if v.fragment {
-            return;
+            return other(&mut self.log);
         }
         match v.proto {
             PROTO_UDP => {
                 let Some(u) = frames::parse_udp(v.payload) else { return };
                 if u.dst_port == 67 {
-                    let data = u.data.to_vec();
-                    self.handle_dhcp(&data);
+                    let key = FlowKey::v4(PROTO_UDP, v.src, u.src_port, v.dst, 67);
+                    self.log.datagram(key, u.data, false);
+                    self.handle_dhcp(&key, u.data);
                 } else {
-                    let (src, dst) = (v.src, v.dst);
-                    let (sp, dp, data) = (u.src_port, u.dst_port, u.data.to_vec());
-                    self.handle_udp(src, sp, dst, dp, &data);
+                    self.handle_udp(v.src, u.src_port, v.dst, u.dst_port, u.data);
                 }
             }
-            PROTO_ICMP => {
-                let (src, dst, ttl, payload) = (v.src, v.dst, v.ttl, v.payload.to_vec());
-                self.handle_icmp(src, dst, ttl, &payload);
-            }
+            PROTO_ICMP => self.handle_icmp(v.src, v.dst, v.ttl, v.payload),
             PROTO_TCP => {
                 let Some(t) = frames::parse_tcp(v.payload) else { return };
+                let (src, dst, end) = (v.src, v.dst, frames::ETH_HDR + v.total);
+                frame.truncate(end);
                 if t.syn && !t.ack {
-                    let (src, dst, seq, sp, dp) = (v.src, v.dst, t.seq, t.src_port, t.dst_port);
-                    self.handle_syn(frame, src, sp, dst, dp, seq);
+                    self.handle_syn(frame, src, t.src_port, dst, t.dst_port, t.seq);
                 } else {
-                    self.device.incoming.push_back(frame);
+                    self.device.push(frame);
                 }
             }
-            _ => {}
+            _ => other(&mut self.log),
         }
     }
 
     // ------------------------------------------------------------ DHCP
 
-    fn handle_dhcp(&mut self, data: &[u8]) {
+    fn handle_dhcp(&mut self, key: &FlowKey, data: &[u8]) {
         let p = DhcpParams {
             guest_ip: self.config.guest_ip,
             gateway: self.config.gateway,
@@ -498,6 +646,7 @@ impl UserNet {
             None => (Ipv4Addr::BROADCAST, [0xFF; 6]),
         };
         let ep = Endpoints { src_mac: self.config.gateway_mac, dst_mac, src_ip: self.config.gateway, dst_ip };
+        self.log.answer(key, &r.payload);
         let ident = self.ident.fetch_add(1, Ordering::Relaxed);
         let f = frames::udp_frames(&ep, 67, 68, &r.payload, ident);
         self.push_out(f);
@@ -506,22 +655,24 @@ impl UserNet {
     // ------------------------------------------------------------ ICMP
 
     fn handle_icmp(&mut self, src: Ipv4Addr, dst: Ipv4Addr, ttl: u8, p: &[u8]) {
-        if p.len() < 8 || p[0] != 8 || p[1] != 0 {
+        let echo = p.len() >= 8 && p[0] == 8 && p[1] == 0;
+        let id = if echo { u16::from_be_bytes([p[4], p[5]]) } else { 0 };
+        let key = FlowKey::v4(PROTO_ICMP, src, id, dst, 0);
+        let own = dst == self.config.gateway || dst == self.config.dns;
+        let local = own || self.config.simulated;
+        let reachable = self.routable(dst) && (local || self.allowed(dst));
+        self.log.datagram(key, p, !echo || !reachable);
+        if !echo || !reachable {
             return;
         }
         let rest: [u8; 4] = p[4..8].try_into().unwrap();
         let data = p[8..].to_vec();
         let ident = self.ident.fetch_add(1, Ordering::Relaxed);
-        if dst == self.config.gateway || dst == self.config.dns {
+        if local {
             let ep = self.to_guest(src, dst);
+            self.log.answer(&key, p);
             let f = frames::icmp_frame(&ep, 0, 0, rest, &data, ident);
             self.push_out(f);
-            return;
-        }
-        if !self.routable(dst) {
-            return;
-        }
-        if !self.allowed(dst) {
             return;
         }
         if self.pings.fetch_add(1, Ordering::AcqRel) >= MAX_PINGS {
@@ -530,10 +681,11 @@ impl UserNet {
         }
         let ep = self.to_guest(src, dst);
         let (tx, waker, pings) = (self.done_tx.clone(), self.waker.clone(), self.pings.clone());
+        let outside = self.outside.clone();
         let ping = thread::Builder::new().name("ping".into()).spawn(move || {
-            if let host::EchoResult::Reply { data, .. } = host::icmp_echo(dst, &data, ttl, 3000) {
-                let f = frames::icmp_frame(&ep, 0, 0, rest, &data, ident);
-                let _ = tx.send(Done::Frames(f));
+            if let host::EchoResult::Reply { data, .. } = outside.ping(dst, &data, ttl, 3000) {
+                let frames = frames::icmp_frame(&ep, 0, 0, rest, &data, ident);
+                let _ = tx.send(Done::Pong { key, message: data.len() + 8, frames });
                 let _ = waker.wake();
             }
             pings.fetch_sub(1, Ordering::AcqRel);
@@ -555,7 +707,9 @@ impl UserNet {
                 return a;
             }
         }
-        let ip = host::host_dns_servers()
+        let ip = self
+            .outside
+            .dns_servers()
             .into_iter()
             .find(|ip| !self.in_guest_subnet(*ip))
             .unwrap_or(host::FALLBACK_DNS);
@@ -566,12 +720,7 @@ impl UserNet {
 
     /// Whether the settings let the guest reach `dst`, an address outside its own network.
     fn allowed(&self, dst: Ipv4Addr) -> bool {
-        match (self.config.host_access, self.config.lan_access) {
-            (true, true) => true,
-            (false, true) => !host::is_this_pc(dst),
-            (true, false) => !host::is_local_network(dst) || host::is_this_pc(dst),
-            (false, false) => !host::is_local_network(dst) && !host::is_this_pc(dst),
-        }
+        self.outside.allows(dst, self.config.host_access, self.config.lan_access)
     }
 
     /// Real destination for a guest-visible one, or None when it must be dropped.
@@ -589,7 +738,17 @@ impl UserNet {
     }
 
     fn handle_udp(&mut self, src: Ipv4Addr, sport: u16, dst: Ipv4Addr, dport: u16, data: &[u8]) {
+        let flow = FlowKey::v4(PROTO_UDP, src, sport, dst, dport);
         if !self.routable(dst) || dport == 0 {
+            return self.log.datagram(flow, data, true);
+        }
+        if self.config.simulated {
+            self.log.datagram(flow, data, false);
+            if dport == 53
+                && let Some(reply) = sim::dns_reply(data, &mut self.log.names)
+            {
+                self.udp_to_guest(&flow, src, sport, dst, dport, &reply);
+            }
             return;
         }
         let key = UdpKey { src, sport, dst, dport };
@@ -599,12 +758,8 @@ impl UserNet {
             {
                 self.remove_flow(oldest);
             }
-            let Some(up) = self.upstream(dst, dport) else { return };
-            let created = UdpSocket::bind("0.0.0.0:0".parse().unwrap()).and_then(|s| {
-                s.connect(up)?;
-                Ok(s)
-            });
-            let mut sock = match created {
+            let Some(up) = self.upstream(dst, dport) else { return self.log.datagram(flow, data, true) };
+            let mut sock = match self.outside.udp(up) {
                 Ok(s) => s,
                 Err(e) => {
                     log::debug!("net: udp socket for {up}: {e}");
@@ -620,11 +775,20 @@ impl UserNet {
             self.udp_tokens.insert(id, key);
             self.udp.insert(key, UdpFlow { sock, key, last: Instant::now(), idle, want_read: true });
         }
+        self.log.datagram(flow, data, false);
         let f = self.udp.get_mut(&key).unwrap();
         f.last = Instant::now();
         if let Err(e) = f.sock.send(data) {
             log::debug!("net: udp send: {e}");
         }
+    }
+
+    fn udp_to_guest(&mut self, flow: &FlowKey, src: Ipv4Addr, sport: u16, dst: Ipv4Addr, dport: u16, data: &[u8]) {
+        self.log.answer(flow, data);
+        let ep = self.to_guest(src, dst);
+        let ident = self.ident.fetch_add(1, Ordering::Relaxed);
+        let f = frames::udp_frames(&ep, dport, sport, data, ident);
+        self.push_out(f);
     }
 
     fn remove_flow(&mut self, key: UdpKey) {
@@ -666,10 +830,8 @@ impl UserNet {
             }
         }
         for (key, data) in replies {
-            let ep = self.to_guest(key.src, key.dst);
-            let ident = self.ident.fetch_add(1, Ordering::Relaxed);
-            let f = frames::udp_frames(&ep, key.dport, key.sport, &data, ident);
-            self.push_out(f);
+            let flow = FlowKey::v4(PROTO_UDP, key.src, key.sport, key.dst, key.dport);
+            self.udp_to_guest(&flow, key.src, key.sport, key.dst, key.dport, &data);
         }
     }
 
@@ -684,9 +846,11 @@ impl UserNet {
         id
     }
 
-    fn rst_syn(&mut self, src: Ipv4Addr, sport: u16, dst: Ipv4Addr, dport: u16, seq: u32) {
-        let ep = self.to_guest(src, dst);
-        let f = frames::tcp_rst_for_syn(&ep, sport, dport, seq);
+    /// Refuses a connection the guest asked for.
+    fn refuse(&mut self, key: TcpKey, seq: u32, reason: Reason) {
+        self.log.tcp_refused(key.flow(), reason);
+        let ep = self.to_guest(key.src, key.dst);
+        let f = frames::tcp_rst_for_syn(&ep, key.sport, key.dport, seq);
         self.push_out(vec![f]);
     }
 
@@ -697,51 +861,58 @@ impl UserNet {
             if matches!(st, tcp::State::Closed | tcp::State::TimeWait) {
                 self.remove_conn(key);
             } else {
-                self.device.incoming.push_back(frame);
+                self.device.push(frame);
                 return;
             }
         }
         if self.pending.contains_key(&key) {
             return; // SYN retransmission while the host connect is in flight
         }
-        if !self.routable(dst) || dport == 0 || self.conns.len() + self.pending.len() >= MAX_TCP_CONNS {
-            self.rst_syn(src, sport, dst, dport, seq);
-            return;
+        if !self.routable(dst) || dport == 0 {
+            return self.refuse(key, seq, Reason::Blocked);
+        }
+        if self.config.simulated {
+            return self.accept_simulated(key, frame);
+        }
+        if self.conns.len() + self.pending.len() >= MAX_TCP_CONNS {
+            return self.refuse(key, seq, Reason::Limit);
         }
         let Some(up) = self.upstream(dst, dport) else {
-            self.rst_syn(src, sport, dst, dport, seq);
-            return;
+            return self.refuse(key, seq, Reason::Blocked);
         };
         self.pending.insert(key, PendingConnect { frame, seq });
-        let (tx, waker) = (self.done_tx.clone(), self.waker.clone());
+        let (tx, waker, outside) = (self.done_tx.clone(), self.waker.clone(), self.outside.clone());
         let connect = thread::Builder::new().name("connect".into()).spawn(move || {
-            let result = StdTcpStream::connect_timeout(&up, CONNECT_TIMEOUT);
+            let result = outside.connect(up, CONNECT_TIMEOUT);
             let _ = tx.send(Done::Connect { key, result });
             let _ = waker.wake();
         });
         if let Err(e) = connect {
             log::warn!("net: connect to {up}: {e}");
             self.pending.remove(&key);
-            self.rst_syn(src, sport, dst, dport, seq);
+            self.refuse(key, seq, Reason::Failed);
         }
     }
 
     fn drain_done(&mut self) {
         while let Ok(d) = self.done_rx.try_recv() {
             match d {
-                Done::Frames(f) => self.push_out(f),
+                Done::Pong { key, message, frames } => {
+                    self.log.received(&key, message);
+                    self.push_out(frames);
+                }
                 Done::Connect { key, result } => {
                     let Some(p) = self.pending.remove(&key) else { continue };
                     match result {
                         Ok(std_stream) => {
                             if let Err(e) = self.adopt_guest_conn(key, std_stream, p.frame) {
                                 log::debug!("net: adopt {key:?}: {e}");
-                                self.rst_syn(key.src, key.sport, key.dst, key.dport, p.seq);
+                                self.refuse(key, p.seq, Reason::Failed);
                             }
                         }
                         Err(e) => {
                             log::debug!("net: connect for {key:?} failed: {e}");
-                            self.rst_syn(key.src, key.sport, key.dst, key.dport, p.seq);
+                            self.refuse(key, p.seq, Reason::Failed);
                         }
                     }
                 }
@@ -749,10 +920,10 @@ impl UserNet {
         }
     }
 
-    fn new_tcp_socket() -> tcp::Socket<'static> {
+    fn new_tcp_socket(buffer: usize) -> tcp::Socket<'static> {
         let mut s = tcp::Socket::new(
-            tcp::SocketBuffer::new(vec![0; TCP_BUF]),
-            tcp::SocketBuffer::new(vec![0; TCP_BUF]),
+            tcp::SocketBuffer::new(vec![0; buffer]),
+            tcp::SocketBuffer::new(vec![0; buffer]),
         );
         s.set_nagle_enabled(false);
         // The timeout is for a guest that vanished; without keep-alives it would also end idle connections.
@@ -772,35 +943,58 @@ impl UserNet {
             Interest::READABLE | Interest::WRITABLE,
         )?;
         self.tcp_tokens.insert(id, key);
-        self.conns.insert(
-            key,
-            TcpConn {
-                handle,
-                id,
-                host,
-                started: Instant::now(),
-                established: false,
-                host_read_open: true,
-                host_write_open: true,
-                want_read: true,
-                write_blocked: false,
-                dead: false,
-            },
-        );
+        self.conns.insert(key, TcpConn::new(handle, id, Peer::Host(host)));
         Ok(())
     }
 
-    fn adopt_guest_conn(&mut self, key: TcpKey, stream: StdTcpStream, syn: Vec<u8>) -> io::Result<()> {
-        let mut s = Self::new_tcp_socket();
+    /// Adds a socket that waits for the connection `key`.
+    fn listen_for(&mut self, key: &TcpKey, buffer: usize) -> io::Result<SocketHandle> {
+        let mut s = Self::new_tcp_socket(buffer);
         s.listen(IpListenEndpoint { addr: Some(IpAddress::Ipv4(key.dst)), port: key.dport })
             .map_err(|e| io::Error::other(format!("listen: {e}")))?;
-        let handle = self.sockets.add(s);
-        if let Err(e) = self.register_conn(key, handle, stream) {
+        Ok(self.sockets.add(s))
+    }
+
+    /// Gives a SYN to the socket just added for it. It must take it at once: a listener left waiting would take the
+    /// next connection to the same place, which has another entry in our tables.
+    fn deliver_syn(&mut self, handle: SocketHandle, syn: Vec<u8>) -> bool {
+        self.device.first = Some(syn);
+        self.iface.poll_ingress_single(smol_now(), &mut self.device, &mut self.sockets);
+        self.device.first = None;
+        self.sockets.get::<tcp::Socket>(handle).state() == tcp::State::SynReceived
+    }
+
+    fn adopt_guest_conn(&mut self, key: TcpKey, stream: StdTcpStream, syn: Vec<u8>) -> io::Result<()> {
+        let handle = self.listen_for(&key, TCP_BUF)?;
+        let result = if self.deliver_syn(handle, syn) {
+            self.register_conn(key, handle, stream)
+        } else {
+            Err(io::Error::other("malformed SYN"))
+        };
+        if result.is_err() {
             self.sockets.remove(handle);
-            return Err(e);
         }
-        self.device.incoming.push_back(syn);
-        Ok(())
+        result
+    }
+
+    /// The simulated internet takes every connection.
+    fn accept_simulated(&mut self, key: TcpKey, syn: Vec<u8>) {
+        if self.conns.len() >= MAX_SIM_CONNS
+            && let Some(quietest) = self.conns.iter().min_by_key(|(_, c)| c.last).map(|(k, _)| *k)
+        {
+            if let Some(c) = self.conns.get_mut(&quietest) {
+                c.because(Reason::Evicted);
+            }
+            self.remove_conn(quietest);
+        }
+        let Ok(handle) = self.listen_for(&key, SIM_TCP_BUF) else { return };
+        if !self.deliver_syn(handle, syn) {
+            self.sockets.remove(handle);
+            return;
+        }
+        let id = self.alloc_id();
+        let service = Box::new(Service::new(key.dst, key.dport));
+        self.conns.insert(key, TcpConn::new(handle, id, Peer::Simulated(service)));
     }
 
     // ------------------------------------------------------------ TCP: host-initiated forwards
@@ -846,7 +1040,7 @@ impl UserNet {
                 break key;
             }
         };
-        let mut s = Self::new_tcp_socket();
+        let mut s = Self::new_tcp_socket(TCP_BUF);
         let remote = (IpAddress::Ipv4(key.dst), key.dport);
         let local = (IpAddress::Ipv4(key.src), key.sport);
         s.connect(self.iface.context(), remote, local).map_err(|e| io::Error::other(format!("connect: {e}")))?;
@@ -861,21 +1055,39 @@ impl UserNet {
     // ------------------------------------------------------------ TCP pump
 
     fn pump_tcp(&mut self) {
-        let Self { conns, sockets, scratch, .. } = self;
-        for c in conns.values_mut() {
-            Self::pump_conn(c, sockets, scratch);
+        let Self { conns, sockets, scratch, log, .. } = self;
+        let now = Instant::now();
+        for (key, c) in conns {
+            Self::pump_conn(key, c, sockets, scratch, log, now);
         }
     }
 
-    fn pump_conn(c: &mut TcpConn, sockets: &mut SocketSet<'static>, scratch: &mut [u8]) {
+    fn pump_conn(
+        key: &TcpKey,
+        c: &mut TcpConn,
+        sockets: &mut SocketSet<'static>,
+        scratch: &mut [u8],
+        log: &mut Log,
+        now: Instant,
+    ) {
         if c.dead {
             return;
         }
         let sock = sockets.get_mut::<tcp::Socket>(c.handle);
         let state = sock.state();
         if !c.established {
-            if matches!(state, tcp::State::Established | tcp::State::CloseWait) {
+            // With data the connection existed, even if it was also reset since the last look.
+            if matches!(state, tcp::State::Established | tcp::State::CloseWait) || sock.recv_queue() > 0 {
                 c.established = true;
+                let tcp = log.tcp_open(key.flow());
+                if tcp.is_some() || matches!(c.peer, Peer::Simulated(_)) {
+                    let preview = log.recorder().map_or(16, Recorder::preview);
+                    c.watch = Some(Watch { inspector: Inspector::new(preview), log: tcp });
+                }
+            } else if state == tcp::State::Listen {
+                // The guest took its SYN back. The socket must not wait for another one.
+                c.dead = true;
+                return;
             } else if c.started.elapsed() > ESTABLISH_TIMEOUT && state != tcp::State::Closed {
                 sock.abort();
                 c.dead = true;
@@ -883,6 +1095,7 @@ impl UserNet {
             }
         }
         if state == tcp::State::Closed && c.finished(sock) {
+            c.because(Reason::Reset);
             c.dead = true;
             return;
         }
@@ -890,11 +1103,32 @@ impl UserNet {
             return;
         }
 
+        if let Some(w) = &mut c.watch {
+            w.inspector.tick(now, &mut Watch::report(&w.log, log, None));
+        }
+        let host = match &mut c.peer {
+            Peer::Host(host) => host,
+            Peer::Simulated(service) => {
+                if let Some(w) = &mut c.watch
+                    && !Self::pump_simulated(service, w, sock, scratch, log, &mut c.last, now)
+                {
+                    sock.abort();
+                    c.dead = true;
+                }
+                return;
+            }
+        };
+
         // guest -> host
         if c.host_write_open && !c.write_blocked {
             while sock.can_recv() {
-                let r = sock.recv(|buf| match c.host.write(buf) {
-                    Ok(n) => (n, Ok(n)),
+                let r = sock.recv(|buf| match host.write(buf) {
+                    Ok(n) => {
+                        if let Some(w) = &mut c.watch {
+                            w.sent(&buf[..n], now, log, None);
+                        }
+                        (n, Ok(n))
+                    }
                     Err(e) => (0, Err(e)),
                 });
                 match r {
@@ -916,8 +1150,11 @@ impl UserNet {
         }
         // Guest sent FIN and everything it sent has been written: half-close the host side.
         if c.host_write_open && !sock.may_recv() && sock.recv_queue() == 0 {
-            let _ = c.host.shutdown(Shutdown::Write);
+            let _ = host.shutdown(Shutdown::Write);
             c.host_write_open = false;
+            if let Some(w) = &mut c.watch {
+                w.because(if state == tcp::State::Closed { Reason::Reset } else { Reason::Guest });
+            }
         }
 
         // host -> guest
@@ -927,14 +1164,20 @@ impl UserNet {
                 if space == 0 {
                     break;
                 }
-                match c.host.read(&mut scratch[..space]) {
+                match host.read(&mut scratch[..space]) {
                     Ok(0) => {
                         c.host_read_open = false;
+                        if let Some(w) = &mut c.watch {
+                            w.because(Reason::Remote);
+                        }
                         sock.close();
                         break;
                     }
                     Ok(n) => {
                         let _ = sock.send_slice(&scratch[..n]);
+                        if let Some(w) = &mut c.watch {
+                            w.received(n);
+                        }
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         c.want_read = false;
@@ -951,10 +1194,61 @@ impl UserNet {
         }
     }
 
+    /// Moves bytes between the guest and a simulated service. False when the guest does not close its side.
+    fn pump_simulated(
+        s: &mut Service,
+        w: &mut Watch,
+        sock: &mut tcp::Socket<'static>,
+        scratch: &mut [u8],
+        log: &mut Log,
+        last: &mut Instant,
+        now: Instant,
+    ) -> bool {
+        loop {
+            if !s.out.is_empty() {
+                if !sock.may_send() {
+                    s.out.clear();
+                } else if let Ok(n) = sock.send_slice(&s.out) {
+                    s.out.drain(..n);
+                    w.received(n);
+                }
+                if !s.out.is_empty() {
+                    return true; // no more input until the guest reads this
+                }
+            }
+            if s.close && s.closed_at.is_none() {
+                s.closed_at = Some(now);
+                w.because(if s.tls { Reason::TlsNotIntercepted } else { Reason::Remote });
+                sock.close();
+            }
+            let piece = scratch.len().min(sim::PIECE);
+            let n = if sock.can_recv() { sock.recv_slice(&mut scratch[..piece]).unwrap_or(0) } else { 0 };
+            if n == 0 {
+                break;
+            }
+            *last = now;
+            let data = &scratch[..n];
+            s.bytes(data, log, w.log.as_ref());
+            w.sent(data, now, log, Some(s));
+        }
+        if !sock.may_recv() {
+            w.because(if sock.state() == tcp::State::Closed { Reason::Reset } else { Reason::Guest });
+            sock.close();
+        }
+        s.closed_at.is_none_or(|t| now.duration_since(t) < SIM_CLOSE_TIMEOUT)
+    }
+
     fn remove_conn(&mut self, key: TcpKey) {
-        if let Some(mut c) = self.conns.remove(&key) {
-            let _ = self.poll.registry().deregister(&mut c.host);
-            let _ = c.host.shutdown(Shutdown::Both);
+        if let Some(c) = self.conns.remove(&key) {
+            match c.watch {
+                Some(w) => w.end(&self.log),
+                None if !c.established => self.log.tcp_refused(key.flow(), Reason::Abandoned),
+                None => {}
+            }
+            if let Peer::Host(mut host) = c.peer {
+                let _ = self.poll.registry().deregister(&mut host);
+                let _ = host.shutdown(Shutdown::Both);
+            }
             self.tcp_tokens.remove(&c.id);
             self.sockets.remove(c.handle);
         }
@@ -977,6 +1271,7 @@ impl UserNet {
         for k in expired {
             self.remove_flow(k);
         }
+        self.log.expire(now);
     }
 
     /// Number of live TCP connections (tests, diagnostics).
@@ -986,6 +1281,24 @@ impl UserNet {
 
     pub fn udp_flows(&self) -> usize {
         self.udp.len()
+    }
+
+    /// How many times this network asked Windows for something that has to do with a real one (tests, diagnostics).
+    pub fn outside_uses(&self) -> usize {
+        self.outside.used()
+    }
+}
+
+impl Drop for UserNet {
+    /// Reports the end of what was still open.
+    fn drop(&mut self) {
+        for (_, mut c) in self.conns.drain() {
+            c.because(Reason::Stopped);
+            if let Some(w) = c.watch {
+                w.end(&self.log);
+            }
+        }
+        self.log.end_all();
     }
 }
 
@@ -1061,7 +1374,7 @@ pub fn attach(
     let worker = thread::Builder::new().name("sharpnessvm-usernet".into()).spawn(move || {
         while !worker_stop.load(Ordering::Acquire) {
             // As with the e1000e: a guest that sends without taking replies must not grow our queues.
-            if net.backlog() < MAX_BACKLOG {
+            if !net.congested() {
                 let frames = std::mem::take(&mut *queue.frames.lock().unwrap());
                 frames.into_iter().for_each(|f| net.receive(f));
             }
@@ -1110,7 +1423,7 @@ pub fn attach_e1000e(
             card.begin_work();
             // A guest that sends without taking replies must not grow our queues: leave its frames in its ring.
             // The backlog only builds up while replies wait, so sending resumes when the guest takes them.
-            let mut busy = net.backlog() < MAX_BACKLOG && card.with_core(|c| c.transmit(&mut from_guest));
+            let mut busy = !net.congested() && card.with_core(|c| c.transmit(&mut from_guest));
             for f in from_guest.drain(..) {
                 net.receive(f);
             }
@@ -1149,4 +1462,40 @@ pub fn attach_e1000e(
         }
     })?;
     Ok((nic, NetHandle { stop, waker, worker: Some(worker) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_that_wait_have_a_memory_limit() {
+        let cfg = UserNetConfig { simulated: true, ..Default::default() };
+        let ep = Endpoints { src_mac: cfg.mac, dst_mac: cfg.gateway_mac, src_ip: cfg.guest_ip, dst_ip: cfg.gateway };
+        let mut net = UserNet::new(cfg).unwrap();
+        // The guest does not take its replies, so the TCP engine is stopped.
+        net.device.outgoing.extend(vec![Vec::new(); OUT_LIMIT]);
+        // A small segment in a frame of the largest size, ARP that is too long, IPv6, and one frame over the limit.
+        let mut tcp = frames::tcp_rst_for_syn(&ep, 80, 1000, 1);
+        tcp.resize(MAX_FRAME, 0);
+        let typed = |a: u8, b: u8, len: usize| {
+            let mut f = vec![0; len];
+            (f[12], f[13]) = (a, b);
+            f
+        };
+        let mut taken = 0;
+        while !net.congested() {
+            for f in [tcp.clone(), typed(8, 6, 1519), typed(0x86, 0xDD, 60_000), typed(8, 0, MAX_FRAME + 1)] {
+                net.receive(f);
+            }
+            net.process();
+            taken += 1;
+            assert_eq!(net.backlog(), taken, "only TCP waits");
+        }
+        assert!(taken < MAX_BACKLOG && net.device.incoming_bytes <= MAX_BACKLOG_BYTES + MAX_FRAME);
+        // Once the guest reads, everything goes on.
+        while net.take_tx().is_some() {}
+        net.process();
+        assert_eq!((net.backlog(), net.device.incoming_bytes), (0, 0));
+    }
 }

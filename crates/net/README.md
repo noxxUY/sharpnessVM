@@ -23,6 +23,7 @@ CLI: `--net user` (default), `--no-net`, `--hostfwd tcp:127.0.0.1:2222-:22` (rep
 | Port forward | `HostFwd { host, guest_port }`: the host listens, each accepted connection is opened by smoltcp from `10.0.2.2` to `10.0.2.15:guest_port`. |
 | Host access | The guest reaches the host's loopback services through `10.0.2.2` (like QEMU). With `host_access: false` neither that, nor `127.0.0.0/8`, nor the addresses of the PC's own adapters can be reached; port forwards and DNS still work, and so does the rest of the LAN. |
 | LAN access | With `lan_access: false` the guest cannot reach private addresses (RFC 1918, link-local, CGNAT) nor anything this PC reaches without a router. DNS still works: the names are asked by this PC. With both off only the internet is left, which is what the VMs of AI agents get. |
+| Analysis lab | `simulated: true` answers everything without any contact with a real network; `record` reports what the guest does. Off by default. See [docs/lab-network.md](../../docs/lab-network.md). |
 
 The worker thread blocks in `mio` (IOCP/AFD) on host sockets and a waker that the virtio TX path
 fires, with a timeout from `smoltcp::Interface::poll_delay`; idle CPU is ~0.
@@ -33,5 +34,5 @@ fires, with a timeout from `smoltcp::Interface::poll_delay`; idle CPU is ~0.
 - Guest→host IP fragments are dropped (not reassembled); non-DHCP broadcast/multicast is dropped.
 - ICMP to external hosts: only echo; TTL-expired / unreachable replies are not reported (no traceroute),
   a failed ping just times out. Pings go through the Windows ICMP service (can be blocked by firewalls).
-- At most 1024 TCP connections, 512 UDP flows, 16 concurrent pings.
+- At most 1024 TCP connections, 512 UDP flows, 16 concurrent pings, and 16 MiB of guest frames waiting while the guest does not take its replies.
 - virtio-net has no offloads (no TSO/GSO/checksum offload): one Ethernet frame per descriptor chain.

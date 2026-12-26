@@ -4036,6 +4036,8 @@ dependencies = [
  "devices",
  "log",
  "mio",
+ "serde",
+ "serde_json",
  "smoltcp",
  "thiserror",
  "windows 0.101.0",

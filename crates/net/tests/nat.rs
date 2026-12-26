@@ -1,140 +1,16 @@
 //! End-to-end tests of the NAT engine. A second smoltcp stack plays the guest.
 
-use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::*;
 use net::frames::{self, Endpoints};
 use net::{HostFwd, UserNet, UserNetConfig};
-use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
-use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::{dhcpv4, tcp, udp};
-use smoltcp::time::Instant as SI;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint};
 
-struct GDev {
-    rx: VecDeque<Vec<u8>>,
-    tx: VecDeque<Vec<u8>>,
-}
-struct R(Vec<u8>);
-struct T<'a>(&'a mut VecDeque<Vec<u8>>);
-impl RxToken for R {
-    fn consume<X, F: FnOnce(&[u8]) -> X>(self, f: F) -> X {
-        f(&self.0)
-    }
-}
-impl TxToken for T<'_> {
-    fn consume<X, F: FnOnce(&mut [u8]) -> X>(self, n: usize, f: F) -> X {
-        let mut b = vec![0; n];
-        let r = f(&mut b);
-        self.0.push_back(b);
-        r
-    }
-}
-impl Device for GDev {
-    type RxToken<'a> = R;
-    type TxToken<'a> = T<'a>;
-    fn receive(&mut self, _: SI) -> Option<(R, T<'_>)> {
-        let f = self.rx.pop_front()?;
-        Some((R(f), T(&mut self.tx)))
-    }
-    fn transmit(&mut self, _: SI) -> Option<T<'_>> {
-        Some(T(&mut self.tx))
-    }
-    fn capabilities(&self) -> DeviceCapabilities {
-        let mut c = DeviceCapabilities::default();
-        c.medium = Medium::Ethernet;
-        c.max_transmission_unit = 1514;
-        c
-    }
-}
-
-struct Guest {
-    net: UserNet,
-    iface: Interface,
-    dev: GDev,
-    sockets: SocketSet<'static>,
-    t0: Instant,
-}
-
-const GUEST_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
-const GW: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
-
-impl Guest {
-    fn new(cfg: UserNetConfig, configure_ip: bool) -> Self {
-        let mut dev = GDev { rx: VecDeque::new(), tx: VecDeque::new() };
-        let t0 = Instant::now();
-        let mut iface = Interface::new(
-            Config::new(HardwareAddress::Ethernet(EthernetAddress(cfg.mac))),
-            &mut dev,
-            SI::from_millis(0),
-        );
-        if configure_ip {
-            iface.update_ip_addrs(|a| {
-                a.push(IpCidr::new(IpAddress::Ipv4(GUEST_IP), 24)).unwrap();
-            });
-            iface.routes_mut().add_default_ipv4_route(GW).unwrap();
-        }
-        let net = UserNet::new(cfg).unwrap();
-        Guest { net, iface, dev, sockets: SocketSet::new(vec![]), t0 }
-    }
-
-    fn now(&self) -> SI {
-        SI::from_millis(self.t0.elapsed().as_millis() as i64)
-    }
-
-    fn step(&mut self) {
-        let now = self.now();
-        self.iface.poll(now, &mut self.dev, &mut self.sockets);
-        while let Some(f) = self.dev.tx.pop_front() {
-            self.net.receive(f);
-        }
-        self.net.process();
-        self.net.wait(Some(Duration::from_millis(1)));
-        self.net.process();
-        while let Some(f) = self.net.take_tx() {
-            self.dev.rx.push_back(f);
-        }
-    }
-
-    /// Steps until `cond` is true; panics after 10 s.
-    fn run_until(&mut self, what: &str, mut cond: impl FnMut(&mut Guest) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < end {
-            self.step();
-            if cond(self) {
-                return;
-            }
-        }
-        panic!("timed out waiting for: {what}");
-    }
-
-    fn tcp_socket(&mut self) -> SocketHandle {
-        self.sockets.add(tcp::Socket::new(
-            tcp::SocketBuffer::new(vec![0; 64 * 1024]),
-            tcp::SocketBuffer::new(vec![0; 64 * 1024]),
-        ))
-    }
-
-    fn udp_socket(&mut self, port: u16) -> SocketHandle {
-        let mut s = udp::Socket::new(
-            udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; 8192]),
-            udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; 8192]),
-        );
-        s.bind(port).unwrap();
-        self.sockets.add(s)
-    }
-}
-
-fn ep(ip: Ipv4Addr, port: u16) -> IpEndpoint {
-    IpEndpoint::new(IpAddress::Ipv4(ip), port)
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+mod common;
 
 #[test]
 fn dhcp_handshake() {
@@ -310,10 +186,6 @@ fn dns_relay_to_fake_resolver() {
     assert!(d[2] & 0x80 != 0);
     assert_eq!(d.len(), q.len());
     t.join().unwrap();
-}
-
-fn guest_to(cfg: &UserNetConfig, dst: Ipv4Addr) -> Endpoints {
-    Endpoints { src_mac: cfg.mac, dst_mac: cfg.gateway_mac, src_ip: GUEST_IP, dst_ip: dst }
 }
 
 fn wait_frames(net: &mut UserNet, want: usize) -> Vec<Vec<u8>> {
@@ -553,7 +425,7 @@ fn without_host_access_forwards_and_the_internet_still_work() {
 #[test]
 fn without_lan_access_only_the_internet_is_left() {
     let local = net::host::is_local_network;
-    for ip in ["10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.0.1", "169.254.169.254", "100.64.0.1", "198.18.0.1", "127.0.0.1", "0.1.2.3", "240.0.0.1"] {
+    for ip in ["10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.0.1", "169.254.169.254", "100.64.0.1", "198.18.0.1", "127.0.0.1", "0.1.2.3", "192.0.0.192", "240.0.0.1"] {
         assert!(local(ip.parse().unwrap()), "{ip}");
     }
     for ip in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1"] {

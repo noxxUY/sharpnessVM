@@ -1,6 +1,13 @@
-//! Host-side helpers that need Windows APIs: resolver discovery and ICMP echo.
+//! Everything that touches the real network: [`Outside`], the only door to it, and the helpers that need Windows APIs
+//! (resolver discovery, ICMP echo).
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use mio::net::{TcpListener, UdpSocket};
 
 use windows::Win32::NetworkManagement::IpHelper::{
     FIXED_INFO_W2KSP1, GetBestRoute, GetNetworkParams, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IcmpCloseHandle,
@@ -9,6 +16,79 @@ use windows::Win32::NetworkManagement::IpHelper::{
 
 /// Fallback resolver when the host has none configured.
 pub const FALLBACK_DNS: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+
+/// The only way from the NAT to the real network, the LAN and this PC. When closed (simulated internet) every method
+/// refuses before asking Windows for anything. No other file of this crate may open sockets; `tests/lab.rs` checks it.
+#[derive(Clone)]
+pub struct Outside {
+    open: bool,
+    used: Arc<AtomicUsize>,
+}
+
+impl Outside {
+    pub fn new(open: bool) -> Self {
+        Self { open, used: Arc::default() }
+    }
+
+    fn enter(&self) -> io::Result<()> {
+        if !self.open {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the internet of this VM is simulated"));
+        }
+        self.used.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// How many times something was let through.
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    pub fn listen(&self, at: SocketAddr) -> io::Result<TcpListener> {
+        self.enter()?;
+        TcpListener::bind(at)
+    }
+
+    /// Blocking.
+    pub fn connect(&self, to: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+        self.enter()?;
+        TcpStream::connect_timeout(&to, timeout)
+    }
+
+    pub fn udp(&self, to: SocketAddr) -> io::Result<UdpSocket> {
+        self.enter()?;
+        let s = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))?;
+        s.connect(to)?;
+        Ok(s)
+    }
+
+    /// Blocking.
+    pub fn ping(&self, dst: Ipv4Addr, payload: &[u8], ttl: u8, timeout_ms: u32) -> EchoResult {
+        if self.enter().is_err() {
+            return EchoResult::Failed;
+        }
+        icmp_echo(dst, payload, ttl, timeout_ms)
+    }
+
+    pub fn dns_servers(&self) -> Vec<Ipv4Addr> {
+        if self.enter().is_err() {
+            return Vec::new();
+        }
+        host_dns_servers()
+    }
+
+    /// Whether the settings let the guest reach `dst`, an address outside its own network.
+    pub fn allows(&self, dst: Ipv4Addr, host_access: bool, lan_access: bool) -> bool {
+        if self.enter().is_err() {
+            return false;
+        }
+        match (host_access, lan_access) {
+            (true, true) => true,
+            (false, true) => !is_this_pc(dst),
+            (true, false) => !is_local_network(dst) || is_this_pc(dst),
+            (false, false) => !is_local_network(dst) && !is_this_pc(dst),
+        }
+    }
+}
 
 /// IPv4 resolvers configured on the host, first one preferred.
 pub fn host_dns_servers() -> Vec<Ipv4Addr> {
@@ -55,10 +135,11 @@ pub fn is_this_pc(ip: Ipv4Addr) -> bool {
 /// Whether `ip` belongs to a private network rather than the internet: the ranges reserved for that, and whatever this PC
 /// reaches without a router. When in doubt, yes.
 pub fn is_local_network(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     let shared = a == 100 && b & 0xC0 == 64; // between a provider and its customers, and some VPNs
     let testing = a == 198 && b & 0xFE == 18;
-    if ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared || testing || a == 0 || a >= 224 {
+    let special = [a, b, c] == [192, 0, 0]; // protocol assignments; some clouds keep their metadata service there
+    if special || ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared || testing || a == 0 || a >= 224 {
         return true;
     }
     let mut route = MIB_IPFORWARDROW::default();
@@ -115,5 +196,26 @@ pub fn icmp_echo(dst: Ipv4Addr, payload: &[u8], ttl: u8, timeout_ms: u32) -> Ech
         };
         let _ = IcmpCloseHandle(h);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_door_refuses_everything() {
+        let door = Outside::new(false);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let at = server.local_addr().unwrap();
+        assert!(door.connect(at, Duration::from_millis(200)).is_err() && server.accept().is_err());
+        assert!(door.listen("127.0.0.1:0".parse().unwrap()).is_err() && door.udp(at).is_err());
+        assert!(matches!(door.ping(Ipv4Addr::LOCALHOST, b"x", 64, 200), EchoResult::Failed));
+        assert!(door.dns_servers().is_empty() && !door.allows(Ipv4Addr::new(1, 1, 1, 1), true, true));
+        assert_eq!(door.used(), 0);
+        let open = Outside::new(true);
+        assert!(open.connect(at, Duration::from_secs(1)).is_ok());
+        assert_eq!(open.used(), 1);
     }
 }
