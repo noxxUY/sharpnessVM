@@ -122,14 +122,16 @@ mod tests {
     #[test]
     fn what_the_setup_changes_ends_up_in_the_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut vm = Vm { dir: tmp.path().into(), config: VmConfig::new("x") };
-        std::fs::write(tmp.path().join("a.img"), [0; 512]).unwrap();
+        let dir = tmp.path().join("x");
+        std::fs::create_dir(&dir).unwrap();
+        let mut vm = Vm { dir: dir.clone(), config: VmConfig::new("x") };
+        std::fs::write(dir.join("a.img"), [0; 512]).unwrap();
         vm.config.disks = vec![
             DiskEntry { path: "a.img".into(), read_only: false, bus: DiskBus::Virtio, connected: true },
             DiskEntry { path: "C:/iso/w.iso".into(), read_only: true, bus: DiskBus::Cdrom, connected: true },
         ];
         vm.save().unwrap();
-        let before = std::fs::read_to_string(tmp.path().join("vm.toml")).unwrap();
+        let before = std::fs::read_to_string(dir.join("vm.toml")).unwrap();
         assert!(!["secure", "virtualization", "boot", "clock", "serial", "connected"].iter().any(|k| before.contains(k)), "defaults are not written:\n{before}");
 
         let host = Host { memory_max_mib: 8192, cpus_max: 8, can_virtualize: true, ..Default::default() };
@@ -153,12 +155,12 @@ mod tests {
         assert_eq!((c.resolution.as_deref(), &c.boot.order[..]), (Some("1280x720"), &["0:auto".to_string()][..]));
 
         // The guest cannot take more than it was offered, nor touch anything else.
-        let kept = std::fs::read(tmp.path().join("vm.toml")).unwrap();
+        let kept = std::fs::read(dir.join("vm.toml")).unwrap();
         for (a, b) in [("\nmemory=1024", "\nmemory=999999"), ("\ncpus=1\n", "\ncpus=9\n"), ("1024x768", "9999x9999"), ("a.img", "../../b.img"), ("disk=dvd", "disk=sata"), ("password=\n", "password=hola\n"), ("logo=1500", "logo=4000000000")] {
             assert!(save(&vm, &host, edit(&[(a, b)]).as_bytes()).is_err(), "{b}");
         }
         assert!(save(&vm, &host, b"\xff\xfe").is_err());
-        assert_eq!(std::fs::read(tmp.path().join("vm.toml")).unwrap(), kept);
+        assert_eq!(std::fs::read(dir.join("vm.toml")).unwrap(), kept);
 
         save(&vm, &host, ENTER_SETUP.as_bytes()).unwrap();
         assert!(vm.reload().unwrap().config.boot.enter_setup);

@@ -126,7 +126,7 @@ pub fn load_from_volume(volume: usize, path: &str, parent: Handle, options: &[u1
     let file = esp.lookup(path).map_err(|_| Status::NOT_FOUND)?;
     if SECURITY.get().is_some() {
         // Checked and loaded from the same copy, whatever happens to the disk.
-        let whole = esp.read_file(&file).map_err(|_| Status::DEVICE_ERROR)?;
+        let whole = esp.read_file(&file, crate::heap::MAX_PROGRAM).map_err(|_| Status::DEVICE_ERROR)?;
         return load_from_memory(&whole, parent, Some((volume, path)), options);
     }
     let mut head = vec![0u8; (file.size as usize).min(64 * 1024)];

@@ -236,9 +236,12 @@ impl Vm {
         Vm::load(&self.dir)
     }
 
+    /// The directory is what identifies a VM: a copy made in Explorer still says the old name inside, and acting on
+    /// that name would reach the original.
     fn load(dir: &Path) -> Result<Vm> {
         let text = std::fs::read_to_string(dir.join(VM_FILE))?;
-        let config: VmConfig = toml::from_str(&text).with_context(|| format!("{}", dir.display()))?;
+        let mut config: VmConfig = toml::from_str(&text).with_context(|| format!("{}", dir.display()))?;
+        config.name = dir.file_name().context(tr("la carpeta de la VM no tiene nombre"))?.to_string_lossy().into_owned();
         Ok(Vm { dir: dir.to_path_buf(), config })
     }
 
@@ -452,7 +455,7 @@ impl Library {
 
     /// All VMs that have a readable `vm.toml`, sorted by name. Broken ones are skipped, see [`Library::broken`].
     pub fn list(&self) -> Vec<Vm> {
-        let mut out: Vec<Vm> = self.dirs().filter_map(|d| self.load_dir(&d).ok()).collect();
+        let mut out: Vec<Vm> = self.dirs().filter_map(|d| Vm::load(&d).ok()).collect();
         out.sort_by_key(|v| v.config.name.to_lowercase());
         out
     }
@@ -460,7 +463,7 @@ impl Library {
     /// Directories whose `vm.toml` cannot be used, and why.
     pub fn broken(&self) -> Vec<(String, String)> {
         let name = |d: &Path| d.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        self.dirs().filter_map(|d| Some((name(&d), format!("{:#}", self.load_dir(&d).err()?)))).collect()
+        self.dirs().filter_map(|d| Some((name(&d), format!("{:#}", Vm::load(&d).err()?)))).collect()
     }
 
     fn dirs(&self) -> impl Iterator<Item = PathBuf> {
@@ -485,15 +488,9 @@ impl Library {
         }
     }
 
-    /// The directory is what identifies a VM: a copy made in Explorer still says the old name inside, and acting on
-    /// that name would reach the original.
-    fn load_dir(&self, dir: &Path) -> Result<Vm> {
-        Vm::load(dir)
-    }
-
     pub fn load(&self, name: &str) -> Result<Vm> {
         validate_name(name)?;
-        self.load_dir(&self.vm_dir(name))
+        Vm::load(&self.vm_dir(name))
     }
 
     pub fn save(&self, vm: &Vm) -> Result<()> {

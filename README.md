@@ -13,10 +13,7 @@
 SharpnessVM corre Linux y Windows 11 en una ventana de Windows 11. El monitor de máquinas virtuales, el firmware UEFI, los dispositivos y la app son código propio en Rust. La virtualización del procesador la pone Windows Hypervisor Platform, así que convive con Hyper-V.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/app-dark.png">
-    <img src="docs/screenshots/app-light.png" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
-  </picture>
+  <img src="docs/screenshots/app-dark.png" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
 </p>
 
 Cada máquina encendida se abre en su propia ventana:
@@ -40,10 +37,7 @@ Con F2 al encender se abre la BIOS. Lo que cambies ahí queda en la configuraci�
 
 ## Rendimiento
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/bench-dark.svg">
-  <img src="docs/brand/svg/bench-light.svg" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0">
-</picture>
+<img src="docs/brand/svg/bench.svg" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0">
 
 Medido el 16/12/2026 en un Ryzen 5 7600 con Hyper-V activo, con la misma imagen de Alpine en las dos VMs. En esa PC VirtualBox también corre sobre el hypervisor de Windows. Las pruebas de disco usan la caché de Windows en los dos casos. CPU, memoria y red son un empate. Método, tablas completas y datos crudos: [bench/RESULTS.md](bench/RESULTS.md).
 

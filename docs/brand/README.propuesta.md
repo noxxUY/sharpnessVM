@@ -13,10 +13,7 @@
 SharpnessVM corre Linux y Windows 11 en una ventana de Windows 11. El monitor de máquinas virtuales, el firmware UEFI, los dispositivos y la app son código propio en Rust. La virtualización del procesador la pone Windows Hypervisor Platform, así que convive con Hyper-V.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/app-dark.png">
-    <img src="docs/screenshots/app-light.png" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
-  </picture>
+  <img src="docs/screenshots/app-dark.png" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
 </p>
 
 Cada máquina encendida se abre en su propia ventana:
@@ -40,10 +37,7 @@ Con F2 al encender se abre la BIOS. Lo que cambies ahí queda en la configuraci�
 
 ## Rendimiento
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/bench-dark.svg">
-  <img src="docs/brand/svg/bench-light.svg" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0">
-</picture>
+<img src="docs/brand/svg/bench.svg" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0">
 
 Medido el 16/12/2026 en un Ryzen 5 7600 con Hyper-V activo, con la misma imagen de Alpine en las dos VMs. En esa PC VirtualBox también corre sobre el hypervisor de Windows. Las pruebas de disco usan la caché de Windows en los dos casos. CPU, memoria y red son un empate. Método, tablas completas y datos crudos: [bench/RESULTS.md](bench/RESULTS.md).
 
@@ -65,7 +59,8 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 Para usar la app con ventana:
 
 ```powershell
-cargo run --release -p gui
+cargo build --release -p gui -p engine
+target\release\sharpnessvm-gui.exe
 ```
 
 Si algo no arranca, `cargo run --release -p sharpnessvm -- check` te dice si Windows Hypervisor Platform está habilitado.
@@ -79,6 +74,8 @@ Si algo no arranca, `cargo run --release -p sharpnessvm -- check` te dice si Win
 | `--read-only` | No escribir en el disco |
 | `--no-display` | Sin placa de video (el teclado PS/2 queda) |
 | `--gpu` | Aceleración 3D |
+| `--no-sound`, `--sound-file <wav>` | Sin placa de sonido, o grabar lo que suena en un archivo |
+| `--nested` | Permitir máquinas virtuales adentro (experimental) |
 | `--doorbells`, `--no-enlightenments` | Ajustes del hypervisor, para medir |
 | `--debugcon <archivo>` | Guardar los mensajes del firmware |
 | `SHARPNESSVM_STATS=1` | Estadísticas de la CPU virtual al terminar |
@@ -91,7 +88,7 @@ Si algo no arranca, `cargo run --release -p sharpnessvm -- check` te dice si Win
 
 | | |
 | --- | --- |
-| **Windows 11** | Se instala solo desde una ISO en español, sin TPM. Dibuja con la CPU, sin 3D ni sonido. |
+| **Windows 11** | Se instala solo desde una ISO en español, sin TPM. Con sonido. Dibuja con la CPU: DirectX anda de entrada y OpenGL con [un script](docs/windows/graphics.ps1). |
 | **Pantalla y teclado** | Una ventana por máquina, de 640×480 a 2560×1440, o en pantalla completa. El mouse funciona sin captura; el teclado capturado incluye Alt+Tab y la tecla Windows. Ctrl derecho lo suelta. |
 | **Aceleración 3D** | OpenGL de Linux sobre la placa de video de la PC, con virtio-gpu y Mesa. Sin Vulkan. Probada solo en NVIDIA. |
 | **Snapshots** | Copias con nombre de los discos, incluso con la VM encendida. Guardan los discos, no la memoria. Se restauran con la VM apagada. |
@@ -118,9 +115,11 @@ Los invitados probados son Alpine Linux y Windows 11.
 | `crates/firmware` | Firmware UEFI `no_std`, del vector de reset a Linux |
 | `crates/acpi` | Tablas ACPI, compartidas con el firmware |
 | `crates/disk` | Imágenes de disco y descarga de Alpine |
+| `crates/sound` | Placa de sonido |
 | `crates/net` | Red virtio con NAT en modo usuario |
 | `crates/i18n` | Los textos en cada idioma |
 | `crates/library` | Definiciones de las VMs (`vm.toml`) |
+| `crates/engine` | El motor: un proceso por VM, que sigue aunque cierres la app |
 | `crates/gui` | La app, con GPUI |
 | `crates/cli` | El comando `sharpnessvm` |
 
@@ -130,6 +129,7 @@ Los invitados probados son Alpine Linux y Windows 11.
 | --- | --- |
 | Entender la máquina virtual por dentro | [docs/platform.md](docs/platform.md) |
 | Saber cómo funciona la app | [docs/gui.md](docs/gui.md) |
+| Saber cómo corren las VMs en segundo plano | [docs/engine.md](docs/engine.md) |
 | Instalar Windows 11 | [docs/windows.md](docs/windows.md) |
 | Saber cómo funciona la aceleración 3D | [docs/gpu.md](docs/gpu.md) |
 | Repetir el benchmark | [bench/README.md](bench/README.md) |

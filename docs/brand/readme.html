@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es" data-theme="light">
+<html lang="es" data-theme="dark">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>README de SharpnessVM, vista previa</title>
@@ -24,12 +24,11 @@ pre{background:var(--code);padding:16px;border-radius:6px;overflow:auto}pre code
 .t{overflow-x:auto}table{border-collapse:collapse}
 th,td{padding:6px 13px;border:1px solid var(--line);text-align:left;vertical-align:top}
 thead:not(:has(th:not(:empty))){display:none}
-[data-theme=light] .d,[data-theme=dark] .l{display:none}
 @media(max-width:600px){main{padding:16px;border-width:1px 0;border-radius:0}}
 </style>
 </head>
 <body>
-<header class="bar"><p>Así se vería el README en GitHub</p><button type="button" id="t">Ver en tema oscuro</button></header>
+<header class="bar"><p>Así se vería el README en GitHub</p><button type="button" id="t">Ver en tema claro</button></header>
 <main>
 <h1 style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">SharpnessVM</h1>
 <p align="center">
@@ -46,7 +45,7 @@ thead:not(:has(th:not(:empty))){display:none}
 
 <p>SharpnessVM corre Linux y Windows 11 en una ventana de Windows 11. El monitor de máquinas virtuales, el firmware UEFI, los dispositivos y la app son código propio en Rust. La virtualización del procesador la pone Windows Hypervisor Platform, así que convive con Hyper-V.</p>
 <p align="center">
-  <img src="../screenshots/app-light.png" class="l" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida"><img src="../screenshots/app-dark.png" class="d" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
+  <img src="../screenshots/app-dark.png" width="780" alt="La ventana principal: lista de máquinas a la izquierda, y a la derecha los datos y la vista previa de la que está elegida">
 </p>
 
 <p>Cada máquina encendida se abre en su propia ventana:</p>
@@ -66,7 +65,7 @@ thead:not(:has(th:not(:empty))){display:none}
 </p>
 
 <h2 id="rendimiento">Rendimiento</h2>
-<p><img src="svg/bench-light.svg" class="l" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0"><img src="svg/bench-dark.svg" class="d" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0"></p>
+<p><img src="svg/bench.svg" alt="SharpnessVM contra VirtualBox 7: lectura al azar de 4 KB 16,8 veces más rápido, arranque 4,2, lectura secuencial 2,2, compilar Lua 1,2, CPU con 4 hilos 1,1, descarga de internet 1,0"></p>
 <p>Medido el 16/12/2026 en un Ryzen 5 7600 con Hyper-V activo, con la misma imagen de Alpine en las dos VMs. En esa PC VirtualBox también corre sobre el hypervisor de Windows. Las pruebas de disco usan la caché de Windows en los dos casos. CPU, memoria y red son un empate. Método, tablas completas y datos crudos: <span class="lnk">bench/RESULTS.md</span>.</p>
 <h2 id="inicio-rápido">Inicio rápido</h2>
 <p>Necesitás Windows 11 con <strong>Windows Hypervisor Platform</strong> habilitado, Rust estable (MSVC) y el target <code>x86_64-unknown-none</code>. Para compilar la app en release también hace falta <code>fxc.exe</code>, que viene con el Windows SDK.</p>
@@ -80,7 +79,8 @@ cargo run --release -p disk --bin sharpnessvm-disk -- alpine-image --out vms\alp
 cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 4
 </code></pre>
 <p>Para usar la app con ventana:</p>
-<pre><code class="language-powershell">cargo run --release -p gui
+<pre><code class="language-powershell">cargo build --release -p gui -p engine
+target\release\sharpnessvm-gui.exe
 </code></pre>
 <p>Si algo no arranca, <code>cargo run --release -p sharpnessvm -- check</code> te dice si Windows Hypervisor Platform está habilitado.</p>
 <details>
@@ -108,6 +108,14 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <tr>
 <td><code>--gpu</code></td>
 <td>Aceleración 3D</td>
+</tr>
+<tr>
+<td><code>--no-sound</code>, <code>--sound-file &lt;wav&gt;</code></td>
+<td>Sin placa de sonido, o grabar lo que suena en un archivo</td>
+</tr>
+<tr>
+<td><code>--nested</code></td>
+<td>Permitir máquinas virtuales adentro (experimental)</td>
 </tr>
 <tr>
 <td><code>--doorbells</code>, <code>--no-enlightenments</code></td>
@@ -143,7 +151,7 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <tbody>
 <tr>
 <td><strong>Windows 11</strong></td>
-<td>Se instala solo desde una ISO en español, sin TPM. Dibuja con la CPU, sin 3D ni sonido.</td>
+<td>Se instala solo desde una ISO en español, sin TPM. Con sonido. Dibuja con la CPU: DirectX anda de entrada y OpenGL con <span class="lnk">un script</span>.</td>
 </tr>
 <tr>
 <td><strong>Pantalla y teclado</strong></td>
@@ -234,6 +242,10 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <td>Imágenes de disco y descarga de Alpine</td>
 </tr>
 <tr>
+<td><code>crates/sound</code></td>
+<td>Placa de sonido</td>
+</tr>
+<tr>
 <td><code>crates/net</code></td>
 <td>Red virtio con NAT en modo usuario</td>
 </tr>
@@ -244,6 +256,10 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <tr>
 <td><code>crates/library</code></td>
 <td>Definiciones de las VMs (<code>vm.toml</code>)</td>
+</tr>
+<tr>
+<td><code>crates/engine</code></td>
+<td>El motor: un proceso por VM, que sigue aunque cierres la app</td>
 </tr>
 <tr>
 <td><code>crates/gui</code></td>
@@ -271,6 +287,10 @@ cargo run --release -p sharpnessvm -- run --disk vms\alpine.img --mem 1G --cpus 
 <tr>
 <td>Saber cómo funciona la app</td>
 <td><span class="lnk">docs/gui.md</span></td>
+</tr>
+<tr>
+<td>Saber cómo corren las VMs en segundo plano</td>
+<td><span class="lnk">docs/engine.md</span></td>
 </tr>
 <tr>
 <td>Instalar Windows 11</td>

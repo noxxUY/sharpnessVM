@@ -78,21 +78,22 @@ def save(name, w, h, body, title, png=None):
            f'role="img" aria-label="{title}"><title>{title}</title>{body}</svg>\n')
     (SVG / f"{name}.svg").write_text(svg, encoding="utf-8")
     if png:
-        # El currentColor suelto no tiene a quién heredarle: esas variantes no llevan PNG.
         data = resvg_py.svg_to_bytes(svg_string=svg, width=int(png))
         (PNG / f"{name}.png").write_bytes(bytes(data))
 
 
 # --- símbolo y logo -------------------------------------------------------
-VARIANTS = {"on-dark": WHITE, "on-light": BLACK, "mono": "currentColor"}
-for v, color in VARIANTS.items():
-    png = v != "mono"
-    save(f"mark-{v}", 16, 16, mark(0, 0, 16, color), "SharpnessVM", 1024 if png else None)
-    m = 96
-    size = 0.66 * m / DISPLAY.cap
-    path, tw = DISPLAY.text("SharpnessVM", m + 26, m / 2 + DISPLAY.cap * size / 2, size, color)
-    save(f"logo-{v}", round(m + 26 + tw + 2), m + 6, mark(0, 0, m, color) + path, "SharpnessVM",
-         1600 if png else None)
+# Siempre blanco sobre negro: el fondo es parte del archivo.
+def black(w, h):
+    return f'<path fill="{BLACK}" d="M0 0H{w:g}V{h:g}H0Z"/>'
+
+
+save("mark", 24, 24, black(24, 24) + mark(4, 4, 16, WHITE), "SharpnessVM", 1024)
+M, PAD = 96, 48
+size = 0.66 * M / DISPLAY.cap
+path, tw = DISPLAY.text("SharpnessVM", PAD + M + 26, PAD + M / 2 + DISPLAY.cap * size / 2, size, WHITE)
+W, H = round(2 * PAD + M + 26 + tw), 2 * PAD + M
+save("logo", W, H, black(W, H) + mark(PAD, PAD, M, WHITE) + path, "SharpnessVM", 1600)
 
 # --- ícono de la app: líneas blancas sobre fondo negro -----------------------
 def icon(name, margin, png=None):
@@ -143,23 +144,19 @@ ROWS = [  # etiqueta, veces más rápido que VirtualBox, detalle
     ("CPU, 4 hilos", 9768 / 9101, "9.768 contra 9.101 eventos/s"),
     ("Descarga de internet", 5.86 / 5.90, "5,90 contra 5,86 s"),
 ]
-for theme, text, soft, bar, line in (("light", BLACK, "#595959", BLACK, "#8C8C8C"),
-                                     ("dark", WHITE, SOFT, WHITE, "#7A7A7A")):
-    W, x0, unit, y = 960, 236, 24.5, 74
-    body = BOLD.text("Cuántas veces más rápido que VirtualBox 7", 0, 22, 22, text)[0]
-    rows = ""
-    for label, ratio, detail in ROWS:
-        rows += BODY.text(label, 0, y + 20, 18, text)[0]
-        rows += f'<path fill="{bar}" d="M{x0} {y}H{x0 + ratio * unit:.1f}V{y + 28}H{x0}Z"/>'
-        end = x0 + max(ratio, 1) * unit + 12
-        num, nw = BOLD.text(f"{ratio:.1f}".replace(".", ",") + "×", end, y + 20, 18, text)
-        rows += num + BODY.text(detail, end + nw + 12, y + 20, 16, soft)[0]
-        y += 44
-    x1 = x0 + unit
-    body += rows + f'<path stroke="{line}" stroke-width="1.5" stroke-dasharray="4 4" d="M{x1} 62V{y - 4}"/>'
-    body += BODY.text("La línea marca 1×: igual que VirtualBox", x1, y + 16, 15, soft)[0]
-    save(f"bench-{theme}", W, y + 26, body, "SharpnessVM contra VirtualBox 7: "
-         + "; ".join(f"{l}, {d}" for l, _, d in ROWS))
+W, x0, unit, y = 1040, 276, 24.5, 114
+body = BOLD.text("Cuántas veces más rápido que VirtualBox 7", 40, 62, 22, WHITE)[0]
+for label, ratio, detail in ROWS:
+    body += BODY.text(label, 40, y + 20, 18, WHITE)[0]
+    body += f'<path fill="{WHITE}" d="M{x0} {y}H{x0 + ratio * unit:.1f}V{y + 28}H{x0}Z"/>'
+    end = x0 + max(ratio, 1) * unit + 12
+    num, nw = BOLD.text(f"{ratio:.1f}".replace(".", ",") + "×", end, y + 20, 18, WHITE)
+    body += num + BODY.text(detail, end + nw + 12, y + 20, 16, SOFT)[0]
+    y += 44
+x1 = x0 + unit
+body += f'<path stroke="#7A7A7A" stroke-width="1.5" stroke-dasharray="4 4" d="M{x1} 102V{y - 4}"/>'
+body += BODY.text("La línea marca 1×: igual que VirtualBox", x1, y + 16, 15, SOFT)[0]
+save("bench", W, y + 56, black(W, y + 56) + body, "SharpnessVM contra VirtualBox 7: " + "; ".join(f"{l}, {d}" for l, _, d in ROWS))
 
 (HERE / "tokens.css").write_text(f""":root {{
   --negro: {BLACK};  /* fondo */

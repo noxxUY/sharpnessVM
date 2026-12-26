@@ -5,6 +5,8 @@ use linked_list_allocator::Heap;
 
 pub const HEAP_BASE: u64 = 0x0100_0000;
 pub const HEAP_SIZE: u64 = 0x0200_0000;
+/// Largest program read whole, to check its signature: it has to fit the heap with room to spare.
+pub const MAX_PROGRAM: usize = 24 << 20;
 
 struct FwAlloc(Global<Heap>);
 unsafe impl GlobalAlloc for FwAlloc {

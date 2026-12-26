@@ -497,10 +497,16 @@ fn new_udp_flows_replace_the_oldest() {
 #[test]
 fn without_host_access_no_address_leads_to_this_pc() {
     // Listens on every address, as a careless program would.
-    let tcp_server = TcpListener::bind("0.0.0.0:0").unwrap();
+    // Windows may hand out a TCP port whose UDP twin is taken.
+    let (tcp_server, udp_server) = (0..50)
+        .find_map(|_| {
+            let tcp = TcpListener::bind("0.0.0.0:0").unwrap();
+            let udp = UdpSocket::bind(tcp.local_addr().unwrap()).ok()?;
+            Some((tcp, udp))
+        })
+        .unwrap();
     tcp_server.set_nonblocking(true).unwrap();
     let port = tcp_server.local_addr().unwrap().port();
-    let udp_server = UdpSocket::bind(("0.0.0.0", port)).unwrap();
     udp_server.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     let mut addresses = vec![GW, Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 1, 2, 3)];
     // The address on the local network, if there is one.

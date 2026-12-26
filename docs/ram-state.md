@@ -5,7 +5,7 @@ RAM and the processors. The state of the virtual devices is still to be written 
 
 ## The test
 
-Branch `spike/ram-state`, not for merging as it is. With the VM on, again and again: pause, write RAM to a file, erase it, delete the
+Tag `archivo/ram-state` (local), not for merging as it is. With the VM on, again and again: pause, write RAM to a file, erase it, delete the
 WHP partition, create another, load everything, go on. The device models stay the same objects, so this says nothing about them.
 
 | Guest | Rebuilds | Result |

@@ -11,10 +11,23 @@
 <header class="top"><div class="w">
   <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="#C4F7D2" d="M0 0L4 10L8 0L10 5L12 0L16 10V16L12 6L10 11L8 6L4 16L0 6Z"/></svg>
   <div><h1>SharpnessVM, función por función</h1><p id="lead"></p></div>
-  <nav aria-label="Secciones"><a href="#explorar">Funciones</a><a href="#ram">RAM</a><a href="#disco">Disco</a><a href="#compilar">Compilación</a><a href="#metodo">Cómo se midió</a></nav>
+  <nav aria-label="Secciones"><a href="#cambios">Mejoras</a><a href="#explorar">Funciones</a><a href="#ram">RAM</a><a href="#disco">Disco</a><a href="#compilar">Compilación</a><a href="#metodo">Cómo se midió</a></nav>
 </div></header>
 <main>
 <section class="w" id="hallazgos"><h2>Lo más importante</h2><ol id="finds"></ol></section>
+
+<section class="w" id="cambios" hidden>
+  <div class="head"><h2>Antes y después de cada mejora</h2><p>Después de cada cambio se volvió a medir el programa y se comparó con la versión anterior. Tocá un cambio para ver qué funciones movió.</p></div>
+  <ol id="cl"></ol>
+  <div class="ctl mt"><label class="grow">Cambio<select id="cs"></select></label><label class="grow">Uso<select id="cu"></select></label></div>
+  <p id="cnote" class="note" aria-live="polite"></p>
+  <div class="lg"><span><i class="ga"></i>Antes</span><span><i class="gb"></i>Después</span></div>
+  <div id="cp"></div>
+  <p id="cq" class="note"></p>
+  <h3 class="mt">Funciones que más cambiaron</h3>
+  <p id="ce" class="note" hidden>Ninguna función cambió de forma clara en este uso.</p>
+  <div class="sx" tabindex="0" role="region" aria-label="Funciones que más cambiaron"><table id="cf"></table></div>
+</section>
 
 <section class="wide" id="explorar">
   <div class="head"><h2>Todas las funciones</h2><p>Cada bloque es una función. Tocá una para ver sus tiempos, su memoria, quién la llama y a quién llama.</p></div>
@@ -61,5 +74,5 @@
 <section class="w" id="metodo"><h2>Cómo se midió</h2><div id="mt" class="prose"></div></section>
 </main>
 <div id="tip" role="tooltip" hidden></div>
-<script src="data.js"></script><script src="notes.js"></script><script src="app.js"></script>
+<script src="data.js"></script><script src="notes.js"></script><script src="app.js"></script><script src="history.js"></script><script src="cambios.js"></script>
 </body></html>

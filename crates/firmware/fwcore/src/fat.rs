@@ -505,7 +505,7 @@ mod tests {
         let p = Partition { start: part_start, len: parts[0].sectors(), dev: &mut dev };
         let mut fat = Fat::open(p).unwrap();
         let file = fat.lookup("/alpine/vmlinuz-virt").unwrap();
-        assert_eq!(fat.read_file(&file).unwrap(), expected);
+        assert_eq!(fat.read_file(&file, 64 << 20).unwrap(), expected);
         let reads = reads.borrow();
         let fat_windows = reads.iter().filter(|(lba, len, _)| *lba >= fat_start && *lba < data_start && *len > SECTOR).count();
         assert!(fat_windows < 20, "expected batched FAT reads, got {fat_windows}");

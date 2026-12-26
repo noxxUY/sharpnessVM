@@ -182,7 +182,7 @@ fn power_on(s: &Settings, host: &Host, cfg: &Choices, volumes: &mut [disk::Volum
         let read = |volumes: &mut [disk::Volume], i: usize| {
             let (v, e) = &cfg.entries[i];
             let fs = volumes[*v].fs.as_mut()?;
-            fs.lookup(&e.kernel).ok().and_then(|f| fs.read_file(&f).ok())
+            fs.lookup(&e.kernel).ok().and_then(|f| fs.read_file(&f, heap::MAX_PROGRAM).ok())
         };
         if start == ui::Start::Setup {
             if !unlocked {
