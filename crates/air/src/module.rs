@@ -78,8 +78,8 @@ pub enum Op {
     SetField(Value, Value, Vec<u32>),
     Phi(Vec<(Value, Label)>),
     Call(Value, Vec<Value>),
-    /// The type is in the pointer's uses.
-    Local,
+    /// A variable of this type.
+    Local(TypeId),
 }
 
 #[derive(Debug, Clone)]
@@ -553,8 +553,13 @@ impl Body<'_> {
                 (Op::Phi(from), ty)
             }
             19 => {
+                let ty = f.next()? as TypeId;
                 f.next()?;
-                (Op::Local, self.m.pointer(0))
+                f.next()?;
+                if f.next()? >> 6 & 1 == 0 {
+                    return Err(error!("variable without its type"));
+                }
+                (Op::Local(ty), self.m.pointer(0))
             }
             34 => {
                 f.next()?;

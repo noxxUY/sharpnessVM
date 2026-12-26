@@ -45,8 +45,11 @@ pub struct Image {
     pub layers: u32,
     pub samples: u32,
     pages: Option<Pages>,
-    /// Its surface belongs to several programs: read and written back for each piece of work.
+    /// Others can write its texels too: read again when they did, and written back after each piece of work.
     pub shared: bool,
+    /// The surface it is over, by its number in the kernel's task, and the version of it that is loaded.
+    pub surface: Option<u32>,
+    pub version: u64,
     /// The levels after the first are made here.
     mipmapped: bool,
     pub ready: bool,
@@ -202,6 +205,8 @@ impl Image {
             layers,
             samples: e.samples,
             shared: pages.as_ref().is_some_and(|p| p.kernel) || kind == 9,
+            surface: pages.as_ref().filter(|p| p.kernel).map(|_| u32_at(d, 0)),
+            version: 0,
             pages,
             mipmapped: r.kind == 3 && e.levels > 1,
             ready: false,
@@ -235,6 +240,8 @@ impl Image {
             samples: 1,
             pages: None,
             shared: false,
+            surface: None,
+            version: 0,
             mipmapped: false,
             ready: true,
             loaded_in: 0,

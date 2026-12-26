@@ -109,6 +109,7 @@ pub mod class {
     pub const INPUT: u32 = 1;
     pub const UNIFORM: u32 = 2;
     pub const OUTPUT: u32 = 3;
+    pub const PRIVATE: u32 = 6;
     pub const FUNCTION: u32 = 7;
     pub const PHYSICAL: u32 = 5349;
 }
@@ -230,6 +231,19 @@ impl Builder {
         let pointer = self.ty(op::TypePointer, &[class, ty]);
         let id = self.id();
         write(&mut self.globals, op::Variable, &[pointer, id, class]);
+        self.interface.push(id);
+        id
+    }
+
+    /// A table of words that nobody changes.
+    pub fn table(&mut self, words: &[u32]) -> Id {
+        let (uint, n) = (self.uint(), self.u32(words.len() as u32));
+        let ty = self.ty(op::TypeArray, &[uint, n]);
+        let words: Vec<Id> = words.iter().map(|&w| self.u32(w)).collect();
+        let start = self.constant(op::ConstantComposite, ty, &words);
+        let pointer = self.ty(op::TypePointer, &[class::PRIVATE, ty]);
+        let id = self.id();
+        write(&mut self.globals, op::Variable, &[pointer, id, class::PRIVATE, start]);
         self.interface.push(id);
         id
     }

@@ -405,8 +405,13 @@ impl Worker {
                 }
                 self.task_page(a, 0);
             }
-            // The tables are read each time they are needed: nothing to forget.
-            60 => log::info!("macgpu: object {b} of task {a} moved: {:02x?}", self.tasks.get(a).and_then(|t| t.record(b))),
+            // The tables are read each time they are needed: only the texels are looked at again.
+            60 => {
+                log::info!("macgpu: object {b} of task {a} moved");
+                if let Some(g) = &mut self.gpu {
+                    g.changed(a, b);
+                }
+            }
             57 | 34 | 54 => {}
             37 | 40 | 52 | 53 => {
                 let Some(gpu) = &mut self.gpu else { return false };

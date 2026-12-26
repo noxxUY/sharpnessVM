@@ -29,6 +29,35 @@ pub enum Reg {
     Id(Id),
     Texture(Texture),
     Sampler { id: Id, pixels: bool },
+    Memory(Memory),
+}
+
+/// A place in memory that belongs to the shader: a variable or a table, kept as words.
+#[derive(Debug, Clone, Copy)]
+pub struct Memory {
+    words: Id,
+    class: u32,
+    count: u32,
+    /// Bytes from the start: what is calculated, if something is, and what is known.
+    at: Option<Id>,
+    fixed: u64,
+}
+
+/// Where something is read or written.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    /// An address of the card, and bytes after it.
+    Buffer(Id, u64),
+    Own(Memory),
+}
+
+impl Place {
+    fn plus(self, by: u64) -> Self {
+        match self {
+            Self::Buffer(at, fixed) => Self::Buffer(at, fixed.wrapping_add(by)),
+            Self::Own(m) => Self::Own(Memory { fixed: m.fixed.wrapping_add(by), ..m }),
+        }
+    }
 }
 
 /// Functions inside others; no real shader comes near.
@@ -37,6 +66,8 @@ const MAX_CALLS: usize = 16;
 const MAX_WORDS: usize = 4 << 20;
 /// Branches inside others.
 const MAX_NESTED: usize = 3000;
+/// Bytes of a variable or a table.
+const MAX_OWN: u64 = 64 << 10;
 
 pub struct Emitter<'a> {
     m: &'a Module,
@@ -45,6 +76,8 @@ pub struct Emitter<'a> {
     pub samplers: HashMap<Value, Reg>,
     /// Outside fragment functions there are no derivatives: textures are read at a given level.
     pub sampled_level: bool,
+    /// Tables written in the shader, by the number of their value.
+    tables: HashMap<Value, Memory>,
     depth: usize,
 }
 
@@ -61,6 +94,8 @@ struct Frame<'a> {
     came: Vec<Value>,
     /// For placed blocks, whether a branch asked for them; for the heads of loops, whether they go around again.
     asked: HashMap<Label, Id>,
+    /// Places in variables that are known without calculating anything: good anywhere.
+    own: HashMap<Value, Memory>,
     result: Option<(Id, Id)>,
     /// Branches inside others.
     nested: usize,
@@ -85,7 +120,7 @@ const GLSL_PACK_HALF: u32 = 58;
 
 impl<'a> Emitter<'a> {
     pub fn new(m: &'a Module) -> Self {
-        Self { m, b: Builder::default(), samplers: HashMap::new(), sampled_level: false, depth: 0 }
+        Self { m, b: Builder::default(), samplers: HashMap::new(), tables: HashMap::new(), sampled_level: false, depth: 0 }
     }
 
     // ---- types -------------------------------------------------------------------------------------------------------
@@ -290,6 +325,7 @@ impl<'a> Emitter<'a> {
             result: None,
             came: Vec::new(),
             asked: HashMap::new(),
+            own: HashMap::new(),
             nested: 0,
             flow,
         };
@@ -615,6 +651,13 @@ impl<'a> Emitter<'a> {
             }
             let reg = self.instruction(frame, &i.op, i.result)?;
             if let (Some(r), Some(reg)) = (i.result, reg) {
+                if let Reg::Memory(m) = reg {
+                    if m.at.is_none() {
+                        frame.own.insert(r, m);
+                    } else if frame.variables.contains_key(&r) {
+                        return Err(error!("place in a variable that several paths use"));
+                    }
+                }
                 frame.know(r, reg);
                 if let (Some(&variable), Reg::Id(id)) = (frame.variables.get(&r), reg) {
                     self.b.act(op::Store, &[variable, id]);
@@ -629,6 +672,9 @@ impl<'a> Emitter<'a> {
     fn reg(&mut self, frame: &mut Frame, v: Value) -> Result<Reg> {
         if let Some(r) = frame.known.get(&v).or_else(|| self.samplers.get(&v)) {
             return Ok(*r);
+        }
+        if let Some(m) = frame.own.get(&v).or_else(|| self.tables.get(&v)) {
+            return Ok(Reg::Memory(*m));
         }
         if let Origin::Same(other) = self.m.value(frame.f, v)?.origin {
             // Constants are numbered before what they are made of, so this could go around for ever.
@@ -645,6 +691,7 @@ impl<'a> Emitter<'a> {
             self.b.run(op::Load, t, &[variable])
         } else {
             match &info.origin {
+                Origin::Global { start: Some(start) } => return self.table(v, *start).map(Reg::Memory),
                 Origin::Run => return Err(error!("value {v} used before it exists")),
                 o => return Ok(Reg::Id(self.constant(f, info.ty, o, 0)?)),
             }
@@ -711,7 +758,7 @@ impl<'a> Emitter<'a> {
             }
             Op::Cast(code, a) => {
                 let from = self.type_of(frame, *a)?;
-                if *code == 12 {
+                if *code == 12 || matches!((self.m.ty(from), self.m.ty(ty)), (Type::Pointer(_), Type::Pointer(_))) {
                     return self.reg(frame, *a).map(Some);
                 }
                 let a = self.id(frame, *a)?;
@@ -764,14 +811,14 @@ impl<'a> Emitter<'a> {
                 let (x, y, t) = (self.id(frame, *a)?, self.id(frame, *b)?, self.reg_type(ty)?);
                 self.compare(*code, of, t, x, y)?
             }
-            Op::Address(step, start, indices) => self.address(frame, *step, *start, indices)?,
+            Op::Address(step, start, indices) => return self.address(frame, *step, *start, indices).map(Some),
             Op::Load(from) => {
-                let at = self.id(frame, *from)?;
-                self.load(ty, at, 0)?
+                let at = self.memory(frame, *from)?;
+                self.load(ty, at)?
             }
             Op::Store(to, v) => {
                 let of = self.type_of(frame, *v)?;
-                let (to, v) = (self.id(frame, *to)?, self.id(frame, *v)?);
+                let (to, v) = (self.memory(frame, *to)?, self.id(frame, *v)?);
                 self.store(of, to, v)?;
                 return Ok(None);
             }
@@ -783,7 +830,17 @@ impl<'a> Emitter<'a> {
                 let (v, part, t) = (self.id(frame, *a)?, self.id(frame, *part)?, self.reg_type(ty)?);
                 self.b.run(op::CompositeInsert, t, &[&[part, v][..], path].concat())
             }
-            Op::Local => return Err(error!("variables in memory not supported")),
+            Op::Local(of) => {
+                let size = self.layout(*of)?.0;
+                if size > MAX_OWN {
+                    return Err(error!("variable of {size} bytes"));
+                }
+                let count = (size.div_ceil(4) as u32).max(1);
+                let (uint, n) = (self.b.uint(), self.b.u32(count));
+                let ty = self.b.ty(op::TypeArray, &[uint, n]);
+                let words = self.b.local(ty);
+                return Ok(Some(Reg::Memory(Memory { words, class: class::FUNCTION, count, at: None, fixed: 0 })));
+            }
             Op::Call(callee, arguments) => return self.call(frame, *callee, arguments, result.map(|_| ty)),
         };
         Ok(Some(Reg::Id(id)))
@@ -884,17 +941,89 @@ impl<'a> Emitter<'a> {
                 (Type::Float(32), Type::Int(32)) | (Type::Int(32), Type::Float(32)) if self.width(from) == self.width(to) => {
                     self.b.run(op::Bitcast, t, &[a])
                 }
-                (Type::Float(16), Type::Int(16)) if self.width(from) == 1 && self.width(to) == 1 => {
-                    let (float, zero) = (self.b.float(), self.b.f32(0.0));
-                    let two = self.b.vector(float, 2);
-                    let pair = self.b.run(op::CompositeConstruct, two, &[a, zero]);
-                    self.glsl(GLSL_PACK_HALF, t, &[pair])
+                _ => {
+                    let words = self.to_words(from, a)?;
+                    self.of_words(to, &words)?
                 }
-                (Type::Int(16), Type::Float(16)) if self.width(from) == 1 && self.width(to) == 1 => self.unpack_half(a),
-                _ => return Err(error!("the bits of {source:?} as {target:?}")),
             },
             _ => return Err(error!("conversion {code}")),
         })
+    }
+
+    /// Bits of each element, and how many there are.
+    fn elements(&self, ty: TypeId) -> Result<(TypeId, u32, u32)> {
+        let e = match self.m.ty(ty) {
+            Type::Vector(_, e) => *e,
+            _ => ty,
+        };
+        match self.m.ty(e) {
+            Type::Float(bits @ (16 | 32)) | Type::Int(bits @ (8 | 16 | 32 | 64)) => Ok((e, *bits, self.width(ty))),
+            t => Err(error!("the bits of {t:?}")),
+        }
+    }
+
+    /// A number or a vector as it would be in memory.
+    fn to_words(&mut self, ty: TypeId, v: Id) -> Result<Vec<Id>> {
+        let (e, bits, n) = self.elements(ty)?;
+        let (t, uint) = (self.reg_type(e)?, self.b.uint());
+        let mut words: Vec<Id> = Vec::new();
+        for i in 0..n {
+            let one = if n == 1 { v } else { self.b.run(op::CompositeExtract, t, &[v, i]) };
+            let raw = match self.m.ty(e) {
+                Type::Float(32) => self.b.run(op::Bitcast, uint, &[one]),
+                Type::Float(_) => self.pack_half(one),
+                Type::Int(64) => {
+                    let two = self.b.vector(uint, 2);
+                    let pair = self.b.run(op::Bitcast, two, &[one]);
+                    words.extend([0, 1].map(|k| self.b.run(op::CompositeExtract, uint, &[pair, k])));
+                    continue;
+                }
+                _ => one,
+            };
+            let shift = i * bits % 32;
+            if shift == 0 {
+                words.push(raw);
+            } else if let Some(&low) = words.last() {
+                let by = self.b.u32(shift);
+                let high = self.b.run(op::ShiftLeftLogical, uint, &[raw, by]);
+                let last = words.len() - 1;
+                words[last] = self.b.run(op::BitwiseOr, uint, &[low, high]);
+            }
+        }
+        Ok(words)
+    }
+
+    fn of_words(&mut self, ty: TypeId, words: &[Id]) -> Result<Id> {
+        let (e, bits, n) = self.elements(ty)?;
+        let (t, uint) = (self.reg_type(e)?, self.b.uint());
+        let mut parts = Vec::new();
+        for i in 0..n {
+            let word = |k: u32| words.get(k as usize).copied().ok_or_else(|| error!("bits of two sizes"));
+            let low = word(i * bits / 32)?;
+            if bits == 64 {
+                let two = self.b.vector(uint, 2);
+                let pair = self.b.run(op::CompositeConstruct, two, &[low, word(2 * i + 1)?]);
+                parts.push(self.b.run(op::Bitcast, t, &[pair]));
+                continue;
+            }
+            let by = self.b.u32(i * bits % 32);
+            let raw = if i * bits % 32 == 0 { low } else { self.b.run(op::ShiftRightLogical, uint, &[low, by]) };
+            parts.push(match self.m.ty(e) {
+                Type::Float(32) => self.b.run(op::Bitcast, t, &[raw]),
+                Type::Float(_) => self.unpack_half(raw),
+                _ => self.cut(e, raw)?,
+            });
+        }
+        let t = self.reg_type(ty)?;
+        Ok(if n == 1 { parts[0] } else { self.b.run(op::CompositeConstruct, t, &parts) })
+    }
+
+    /// The 16 bits of a `half`.
+    fn pack_half(&mut self, v: Id) -> Id {
+        let (float, uint, zero) = (self.b.float(), self.b.uint(), self.b.f32(0.0));
+        let two = self.b.vector(float, 2);
+        let pair = self.b.run(op::CompositeConstruct, two, &[v, zero]);
+        self.glsl(GLSL_PACK_HALF, uint, &[pair])
     }
 
     /// `one` in every element of a value of type `t`, whose shape is that of `ty`.
@@ -978,10 +1107,10 @@ impl<'a> Emitter<'a> {
 
     // ---- memory ------------------------------------------------------------------------------------------------------
 
-    fn address(&mut self, frame: &mut Frame, step: TypeId, start: Value, indices: &[Value]) -> Result<Id> {
-        let long = self.b.long();
-        let mut at = self.id(frame, start)?;
-        let (mut fixed, mut ty) = (0u64, step);
+    fn address(&mut self, frame: &mut Frame, step: TypeId, start: Value, indices: &[Value]) -> Result<Reg> {
+        let start = self.memory(frame, start)?;
+        let index = if matches!(start, Place::Own(_)) { self.b.uint() } else { self.b.long() };
+        let (mut moved, mut fixed, mut ty) = (None, 0u64, step);
         for (n, &i) in indices.iter().enumerate() {
             if let (Type::Struct { fields, packed }, true) = (self.m.ty(ty), n > 0) {
                 let index = self.m.integer(frame.f, i).ok_or_else(|| error!("field that is not a constant"))? as usize;
@@ -1001,15 +1130,89 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             let mut v = self.id(frame, i)?;
-            if !matches!(self.m.ty(of), Type::Int(64)) {
+            let long = matches!(self.m.ty(of), Type::Int(64));
+            if !long {
                 v = self.signed(of, v)?;
-                v = self.b.run(op::SConvert, long, &[v]);
             }
-            let size = self.b.u64(size);
-            let by = self.b.run(op::IMul, long, &[v, size]);
-            at = self.b.run(op::IAdd, long, &[at, by]);
+            // Only the low half matters inside a variable.
+            let own = matches!(start, Place::Own(_));
+            if long == own {
+                v = self.b.run(if own { op::UConvert } else { op::SConvert }, index, &[v]);
+            }
+            let size = if own { self.b.u32(size as u32) } else { self.b.u64(size) };
+            let by = self.b.run(op::IMul, index, &[v, size]);
+            moved = Some(moved.map_or(by, |m| self.b.run(op::IAdd, index, &[m, by])));
         }
-        Ok(self.plus(at, fixed))
+        Ok(match start.plus(fixed) {
+            Place::Buffer(at, fixed) => {
+                let at = moved.map_or(at, |m| self.b.run(op::IAdd, index, &[at, m]));
+                Reg::Id(self.plus(at, fixed))
+            }
+            Place::Own(m) => {
+                let at = match (m.at, moved) {
+                    (Some(a), Some(b)) => Some(self.b.run(op::IAdd, index, &[a, b])),
+                    (a, b) => a.or(b),
+                };
+                Reg::Memory(Memory { at, ..m })
+            }
+        })
+    }
+
+    fn memory(&mut self, frame: &mut Frame, v: Value) -> Result<Place> {
+        Ok(match self.reg(frame, v)? {
+            Reg::Id(at) => Place::Buffer(at, 0),
+            Reg::Memory(m) => Place::Own(m),
+            _ => return Err(error!("a texture or a sampler used as memory")),
+        })
+    }
+
+    /// A table written in the shader: the global `v`, which starts as the constant `start`.
+    fn table(&mut self, v: Value, start: Value) -> Result<Memory> {
+        let info = self.m.values.get(start).ok_or_else(|| error!("table without a start"))?;
+        let size = self.layout(info.ty)?.0;
+        if size > MAX_OWN {
+            return Err(error!("table of {size} bytes"));
+        }
+        let mut bytes = vec![0; (size as usize).next_multiple_of(4).max(4)];
+        self.lay(info.ty, &info.origin, &mut bytes, 0, 0)?;
+        let words: Vec<u32> = bytes.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+        let made = Memory { words: self.b.table(&words), class: class::PRIVATE, count: words.len() as u32, at: None, fixed: 0 };
+        self.tables.insert(v, made);
+        Ok(made)
+    }
+
+    /// Writes a constant as it is in memory.
+    fn lay(&self, ty: TypeId, origin: &Origin, out: &mut [u8], at: u64, depth: u32) -> Result<()> {
+        let element = |i: usize| -> Result<(TypeId, u64)> {
+            Ok(match self.m.ty(ty) {
+                Type::Vector(_, e) | Type::Array(_, e) => (*e, at + self.layout(*e)?.0 * i as u64),
+                Type::Struct { fields, packed } => (*fields.get(i).ok_or_else(|| error!("constant with too many parts"))?, at + self.field_offset(fields, *packed, i)?),
+                _ => return Err(error!("constant with parts")),
+            })
+        };
+        match origin {
+            Origin::Undefined | Origin::Zero => {}
+            Origin::Bits(v) => {
+                let size = self.layout(ty)?.0 as usize;
+                let to = out.get_mut(at as usize..at as usize + size).ok_or_else(|| error!("constant larger than its type"))?;
+                to.copy_from_slice(&v.to_le_bytes()[..size]);
+            }
+            Origin::Data(d) => {
+                for (i, v) in d.iter().enumerate() {
+                    let (of, to) = element(i)?;
+                    self.lay(of, &Origin::Bits(*v), out, to, depth)?;
+                }
+            }
+            Origin::Parts(parts) if depth < 8 => {
+                for (i, &p) in parts.iter().enumerate() {
+                    let (of, to) = element(i)?;
+                    let part = self.m.values.get(p).ok_or_else(|| error!("constant without a part"))?;
+                    self.lay(of, &part.origin, out, to, depth + 1)?;
+                }
+            }
+            o => return Err(error!("constant {o:?} in a table")),
+        }
+        Ok(())
     }
 
     fn plus(&mut self, at: Id, by: u64) -> Id {
@@ -1020,63 +1223,113 @@ impl<'a> Emitter<'a> {
         self.b.run(op::IAdd, long, &[at, by])
     }
 
-    /// A pointer to the word at an address that is a multiple of four.
-    fn word_pointer(&mut self, at: Id) -> Id {
-        self.b.capability(5347);
+    /// A pointer to the word at a place that is a multiple of four, and what its reads and writes must say.
+    fn word_pointer(&mut self, at: Place) -> Result<(Id, &'static [u32])> {
         let uint = self.b.uint();
-        let pointer = self.b.ty(op::TypePointer, &[class::PHYSICAL, uint]);
-        self.b.run(op::ConvertUToPtr, pointer, &[at])
+        Ok(match at {
+            Place::Buffer(at, fixed) => {
+                let at = self.plus(at, fixed);
+                self.b.capability(5347);
+                let pointer = self.b.ty(op::TypePointer, &[class::PHYSICAL, uint]);
+                (self.b.run(op::ConvertUToPtr, pointer, &[at]), &[2, 4])
+            }
+            Place::Own(m) => {
+                let index = match m.at {
+                    None if m.fixed / 4 < u64::from(m.count) => self.b.u32((m.fixed / 4) as u32),
+                    None => return Err(error!("place outside its variable")),
+                    Some(at) => {
+                        let (fixed, two, last) = (self.b.u32(m.fixed as u32), self.b.u32(2), self.b.u32(m.count - 1));
+                        let at = self.b.run(op::IAdd, uint, &[at, fixed]);
+                        let word = self.b.run(op::ShiftRightLogical, uint, &[at, two]);
+                        // Outside the variable is the memory of somebody else.
+                        self.glsl(38, uint, &[word, last])
+                    }
+                };
+                let pointer = self.b.ty(op::TypePointer, &[m.class, uint]);
+                (self.b.run(op::AccessChain, pointer, &[m.words, index]), &[])
+            }
+        })
     }
 
-    fn word(&mut self, at: Id, by: u64) -> Id {
-        let at = self.plus(at, by);
-        let (pointer, uint) = (self.word_pointer(at), self.b.uint());
-        self.b.run(op::Load, uint, &[pointer, 2, 4])
+    fn word(&mut self, at: Place) -> Result<Id> {
+        let ((pointer, how), uint) = (self.word_pointer(at)?, self.b.uint());
+        Ok(self.b.run(op::Load, uint, &[&[pointer], how].concat()))
     }
 
-    fn load(&mut self, ty: TypeId, at: Id, by: u64) -> Result<Id> {
+    /// The word that holds a place, and how many bits come before it there.
+    fn inside_word(&mut self, at: Place) -> (Place, Id) {
+        let uint = self.b.uint();
+        match at {
+            Place::Buffer(at, fixed) => {
+                let (at, long) = (self.plus(at, fixed), self.b.long());
+                let (three, mask) = (self.b.u64(3), self.b.u64(!3));
+                let start = self.b.run(op::BitwiseAnd, long, &[at, mask]);
+                let byte = self.b.run(op::BitwiseAnd, long, &[at, three]);
+                let byte = self.b.run(op::UConvert, uint, &[byte]);
+                let three = self.b.u32(3);
+                (Place::Buffer(start, 0), self.b.run(op::ShiftLeftLogical, uint, &[byte, three]))
+            }
+            // The word is found by dividing, so what is left over does not matter.
+            Place::Own(m) => {
+                let shift = match m.at {
+                    None => self.b.u32((m.fixed % 4 * 8) as u32),
+                    Some(at) => {
+                        let (fixed, three) = (self.b.u32(m.fixed as u32), self.b.u32(3));
+                        let at = self.b.run(op::IAdd, uint, &[at, fixed]);
+                        let byte = self.b.run(op::BitwiseAnd, uint, &[at, three]);
+                        self.b.run(op::ShiftLeftLogical, uint, &[byte, three])
+                    }
+                };
+                (at, shift)
+            }
+        }
+    }
+
+    fn load(&mut self, ty: TypeId, at: Place) -> Result<Id> {
         let t = self.reg_type(ty)?;
         let m = self.m;
         Ok(match m.ty(ty) {
             Type::Float(32) => {
-                let w = self.word(at, by);
+                let w = self.word(at)?;
                 self.b.run(op::Bitcast, t, &[w])
             }
-            Type::Int(32) => self.word(at, by),
+            Type::Int(32) => self.word(at)?,
             Type::Int(64) | Type::Pointer(_) => {
-                let (low, high) = (self.word(at, by), self.word(at, by + 4));
+                let (low, high) = (self.word(at)?, self.word(at.plus(4))?);
                 let uint = self.b.uint();
                 let two = self.b.vector(uint, 2);
                 let pair = self.b.run(op::CompositeConstruct, two, &[low, high]);
                 self.b.run(op::Bitcast, t, &[pair])
             }
-            Type::Float(16) | Type::Int(8 | 16) => {
-                let (at, long, uint) = (self.plus(at, by), self.b.long(), self.b.uint());
-                let (three, mask) = (self.b.u64(3), self.b.u64(!3));
-                let start = self.b.run(op::BitwiseAnd, long, &[at, mask]);
-                let word = self.word(start, 0);
-                let byte = self.b.run(op::BitwiseAnd, long, &[at, three]);
-                let byte = self.b.run(op::UConvert, uint, &[byte]);
-                let eight = self.b.u32(3);
-                let shift = self.b.run(op::ShiftLeftLogical, uint, &[byte, eight]);
+            Type::Float(16) | Type::Int(1 | 8 | 16) => {
+                let (start, shift) = self.inside_word(at);
+                let (word, uint) = (self.word(start)?, self.b.uint());
                 let v = self.b.run(op::ShiftRightLogical, uint, &[word, shift]);
-                if *m.ty(ty) == Type::Float(16) { self.unpack_half(v) } else { self.cut(ty, v)? }
+                match m.ty(ty) {
+                    Type::Float(_) => self.unpack_half(v),
+                    Type::Int(1) => {
+                        let (one, zero) = (self.b.u32(1), self.b.u32(0));
+                        let bit = self.b.run(op::BitwiseAnd, uint, &[v, one]);
+                        self.b.run(op::INotEqual, t, &[bit, zero])
+                    }
+                    _ => self.cut(ty, v)?,
+                }
             }
             Type::Vector(n, e) => {
                 let size = self.layout(*e)?.0;
-                let parts = (0..u64::from(*n)).map(|i| self.load(*e, at, by + i * size)).collect::<Result<Vec<_>>>()?;
+                let parts = (0..u64::from(*n)).map(|i| self.load(*e, at.plus(i * size))).collect::<Result<Vec<_>>>()?;
                 if *n == 1 { parts[0] } else { self.b.run(op::CompositeConstruct, t, &parts) }
             }
             Type::Array(n, e) => {
                 let size = self.layout(*e)?.0;
-                let parts = (0..*n).map(|i| self.load(*e, at, by + i * size)).collect::<Result<Vec<_>>>()?;
+                let parts = (0..*n).map(|i| self.load(*e, at.plus(i * size))).collect::<Result<Vec<_>>>()?;
                 self.b.run(op::CompositeConstruct, t, &parts)
             }
             Type::Struct { fields, packed } => {
                 let mut parts = Vec::new();
                 for (i, &f) in fields.iter().enumerate() {
                     let offset = self.field_offset(fields, *packed, i)?;
-                    parts.push(self.load(f, at, by + offset)?);
+                    parts.push(self.load(f, at.plus(offset))?);
                 }
                 self.b.run(op::CompositeConstruct, t, &parts)
             }
@@ -1084,24 +1337,84 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    fn store(&mut self, ty: TypeId, at: Id, v: Id) -> Result<()> {
-        let uint = self.b.uint();
-        match self.m.ty(ty) {
+    fn store(&mut self, ty: TypeId, at: Place, v: Id) -> Result<()> {
+        let (m, uint) = (self.m, self.b.uint());
+        match m.ty(ty) {
             Type::Float(32) | Type::Int(32) => {
-                let v = if *self.m.ty(ty) == Type::Int(32) { v } else { self.b.run(op::Bitcast, uint, &[v]) };
-                let pointer = self.word_pointer(at);
-                self.b.act(op::Store, &[pointer, v, 2, 4]);
+                let v = if *m.ty(ty) == Type::Int(32) { v } else { self.b.run(op::Bitcast, uint, &[v]) };
+                let (pointer, how) = self.word_pointer(at)?;
+                self.b.act(op::Store, &[&[pointer, v], how].concat());
             }
-            Type::Vector(n @ 2..=4, e) => {
-                let (n, e, size) = (*n, *e, self.layout(*e)?.0);
-                let t = self.reg_type(e)?;
-                for i in 0..n {
-                    let part = self.b.run(op::CompositeExtract, t, &[v, i]);
-                    let to = self.plus(at, u64::from(i) * size);
-                    self.store(e, to, part)?;
+            Type::Int(64) | Type::Pointer(_) => {
+                let two = self.b.vector(uint, 2);
+                let pair = self.b.run(op::Bitcast, two, &[v]);
+                for i in 0..2 {
+                    let half = self.b.run(op::CompositeExtract, uint, &[pair, i]);
+                    let (pointer, how) = self.word_pointer(at.plus(4 * u64::from(i)))?;
+                    self.b.act(op::Store, &[&[pointer, half], how].concat());
+                }
+            }
+            // In a buffer, others may be writing the rest of the word at the same time.
+            Type::Float(16) | Type::Int(1 | 8 | 16) if matches!(at, Place::Own(_)) => {
+                let (one, zero) = (self.b.u32(1), self.b.u32(0));
+                let (bits, v) = match m.ty(ty) {
+                    Type::Float(_) => (16, self.pack_half(v)),
+                    Type::Int(1) => (8, self.b.run(op::Select, uint, &[v, one, zero])),
+                    Type::Int(bits) => (*bits, v),
+                    _ => unreachable!(),
+                };
+                let (start, shift) = self.inside_word(at);
+                let (old, mask, all) = (self.word(start)?, self.b.u32((1 << bits) - 1), self.b.u32(u32::MAX));
+                let mask = self.b.run(op::ShiftLeftLogical, uint, &[mask, shift]);
+                let others = self.b.run(op::BitwiseXor, uint, &[mask, all]);
+                let old = self.b.run(op::BitwiseAnd, uint, &[old, others]);
+                let v = self.b.run(op::ShiftLeftLogical, uint, &[v, shift]);
+                let v = self.b.run(op::BitwiseOr, uint, &[old, v]);
+                let (pointer, how) = self.word_pointer(start)?;
+                self.b.act(op::Store, &[&[pointer, v], how].concat());
+            }
+            Type::Vector(1, e) => self.store(*e, at, v)?,
+            Type::Vector(..) | Type::Array(..) | Type::Struct { .. } => {
+                let parts: Vec<(TypeId, u64)> = match m.ty(ty) {
+                    Type::Vector(n, e) => (0..u64::from(*n)).map(|i| Ok((*e, i * self.layout(*e)?.0))).collect::<Result<_>>()?,
+                    Type::Array(n @ ..=4096, e) => (0..*n).map(|i| Ok((*e, i * self.layout(*e)?.0))).collect::<Result<_>>()?,
+                    Type::Struct { fields, packed } => (0..fields.len()).map(|i| Ok((fields[i], self.field_offset(fields, *packed, i)?))).collect::<Result<_>>()?,
+                    _ => return Err(error!("array too large")),
+                };
+                for (i, (of, offset)) in parts.into_iter().enumerate() {
+                    let t = self.reg_type(of)?;
+                    let part = self.b.run(op::CompositeExtract, t, &[v, i as u32]);
+                    self.store(of, at.plus(offset), part)?;
                 }
             }
             t => return Err(error!("writing {t:?} to memory")),
+        }
+        Ok(())
+    }
+
+    /// `llvm.memcpy` and `llvm.memset`, for lengths and places that are multiples of four.
+    fn copy(&mut self, frame: &mut Frame, set: bool, arguments: &[Value]) -> Result<()> {
+        let argument = |i: usize| arguments.get(i).copied().ok_or_else(|| error!("copy without its arguments"));
+        let (to, from) = (self.memory(frame, argument(0)?)?, argument(1)?);
+        let length = self.m.integer(frame.f, argument(2)?).filter(|n| n % 4 == 0 && *n <= MAX_OWN);
+        let length = length.ok_or_else(|| error!("copy of an odd length"))?;
+        let whole = |p: Place| !matches!(p, Place::Own(m) if m.fixed % 4 != 0);
+        let from = if set {
+            let byte = self.m.integer(frame.f, from).ok_or_else(|| error!("memory filled with a value that is not a constant"))?;
+            Err(self.b.u32((byte as u32 & 255) * 0x0101_0101))
+        } else {
+            Ok(self.memory(frame, from)?)
+        };
+        if !whole(to) || from.is_ok_and(|f| !whole(f)) {
+            return Err(error!("copy between odd places"));
+        }
+        for at in (0..length).step_by(4) {
+            let v = match from {
+                Ok(f) => self.word(f.plus(at))?,
+                Err(v) => v,
+            };
+            let (pointer, how) = self.word_pointer(to.plus(at))?;
+            self.b.act(op::Store, &[&[pointer, v], how].concat());
         }
         Ok(())
     }
@@ -1119,8 +1432,13 @@ impl<'a> Emitter<'a> {
             return Ok(self.function(index, regs)?.map(|r| Reg::Id(r.0)));
         }
         if f.name.starts_with("llvm.") {
-            // Notes for the compiler: how long a variable lives, what can be assumed.
-            return if ty.is_none() { Ok(None) } else { Err(error!("function {} not supported", f.name)) };
+            let what = f.name[5..].split('.').next().unwrap_or_default();
+            return match what {
+                "memcpy" | "memmove" | "memset" => self.copy(frame, what == "memset", arguments).map(|()| None),
+                // Notes for the compiler: how long a variable lives, what can be assumed.
+                "lifetime" | "assume" | "dbg" | "invariant" | "experimental" | "donothing" if ty.is_none() => Ok(None),
+                _ => Err(error!("function {} not supported", f.name)),
+            };
         }
         let name = f.name.strip_prefix("air.").ok_or_else(|| error!("function {} not supported", f.name))?;
         if name.starts_with("sample_texture") || name.starts_with("read_texture") || name.starts_with("write_texture") {
@@ -1375,7 +1693,7 @@ fn operands(op: &Op) -> Vec<Value> {
         Op::Address(_, a, i) => [&[*a][..], i].concat(),
         Op::Phi(from) => from.iter().map(|f| f.0).collect(),
         Op::Call(_, a) => a.clone(),
-        Op::Local => vec![],
+        Op::Local(_) => vec![],
     }
 }
 

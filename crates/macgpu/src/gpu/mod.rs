@@ -46,6 +46,8 @@ pub struct Gpu {
     pool: usize,
     buffers: HashMap<Name, GuestBuffer>,
     images: HashMap<Name, Image>,
+    /// How many times each surface was written, by the guest or here. Many textures are over the same one.
+    surfaces: HashMap<u32, u64>,
     /// The records the textures and pipelines were made of. The guest gives a number to something else as soon as it
     /// wants, and its message about it may come late.
     records: HashMap<Name, Vec<u8>>,
@@ -106,6 +108,7 @@ impl Gpu {
             pool: 0,
             buffers: HashMap::new(),
             images: HashMap::new(),
+            surfaces: HashMap::new(),
             records: HashMap::new(),
             twins: HashMap::new(),
             sources: HashMap::new(),
@@ -184,7 +187,7 @@ impl Gpu {
 
         // What was written goes back to the guest.
         self.vk.barrier(self.list);
-        let mut copied = Vec::new();
+        let (mut copied, mut over) = (Vec::new(), HashSet::new());
         let mut names: HashSet<Name> = save.iter().filter(|s| s.1).map(|s| s.0).collect();
         names.extend(written.images.iter().filter(|n| self.images.get(n).is_some_and(|i| i.shared)));
         for n in names {
@@ -200,6 +203,16 @@ impl Gpu {
         self.keep_pictures(pictures);
         for c in copied {
             c.write(guest.task, guest.kernel);
+        }
+        for n in &written.images {
+            if let Some(i) = self.images.get_mut(n)
+                && let Some(s) = i.surface
+            {
+                let version = self.surfaces.entry(s).or_default();
+                *version += 1;
+                // Two textures over the same surface in one work: neither has what the other wrote.
+                i.version = if over.insert(s) { *version } else { 0 };
+            }
         }
         for n in save.iter().map(|s| s.0).chain(written.buffers) {
             if let Some(b) = self.buffers.get_mut(&n).filter(|b| b.loaded_in == self.work) {
@@ -263,13 +276,22 @@ impl Gpu {
     /// The guest wrote these: `references` are entries of 5 to 8 bytes that start with the number.
     pub fn invalidate(&mut self, task: u32, references: &[u8]) {
         for r in references.chunks_exact(8) {
+            self.changed(task, u32_at(r, 0));
             if let Some(i) = self.images.get_mut(&(task, u32_at(r, 0))) {
                 i.ready = false;
             }
         }
     }
 
+    /// The guest wrote a surface, or its number is of another one now.
+    pub fn changed(&mut self, task: u32, reference: u32) {
+        if task == 0 {
+            *self.surfaces.entry(reference).or_default() += 1;
+        }
+    }
+
     pub fn forget(&mut self, task: u32, reference: u32) {
+        self.changed(task, reference);
         let name = (task, reference);
         if let Some(b) = self.buffers.remove(&name) {
             self.vk.free_buffer(b.copy);
@@ -379,7 +401,9 @@ impl Gpu {
             self.images.insert(name, image);
         }
         let (work, i) = (self.work, self.images.get_mut(&name)?);
-        if !i.ready || i.shared && i.loaded_in != work {
+        let version = i.surface.map(|s| *self.surfaces.entry(s).or_insert(1));
+        if !i.ready || i.shared && i.loaded_in != work && version != Some(i.version) {
+            i.version = version.unwrap_or(0);
             self.times.textures += u64::from(i.size.0) * u64::from(i.size.1) * 4;
             i.load(&mut self.vk, &mut self.arena, self.before, guest.task, guest.kernel);
         }
