@@ -2,7 +2,7 @@
 //! bring (OpenCore's disk images). Boot managers with their own file system drivers read the disk through these.
 use super::{Open, devpath, protocols, st};
 use alloc::boxed::Box;
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use core::ffi::c_void;
 use fwcore::block::{BlockRead, SECTOR};
 use r_efi::efi::{self, Boolean, Handle, Status};
@@ -182,12 +182,32 @@ unsafe extern "efiapi" fn disk_stop(this: *mut driver_binding::Protocol, h: Hand
     s
 }
 
+/// Handles for the PCI bus and the disk controllers, with nothing but their device paths. OpenCore walks a path one
+/// device at a time to repair the ones macOS writes for its installer.
+fn install_buses() {
+    let mut done: Vec<Vec<u8>> = Vec::new();
+    for v in &st().volumes {
+        let mut at = 0;
+        // ACPI and hardware nodes: what comes before the disk.
+        while let Some(&[1 | 2, _, low, high]) = v.path.get(at..at + 4) {
+            at += u16::from_le_bytes([low, high]).max(4) as usize;
+            let Some(bus) = v.path.get(..at) else { break };
+            // A virtio disk is the controller itself, and has its handle already.
+            if !done.iter().any(|d| d == bus) && !st().volumes.iter().any(|v| v.path == bus) {
+                done.push(bus.to_vec());
+                protocols::install(protocols::new_handle(), &device_path::PROTOCOL_GUID, devpath::leak([bus, &devpath::end()].concat()) as *mut c_void);
+            }
+        }
+    }
+}
+
 /// Creates one handle per volume: device path, Block I/O, Disk I/O and, on FAT volumes, Simple File System.
 pub fn install_volumes() {
     let driver = protocols::new_handle();
     let binding = &raw mut DRIVER;
     unsafe { ((*binding).image_handle, (*binding).driver_binding_handle) = (driver, driver) };
     protocols::install(driver, &driver_binding::PROTOCOL_GUID, binding as *mut c_void);
+    install_buses();
     for i in 0..st().volumes.len() {
         let v = &st().volumes[i];
         let (cdrom, block_size) = (v.disk.borrow().cdrom, v.disk.borrow().block_size());
