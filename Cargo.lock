@@ -91,6 +91,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "air"
+version = "0.1.0"
+
+[[package]]
 name = "alacritty_terminal"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
