@@ -90,10 +90,12 @@ impl Program {
     }
 
     fn run(self, args: &[&str], command: &[String]) -> Result<()> {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let program = find(self.key()).with_context(|| format!("{} is not installed", self.name()))?;
-        let out = Command::new(program).args(args).args(command).current_dir(home()).stdin(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW).output()?;
+        let mut run = Command::new(program);
+        run.args(args).args(command).current_dir(home()).stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut run, 0x0800_0000); // CREATE_NO_WINDOW
+        let out = run.output()?;
         if !out.status.success() {
             let said = [out.stderr, out.stdout].map(|b| String::from_utf8_lossy(&b).trim().to_string());
             bail!("{}: {}", self.name(), said.into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| out.status.to_string()));
@@ -104,7 +106,7 @@ impl Program {
 
 /// What starts the server next to this program, with the VMs in `vms`.
 fn command(vms: &Path) -> Result<Vec<String>> {
-    let server = engine::launch::sibling("sharpnessvm-mcp.exe")?;
+    let server = engine::launch::sibling(engine::launch::MCP)?;
     Ok([server.as_os_str(), "--home".as_ref(), std::path::absolute(vms)?.as_os_str()].map(|s| s.to_string_lossy().into_owned()).to_vec())
 }
 
@@ -127,13 +129,19 @@ fn change_cursor(command: Option<&[String]>) -> Result<()> {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default()
+    library::home_dir().unwrap_or_default()
 }
 
 /// The program `name` in the `PATH`.
 fn find(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).flat_map(|d| ["exe", "cmd"].map(|e| d.join(format!("{name}.{e}")))).find(|p| p.is_file())
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if cfg!(unix) {
+        // Programs opened from the desktop do not get what the shell adds to the `PATH`.
+        dirs.extend([".local/bin", ".npm-global/bin", ".bun/bin"].map(|d| home().join(d)));
+    }
+    dirs.iter().flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| p.is_file())
 }
 
 /// The `mcp.json` of Cursor with this server in it, or without it, and everything else as it was.

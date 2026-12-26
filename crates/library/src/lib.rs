@@ -457,8 +457,12 @@ pub fn default_root() -> PathBuf {
     if let Some(p) = std::env::var_os("SHARPNESSVM_HOME") {
         return PathBuf::from(p);
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-    home.unwrap_or_else(|| PathBuf::from(".")).join("SharpnessVM")
+    home_dir().unwrap_or_else(|| PathBuf::from(".")).join("SharpnessVM")
+}
+
+/// The user's folder.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty()).map(PathBuf::from)
 }
 
 fn validate(c: &VmConfig) -> Result<()> {

@@ -8,13 +8,14 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use engine::{launch, server, tray};
-use windows::Win32::System::Threading::{
-    GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-    PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
-};
 
 /// Windows slows down programs without a window to save power; a VM is not background work.
+#[cfg(windows)]
 fn full_speed() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    };
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
@@ -82,6 +83,7 @@ fn main() {
                 std::process::exit(2); // and leave the log of the other one alone
             }
             log_to(File::create(Path::new(dir).join(server::LOG_FILE)).ok());
+            #[cfg(windows)]
             full_speed();
             // There is only one tray: a second one leaves by itself.
             if std::env::var_os("SHARPNESSVM_NO_TRAY").is_none()

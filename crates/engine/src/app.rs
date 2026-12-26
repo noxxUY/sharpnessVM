@@ -7,7 +7,6 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 use crate::pipe::{Listener, Pipe};
 
@@ -35,7 +34,8 @@ pub fn tell(library: &Path, request: &Request) -> bool {
         return false;
     }
     // The other process may only take the foreground if the one that has it says so.
-    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    #[cfg(windows)]
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY) };
     let sent = Pipe::connect(&name(library)).and_then(|p| {
         p.send(request)?;
         p.receive::<bool>(Some(Duration::from_secs(2)))

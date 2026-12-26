@@ -1,9 +1,7 @@
-//! The icon by the clock: shows that VMs are on while no window does, and leads back to them.
+//! The icon as Windows shows it, with a menu of our own.
 
-use i18n::{app::tr, trf};
+use i18n::app::tr;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::Path;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -16,13 +14,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::client::{self, Info};
-use crate::{app, launch};
+use super::{Watch, open_app, stop, tip_for, warning};
+use crate::client::Info;
 
 const CALLBACK: u32 = WM_APP + 1;
 const TIMER: usize = 1;
-/// Seconds without a VM before the icon goes away: a VM being restarted should not make it blink.
-const LINGER: u32 = 3;
 const OPEN: usize = 1;
 const STOP_ALL: usize = 2;
 /// Menu entries of the VM number `i`: `FIRST + 2 * i` shows it, the next one stops it.
@@ -30,27 +26,13 @@ const FIRST: usize = 100;
 
 #[derive(Default)]
 struct Tray {
-    vms: HashMap<String, Info>,
-    empty_for: u32,
+    watch: Watch,
     tip: String,
-    /// The app was open at the last look.
-    app_open: bool,
-    /// The note about VMs going on in the background was shown.
-    told: bool,
     taskbar_created: u32,
 }
 
 thread_local! {
     static TRAY: RefCell<Tray> = RefCell::default();
-}
-
-impl Tray {
-    /// By name, so the menu keeps its order.
-    fn sorted(&self) -> Vec<Info> {
-        let mut v: Vec<Info> = self.vms.values().cloned().collect();
-        v.sort_by_key(|i| i.name.to_lowercase());
-        v
-    }
 }
 
 fn copy_text(dst: &mut [u16], text: &str) {
@@ -91,83 +73,34 @@ fn balloon(hwnd: HWND, tip: &str, title: &str, text: &str) {
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
 }
 
-fn tip_for(vms: &[Info]) -> String {
-    match vms {
-        [] => "SharpnessVM".into(),
-        [one] => trf!("SharpnessVM: {} encendida", one.name),
-        many => trf!("SharpnessVM: {} máquinas encendidas", many.len()),
-    }
-}
-
 /// Every second: which VMs are on, and whether anybody still shows them.
 fn tick(hwnd: HWND) {
     TRAY.with_borrow_mut(|t| {
-        client::running(&mut t.vms);
-        t.empty_for = if t.vms.is_empty() { t.empty_for + 1 } else { 0 };
-        if t.empty_for > LINGER {
+        let Some(seen) = t.watch.look() else {
             let _ = unsafe { DestroyWindow(hwnd) };
             return;
+        };
+        if seen.tip != t.tip {
+            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon_data(hwnd, &seen.tip)) };
+            t.tip = seen.tip;
         }
-        let vms = t.sorted();
-        let tip = tip_for(&vms);
-        if tip != t.tip {
-            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon_data(hwnd, &tip)) };
-            t.tip = tip;
+        if let Some((title, text)) = seen.note {
+            balloon(hwnd, &t.tip, title, &text);
         }
-        let open = vms.iter().filter_map(|v| v.dir.parent()).any(app::is_open);
-        if t.app_open && !open && !vms.is_empty() && !t.told {
-            t.told = true;
-            let text = match &vms[..] {
-                [one] => trf!("«{}» quedó encendida. Tocá este ícono para verla o detenerla.", one.name),
-                many => trf!("Quedaron {} máquinas encendidas. Tocá este ícono para verlas o detenerlas.", many.len()),
-            };
-            balloon(hwnd, &t.tip, tr("SharpnessVM sigue funcionando"), &text);
-        }
-        t.app_open = open;
     });
 }
 
-/// Opens the app on the library of `vm`, or asks the one that is open.
-fn open_app(vm: Option<&Info>, show: bool) {
-    let library = vm.and_then(|v| v.dir.parent()).map_or_else(library::default_root, Path::to_path_buf);
-    let request = match vm {
-        Some(v) if show => app::Request::Show(v.name.clone()),
-        _ => app::Request::Open,
-    };
-    if app::tell(&library, &request) {
-        return;
-    }
-    // SAFETY: this thread is the only one that reads or writes the environment of the tray process.
-    unsafe { std::env::set_var("SHARPNESSVM_HOME", &library) };
-    let args: Vec<&str> = match &request {
-        app::Request::Show(n) => vec!["--show", n],
-        _ => vec![],
-    };
-    if let Err(e) = launch::sibling(launch::APP).and_then(|exe| launch::detached(&exe, &args)) {
-        log::error!("the app did not open: {e}");
-    }
-}
-
 fn confirm_stop(hwnd: HWND, vms: &[Info]) {
-    let text = match vms {
-        [] => return,
-        [one] => trf!("¿Detener «{}»?", one.name),
-        many => trf!("¿Detener las {} máquinas encendidas?", many.len()),
-    };
-    let text = format!("{text}\n\n{}", tr("Es como cortar la luz: se pierde lo que no se guardó. Si podés, apagá desde adentro."));
+    let Some(text) = warning(vms) else { return };
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND;
     if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("SharpnessVM"), style) } != IDYES {
         return;
     }
-    for vm in vms {
-        if let Err(e) = client::stop(&vm.dir) {
-            log::error!("{} did not stop: {e:#}", vm.name);
-        }
-    }
+    stop(vms);
 }
 
 fn menu(hwnd: HWND) -> Result<()> {
-    let vms = TRAY.with_borrow(Tray::sorted);
+    let vms = TRAY.with_borrow(|t| t.watch.sorted());
     let choice = unsafe {
         let menu = CreatePopupMenu()?;
         for (i, vm) in vms.iter().enumerate() {
@@ -216,7 +149,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 }
             }
             NIN_SELECT => {
-                let vms = TRAY.with_borrow(Tray::sorted);
+                let vms = TRAY.with_borrow(|t| t.watch.sorted());
                 open_app(vms.first(), vms.len() == 1);
             }
             _ => {}

@@ -108,6 +108,13 @@ fn main() {
         }));
     }
     let args: Vec<String> = std::env::args().collect();
+    // The tray icon says which library its machines are in.
+    if let Some(home) = args.iter().position(|a| a == "--home").and_then(|i| args.get(i + 1)).map(std::path::Path::new)
+        && home != library::default_root()
+    {
+        // SAFETY: no other thread has started yet.
+        unsafe { std::env::set_var("SHARPNESSVM_HOME", home) };
+    }
     i18n::set(library::language::current());
     let fb_demo = args.iter().any(|a| a == "--fb-demo");
     let selftest = args.iter().position(|a| a == "--selftest").and_then(|i| args.get(i + 1)).cloned();
