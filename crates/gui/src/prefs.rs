@@ -76,7 +76,7 @@ pub fn set(cx: &mut App, change: impl FnOnce(&mut Prefs)) {
     let mut p = get(cx);
     change(&mut p);
     cx.set_global(p);
-    if let Err(e) = std::fs::write(path(), p.text()) {
+    if let Err(e) = library::write_atomic(&path(), p.text().as_bytes()) {
         log::warn!("the preferences were not saved: {e}");
     }
 }

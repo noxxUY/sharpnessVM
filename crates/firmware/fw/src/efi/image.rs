@@ -120,7 +120,10 @@ pub fn load_from_volume(volume: usize, path: &str, parent: Handle, options: &[u1
     let base = memory::map().allocate(AllocKind::AnyPages, T_LOADER_CODE, pages).map_err(|_| Status::OUT_OF_RESOURCES)?;
     let dest = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, (pages * PAGE) as usize) };
     pe::load_with(
-        |off, buf| esp.read_at(&file, off as u64, buf).map(|_| ()).map_err(|_| pe::PeError::Truncated),
+        |off, buf| match esp.read_at(&file, off as u64, buf) {
+            Ok(n) if n == buf.len() => Ok(()),
+            _ => Err(pe::PeError::Truncated),
+        },
         &head,
         &info,
         dest,

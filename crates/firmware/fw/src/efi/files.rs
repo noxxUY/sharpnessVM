@@ -136,7 +136,7 @@ unsafe extern "efiapi" fn f_read(this: *mut file::Protocol, size: *mut usize, bu
         if me.listing.is_none() {
             me.listing = fs.read_dir(&me.entry).ok();
         }
-        let list = me.listing.as_ref().unwrap();
+        let Some(list) = me.listing.as_ref() else { return Status::DEVICE_ERROR };
         let Some(e) = list.get(me.next) else {
             unsafe { *size = 0 };
             return Status::SUCCESS;

@@ -124,7 +124,8 @@ fn parse_size(s: &str) -> Result<u64, String> {
         Some('G' | 'g') => (&s[..s.len() - 1], 1 << 30),
         _ => (s, 1),
     };
-    num.parse::<u64>().map(|n| n * mult).map_err(|e| format!("invalid size `{s}`: {e}"))
+    let n = num.parse::<u64>().map_err(|e| format!("invalid size `{s}`: {e}"))?;
+    n.checked_mul(mult).ok_or_else(|| format!("size `{s}` is too large"))
 }
 
 fn main() {

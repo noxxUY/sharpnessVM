@@ -9,10 +9,11 @@ mod placement;
 pub use net::{HostFwd, UserNetConfig};
 
 use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use devices::bus::{Bus, SharedDevice};
 use devices::ioapic::{ApicMessage, IoApic};
 use devices::irq::InterruptSink;
@@ -514,7 +515,10 @@ impl<H: Hypervisor> Machine<H> {
                     .name(format!("vcpu{i}"))
                     .spawn(move || {
                         placement::place_vcpu_thread(i);
-                        if let Err(e) = vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control, debug_memory.as_deref()) {
+                        // Without the stop, a bug in a device would leave the other vCPUs and the timer running forever.
+                        let run = || vcpu_loop(i, vcpu, &pio, &mmio, &fast, &control, debug_memory.as_deref());
+                        let result = catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|p| Err(anyhow!("internal error: {}", panic_text(&*p))));
+                        if let Err(e) = result {
                             control.request_stop(StopReason::Error(format!("vcpu{i}: {e:#}")));
                         }
                         control.vcpu_exited();
@@ -528,6 +532,11 @@ impl<H: Hypervisor> Machine<H> {
         let _ = timer.join();
         self.control.stop_reason().unwrap_or(StopReason::Error("vCPUs exited without a stop reason".into()))
     }
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    let text = payload.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("panic")
 }
 
 /// Per-vCPU exit counters, printed at the end when `SHARPNESSVM_STATS` is set.
@@ -551,7 +560,7 @@ impl ExitStats {
 
     fn print(&self, index: usize, total: std::time::Duration) {
         let mut v: Vec<_> = self.by_kind.iter().collect();
-        v.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+        v.sort_by_key(|a| std::cmp::Reverse(a.1.0));
         let n: u64 = v.iter().map(|x| x.1.0).sum();
         eprintln!("[stats] vcpu{index}: {n} exits in {:.2?} ({:.0}/s)", total, n as f64 / total.as_secs_f64());
         for (k, (c, t)) in v.iter().take(15) {
@@ -670,5 +679,80 @@ impl devices::Device for PciConfigIoData {
     }
     fn write(&mut self, offset: u64, data: &[u8]) {
         PciConfigIo(self.0.clone()).write(4 + offset, data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct BrokenHv;
+    struct BrokenVm;
+    struct BrokenVcpu(u32);
+
+    impl Hypervisor for BrokenHv {
+        type Vm = BrokenVm;
+        fn create_vm(&self, _: &VmConfig) -> hv::Result<BrokenVm> {
+            Ok(BrokenVm)
+        }
+    }
+
+    impl Vm for BrokenVm {
+        type Vcpu = BrokenVcpu;
+        unsafe fn map_memory(&self, _: u64, _: *mut u8, _: u64, _: MemFlags) -> hv::Result<()> {
+            Ok(())
+        }
+        fn unmap_memory(&self, _: u64, _: u64) -> hv::Result<()> {
+            Ok(())
+        }
+        fn create_vcpu(&self, index: u32) -> hv::Result<BrokenVcpu> {
+            Ok(BrokenVcpu(index))
+        }
+        fn inject_interrupt(&self, _: Interrupt) -> hv::Result<()> {
+            Ok(())
+        }
+        fn register_doorbell(&self, _: u64, _: u32) -> hv::Result<Arc<dyn hv::Doorbell>> {
+            Err(hv::Error::Unsupported("doorbell".into()))
+        }
+    }
+
+    impl Vcpu for BrokenVcpu {
+        fn run(&mut self) -> hv::Result<Exit> {
+            assert!(self.0 != 1, "broken on purpose");
+            Ok(Exit::Halt)
+        }
+        fn complete_read(&mut self, _: u64) -> hv::Result<()> {
+            Ok(())
+        }
+        fn regs(&self) -> hv::Result<hv::Regs> {
+            Ok(hv::Regs::default())
+        }
+        fn kicker(&self) -> hv::VcpuKicker {
+            hv::VcpuKicker::new(|| {})
+        }
+    }
+
+    #[test]
+    fn a_panic_on_one_vcpu_stops_the_machine() {
+        let cfg = MachineConfig {
+            mem_bytes: 64 << 20,
+            cpus: 2,
+            firmware: vec![0; 16],
+            serial_out: Box::new(std::io::sink()),
+            debugcon_out: Box::new(std::io::sink()),
+            boot_timeout_ms: None,
+            disks: Vec::new(),
+            doorbells: false,
+            enlightenments: false,
+            net: None,
+            display: false,
+            resolution: None,
+            gpu: false,
+        };
+        let machine = Machine::new(&BrokenHv, cfg).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(machine.run()));
+        let reason = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the machine hangs");
+        assert_eq!(reason, StopReason::Error("vcpu1: internal error: broken on purpose".into()));
     }
 }

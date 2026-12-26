@@ -28,7 +28,7 @@ fn u64at(b: &[u8], o: usize) -> u64 {
 }
 
 /// Table at physical address `addr` inside a blob built for `base`.
-fn table<'a>(blob: &'a [u8], base: u64, addr: u64) -> &'a [u8] {
+fn table(blob: &[u8], base: u64, addr: u64) -> &[u8] {
     let off = (addr - base) as usize;
     let len = u32at(blob, off + 4) as usize;
     &blob[off..off + len]

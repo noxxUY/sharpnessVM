@@ -6,7 +6,9 @@
 use crate::ops::Op;
 use crate::{Error, InterpLoc, Interpolate, Semantic, Stage};
 
-const MAX_TEXT: usize = 8 << 20;
+const MAX_TEXT: usize = 4 << 20;
+/// Declarations and instructions of a shader; each takes far more memory parsed than as text.
+const MAX_ITEMS: usize = 1 << 18;
 const MAX_IMMEDIATES: usize = 1024;
 /// Same limit as `TGSI_FULL_MAX_TEX_OFFSETS`.
 const MAX_TEX_OFFSETS: usize = 4;
@@ -615,6 +617,9 @@ impl Parser<'_> {
             if self.pos >= self.text.len() {
                 break;
             }
+            if items.len() >= MAX_ITEMS {
+                return self.err("too many instructions");
+            }
             let start = self.pos;
             if self.uint_wrapping().is_some() && self.eat_token(b':') {
                 self.white();
@@ -722,7 +727,7 @@ impl Parser<'_> {
         }
         self.white();
         let mut mask = 0;
-        for (i, c) in [b'X', b'Y', b'Z', b'W'].into_iter().enumerate() {
+        for (i, c) in b"XYZW".iter().copied().enumerate() {
             if self.peek().to_ascii_uppercase() == c {
                 self.pos += 1;
                 mask |= 1 << i;

@@ -12,7 +12,7 @@ pub mod input;
 pub mod queue;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::bus::{from_u64, to_u64};
 use crate::irq::{DoorbellProvider, InterruptSink, MmioFastPath};
@@ -70,6 +70,8 @@ struct MsixEntry {
     addr: u64,
     data: u32,
     masked: bool,
+    /// Raised while masked; sent when the guest unmasks it.
+    pending: bool,
 }
 
 struct Msix {
@@ -93,13 +95,25 @@ impl Shared {
     fn signal(&self, vector: u16) {
         let mut m = self.msix.lock().unwrap();
         m.isr |= 1;
-        if !m.enabled || m.function_mask || vector == 0xFFFF {
+        if !m.enabled || vector == 0xFFFF {
             // INTx is not wired on this machine; drivers without MSI-X poll the used ring.
             return;
         }
-        if let Some(e) = m.entries.get(vector as usize).copied() {
-            drop(m);
-            if !e.masked {
+        if let Some(e) = m.entries.get_mut(vector as usize) {
+            e.pending = true;
+        }
+        self.send_pending(m);
+    }
+
+    /// Sends the raised interrupts that nothing masks.
+    fn send_pending(&self, mut m: MutexGuard<Msix>) {
+        if !m.enabled || m.function_mask {
+            return;
+        }
+        for i in 0..m.entries.len() {
+            let e = &mut m.entries[i];
+            if e.pending && !e.masked {
+                e.pending = false;
                 self.irq.msi(e.addr, e.data);
             }
         }
@@ -253,7 +267,10 @@ impl<D: VirtioDevice> VirtioPci<D> {
         self.shared.queues.iter().for_each(|q| q.lock().unwrap().reset());
         self.driver_features = 0;
         self.status = 0;
-        self.shared.msix.lock().unwrap().isr = 0;
+        let mut m = self.shared.msix.lock().unwrap();
+        m.isr = 0;
+        m.entries.iter_mut().for_each(|e| e.pending = false);
+        drop(m);
         self.msix_config = 0xFFFF;
     }
 
@@ -420,6 +437,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
                 let mut m = self.shared.msix.lock().unwrap();
                 m.enabled = b & 0x80 != 0;
                 m.function_mask = b & 0x40 != 0;
+                self.shared.send_pending(m);
             }
         }
     }
@@ -448,7 +466,11 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
                     _ => 0,
                 })
             }
-            _ => 0, // PBA: nothing pending (masked interrupts are dropped)
+            o => {
+                let m = self.shared.msix.lock().unwrap();
+                let first = (o - MSIX_PBA) as usize * 8;
+                m.entries.iter().skip(first).take(64).enumerate().fold(0, |v, (i, e)| v | u64::from(e.pending) << i)
+            }
         };
         from_u64(v, data);
     }
@@ -494,7 +516,8 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
             o if o < MSIX_TABLE => self.notify(((o - NOTIFY) / NOTIFY_MULTIPLIER as u64) as usize),
             o if o < MSIX_PBA => {
                 let (i, field) = (((o - MSIX_TABLE) / 16) as usize, (o - MSIX_TABLE) % 16);
-                if let Some(e) = self.shared.msix.lock().unwrap().entries.get_mut(i) {
+                let mut m = self.shared.msix.lock().unwrap();
+                if let Some(e) = m.entries.get_mut(i) {
                     match (field, data.len()) {
                         (0, 8) => e.addr = v,
                         (0, _) => e.addr = (e.addr & !0xFFFF_FFFF) | (v & 0xFFFF_FFFF),
@@ -504,6 +527,7 @@ impl<D: VirtioDevice> PciFunction for VirtioPci<D> {
                         _ => {}
                     }
                 }
+                self.shared.send_pending(m);
             }
             _ => {}
         }
@@ -560,5 +584,79 @@ impl<D: VirtioDevice> PciFunction for VirtioHandle<D> {
     }
     fn bar_moved(&mut self, bar: u8, addr: Option<u64>) {
         self.0.lock().unwrap().bar_moved(bar, addr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::{GuestMemoryExt, TestMemory};
+
+    /// Returns every buffer as it comes.
+    struct Echo;
+    impl VirtioDevice for Echo {
+        fn device_type(&self) -> u16 {
+            1
+        }
+        fn features(&self) -> u64 {
+            VIRTIO_F_VERSION_1
+        }
+        fn queue_count(&self) -> usize {
+            1
+        }
+        fn read_config(&self, _: u64, _: &mut [u8]) {}
+        fn process_queue(&mut self, _: usize, q: &mut Queue, mem: &dyn GuestMemoryAccess) -> bool {
+            while let Ok(Some(c)) = q.pop(mem) {
+                q.push_used(mem, c.head, 0).unwrap();
+            }
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct Msis(Mutex<Vec<(u64, u32)>>);
+    impl InterruptSink for Msis {
+        fn msi(&self, addr: u64, data: u32) {
+            self.0.lock().unwrap().push((addr, data));
+        }
+        fn set_gsi(&self, _: u32, _: bool) {}
+    }
+
+    #[test]
+    fn an_interrupt_raised_while_masked_arrives_later() {
+        let (mem, msis) = (Arc::new(TestMemory::new(0x10000)), Arc::new(Msis::default()));
+        let mut d = VirtioPci::new(Echo, mem.clone(), msis.clone());
+        let w = |d: &mut VirtioPci<Echo>, o: u64, v: u32| d.bar_write(BAR, o, &v.to_le_bytes());
+        for (o, v) in [(0x1A, 0), (0x20, 0x1000), (0x28, 0x2000), (0x30, 0x3000), (0x1C, 1), (0x14, 4)] {
+            w(&mut d, o, v);
+        }
+        w(&mut d, MSIX_TABLE, 0xFEE0_0000);
+        w(&mut d, MSIX_TABLE + 8, 0x51);
+        d.config_write(CAP_MSIX + 3, &[0x80]);
+        let pending = |d: &mut VirtioPci<Echo>| {
+            let mut b = [0; 4];
+            d.bar_read(BAR, MSIX_PBA, &mut b);
+            u32::from_le_bytes(b)
+        };
+        let mut submitted = 0;
+        let mut submit = |d: &mut VirtioPci<Echo>| {
+            submitted += 1;
+            mem.write_u16(0x2002, submitted).unwrap();
+            d.bar_write(BAR, NOTIFY, &[0, 0]);
+        };
+        // Masked by its table entry, as after a reset.
+        submit(&mut d);
+        assert_eq!((pending(&mut d), msis.0.lock().unwrap().len()), (1, 0));
+        w(&mut d, MSIX_TABLE + 12, 0);
+        assert_eq!(*msis.0.lock().unwrap(), [(0xFEE0_0000, 0x51)]);
+        assert_eq!(pending(&mut d), 0);
+        // Masked with the whole function.
+        d.config_write(CAP_MSIX + 3, &[0xC0]);
+        submit(&mut d);
+        assert_eq!((pending(&mut d), msis.0.lock().unwrap().len()), (1, 1));
+        d.config_write(CAP_MSIX + 3, &[0x80]);
+        assert_eq!((pending(&mut d), msis.0.lock().unwrap().len()), (0, 2));
+        submit(&mut d);
+        assert_eq!(msis.0.lock().unwrap().len(), 3);
     }
 }

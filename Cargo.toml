@@ -9,6 +9,24 @@ edition = "2024"
 version = "0.1.0"
 publish = false
 
+# `cargo clippy --workspace --all-targets` must come out clean. These are off because they only trade one way of
+# writing something for another.
+[workspace.lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+collapsible_if = "allow"
+collapsible_match = "allow"
+enum_variant_names = "allow"
+field_reassign_with_default = "allow"
+identity_op = "allow"
+large_enum_variant = "allow"
+len_without_is_empty = "allow"
+manual_checked_ops = "allow"
+manual_div_ceil = "allow"
+manual_is_multiple_of = "allow"
+needless_range_loop = "allow"
+new_without_default = "allow"
+type_complexity = "allow"
+
 [profile.release]
 debug = 1
 lto = "thin"

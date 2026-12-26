@@ -61,6 +61,9 @@ impl BlockBackend for std::fs::File {
         use std::os::windows::fs::FileExt;
         while !buf.is_empty() {
             let n = self.seek_write(buf, offset)?;
+            if n == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
             offset += n as u64;
             buf = &buf[n..];
         }
@@ -118,8 +121,21 @@ impl FileBackend {
                 o.open(path.as_ref()).map(std::sync::Mutex::new)
             })
             .collect::<std::io::Result<Vec<_>>>()?;
-        let len = files[0].lock().unwrap().metadata()?.len();
+        let first = files[0].lock().unwrap();
+        #[cfg(windows)]
+        claim(&first, read_only)?;
+        let len = first.metadata()?.len();
+        drop(first);
         Ok(Self { files, len })
+    }
+
+    /// The last check before the host file. Without it a write past the end makes the file grow, and Windows takes
+    /// offset `u64::MAX` as "append".
+    fn check_range(&self, offset: u64, len: u64) -> std::io::Result<()> {
+        match offset.checked_add(len) {
+            Some(end) if end <= self.len => Ok(()),
+            _ => Err(std::io::ErrorKind::InvalidInput.into()),
+        }
     }
 
     /// Runs `f` on a free handle (or waits for one).
@@ -135,6 +151,28 @@ impl FileBackend {
     }
 }
 
+/// Keeps two VMs from writing to the same image, which destroys its file system: a writer wants it alone, readers can
+/// share it. Windows drops the lock with the handle, also if the process dies. The locked byte is far past the end of
+/// any image, so ordinary reads and writes (a snapshot copy) never meet it.
+#[cfg(windows)]
+fn claim(file: &std::fs::File, read_only: bool) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, HANDLE};
+    use windows::Win32::Storage::FileSystem::{LOCK_FILE_FLAGS, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx};
+    use windows::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+    let mode = if read_only { LOCK_FILE_FLAGS(0) } else { LOCKFILE_EXCLUSIVE_LOCK };
+    let at = OVERLAPPED_0 { Anonymous: OVERLAPPED_0_0 { Offset: 0, OffsetHigh: 0x7FFF_FFFF } };
+    let mut ov = OVERLAPPED { Anonymous: at, ..Default::default() };
+    // SAFETY: the handle is open for as long as `file`, and `ov` outlives the call, which does not wait.
+    unsafe { LockFileEx(HANDLE(file.as_raw_handle()), mode | LOCKFILE_FAIL_IMMEDIATELY, None, 1, 0, &mut ov) }.map_err(|e| {
+        if e.code() == ERROR_LOCK_VIOLATION.to_hresult() {
+            std::io::Error::new(std::io::ErrorKind::ResourceBusy, "another running VM uses this disk")
+        } else {
+            e.into()
+        }
+    })
+}
+
 fn thread_slot() -> usize {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -148,15 +186,18 @@ impl BlockBackend for FileBackend {
         self.len
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.check_range(offset, buf.len() as u64)?;
         self.with_file(|f| f.read_at(offset, buf))
     }
     fn write_at(&self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        self.check_range(offset, buf.len() as u64)?;
         self.with_file(|f| f.write_at(offset, buf))
     }
     fn flush(&self) -> std::io::Result<()> {
         self.with_file(|f| f.sync_data())
     }
     fn discard(&self, offset: u64, len: u64) -> std::io::Result<()> {
+        self.check_range(offset, len)?;
         self.with_file(|f| f.discard(offset, len))
     }
 }
@@ -247,7 +288,8 @@ impl BlkCore {
                 st
             }
             T_FLUSH => {
-                if self.backend.flush().is_ok() {
+                // Windows refuses to flush a file that is not open for writing.
+                if self.read_only || self.backend.flush().is_ok() {
                     S_OK
                 } else {
                     S_IOERR
@@ -333,5 +375,47 @@ impl VirtioDevice for VirtioBlk {
 
     fn queue_processor(&self, _index: usize) -> Option<Arc<dyn QueueProcessor>> {
         Some(self.core.clone())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn image(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("sharpnessvm-blk-{name}-{}.img", std::process::id()));
+        std::fs::write(&path, [7u8; 4096]).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_guest_cannot_grow_the_image() {
+        let path = image("grow");
+        let disk = FileBackend::open(&path, false, 2).unwrap();
+        for offset in [4096, 4000, i64::MAX as u64, u64::MAX - 511, u64::MAX] {
+            assert!(disk.write_at(offset, &[1; 512]).is_err(), "write at {offset:#x}");
+            assert!(disk.read_at(offset, &mut [0; 512]).is_err(), "read at {offset:#x}");
+            assert!(disk.discard(offset, 512).is_err(), "discard at {offset:#x}");
+        }
+        disk.write_at(3584, &[1; 512]).unwrap();
+        drop(disk);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 4096);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn one_writer_or_many_readers() {
+        let path = image("share");
+        let writer = FileBackend::open(&path, false, 4).unwrap();
+        assert_eq!(FileBackend::open(&path, false, 1).err().unwrap().kind(), std::io::ErrorKind::ResourceBusy);
+        assert!(FileBackend::open(&path, true, 1).is_err());
+        // What a snapshot of a running VM does.
+        assert_eq!(std::fs::read(&path).unwrap().len(), 4096);
+        drop(writer);
+        let readers = [FileBackend::open(&path, true, 2).unwrap(), FileBackend::open(&path, true, 2).unwrap()];
+        assert!(FileBackend::open(&path, false, 1).is_err());
+        drop(readers);
+        FileBackend::open(&path, false, 1).unwrap();
+        std::fs::remove_file(&path).unwrap();
     }
 }

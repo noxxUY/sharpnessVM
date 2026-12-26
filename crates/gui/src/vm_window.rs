@@ -192,7 +192,7 @@ impl VmWindow {
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state(cx);
         let on = matches!(state, RunState::Running | RunState::Paused);
-        let copying = self.manager.read(cx).snap_busy.lock().unwrap().is_some();
+        let copying = self.manager.read(cx).is_copying(&self.name);
         let icon = |id: &'static str, path: &'static str, tip: &'static str| {
             Button::new(id).ghost().small().icon(Icon::empty().path(path)).tooltip(tip).accessibility_label(tip)
         };
@@ -228,7 +228,7 @@ impl VmWindow {
                 v.manager.update(cx, |m, cx| m.toggle_pause(&name, cx));
                 v.focus_content(window, cx);
             })))
-            .child(icon("vm-reset", "icons/rotate-ccw.svg", "Reiniciar").disabled(!on).on_click(cx.listener(|v, _, window, cx| {
+            .child(icon("vm-reset", "icons/rotate-ccw.svg", "Reiniciar").disabled(!on || copying).on_click(cx.listener(|v, _, window, cx| {
                 let name = v.name.clone();
                 v.manager.update(cx, |m, cx| m.confirm_power(&name, true, window, cx));
             })))

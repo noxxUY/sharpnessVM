@@ -2,8 +2,8 @@
 //! and copied back on restore (with the VM off).
 //!
 //! Layout: `<vm dir>/snapshots/<id>/snapshot.toml` plus one `disk<N>.img` per saved disk. The toml
-//! is written last, so a snapshot interrupted halfway is never listed (and is removed). Copies are
-//! sparse: 1 MiB chunks that are all zeros are not written, so an empty 2 GiB disk takes almost no
+//! is written last, and the directory is called `.new-<id>` until then, so a snapshot interrupted
+//! halfway is never listed (and is removed). Copies are sparse: 1 MiB chunks that are all zeros are not written, so an empty 2 GiB disk takes almost no
 //! space.
 //!
 //! Only disks are saved, not RAM: a snapshot taken while the VM runs is what the disk would hold
@@ -14,10 +14,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::Vm;
+use crate::{Vm, delete_dir, is_leftover, move_patiently, staging_dir, write_atomic};
 
 pub const SNAPSHOTS_DIR: &str = "snapshots";
 const INFO_FILE: &str = "snapshot.toml";
+/// In the VM directory while the disks are being replaced; holds the id of the snapshot.
+const PENDING_FILE: &str = "restore.pending";
 const CHUNK: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +70,7 @@ pub fn list(vm: &Vm) -> Vec<Snapshot> {
     let Ok(rd) = std::fs::read_dir(snapshots_dir(vm)) else { return vec![] };
     let mut out: Vec<Snapshot> = rd
         .flatten()
+        .filter(|e| !is_leftover(&e.file_name().to_string_lossy()))
         .filter_map(|e| {
             let text = std::fs::read_to_string(e.path().join(INFO_FILE)).ok()?;
             let mut s: Snapshot = toml::from_str(&text).ok()?;
@@ -102,7 +105,7 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
         .map(|id| (id.clone(), root.join(&id)))
         .find(|(_, d)| !d.exists())
         .unwrap();
-    std::fs::create_dir(&dir).with_context(|| format!("creando {}", dir.display()))?;
+    let staging = staging_dir(&root, &id)?;
     let result = (|| -> Result<Snapshot> {
         let sources: Vec<PathBuf> = disks.iter().map(|d| vm.resolve_disk(d)).collect();
         let mut total = 0;
@@ -113,7 +116,7 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
         let mut saved = Vec::new();
         for (i, (d, src)) in disks.iter().zip(&sources).enumerate() {
             let file = format!("disk{i}.img");
-            let size = copy_sparse(src, &dir.join(&file), &mut |n| progress(done + n, total))?;
+            let size = copy_sparse(src, &staging.join(&file), &mut |n| progress(done + n, total))?;
             done += size;
             saved.push(SnapshotDisk { source: d.path.clone(), file, size_bytes: size });
         }
@@ -124,11 +127,12 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
             taken_while_running,
             disks: saved,
         };
-        std::fs::write(dir.join(INFO_FILE), toml::to_string_pretty(&snap)?)?;
+        write_atomic(&staging.join(INFO_FILE), toml::to_string_pretty(&snap)?.as_bytes())?;
+        move_patiently(&staging, &dir).with_context(|| format!("creando {}", dir.display()))?;
         Ok(snap)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&staging);
     }
     result
 }
@@ -137,7 +141,8 @@ pub fn take(vm: &Vm, name: &str, taken_while_running: bool, progress: &mut dyn F
 /// open anywhere, this fails before anything is replaced.
 ///
 /// Each disk is first copied next to its target (`<disk>.restoring`) and then swapped in with a
-/// rename, so a failure halfway leaves every disk either fully old or fully restored.
+/// rename, so a failure halfway leaves every disk either fully old or fully restored. If that leaves
+/// some of each, [`check_whole`] fails until a restore gets to its end.
 pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
     let dir = snapshot_dir(vm, id)?;
     let snap = list(vm).into_iter().find(|s| s.id == id).context("snapshot ilegible")?;
@@ -147,6 +152,12 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
         .iter()
         .map(|d| if d.source.is_absolute() { d.source.clone() } else { vm.dir.join(&d.source) })
         .collect();
+    // The list comes from a file next to the VM: it must not reach a disk that belongs to another one by now.
+    let own: Vec<PathBuf> = vm.config.disks.iter().filter(|d| d.bus != crate::DiskBus::Cdrom).map(|d| vm.resolve_disk(d)).collect();
+    for (d, t) in snap.disks.iter().zip(&targets) {
+        ensure!(own.contains(t), "{} ya no es un disco de esta máquina: agregalo en la configuración para restaurar", t.display());
+        ensure!(Path::new(&d.file).file_name() == Some(d.file.as_ref()), "snapshot inválido: {:?}", d.file);
+    }
     // Fail before touching anything if a disk is open anywhere (a running VM, another program).
     for t in &targets {
         if t.exists() {
@@ -170,9 +181,17 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
             copy_sparse(&dir.join(&d.file), &tmp, &mut |n| progress(done + n, total))?;
             done += d.size_bytes;
         }
-        for (tmp, t) in staged.iter().zip(&targets) {
-            std::fs::rename(tmp, t).with_context(|| format!("reemplazando {}", t.display()))?;
+        let pending = vm.dir.join(PENDING_FILE);
+        write_atomic(&pending, id.as_bytes())?;
+        for (i, (tmp, t)) in staged.iter().zip(&targets).enumerate() {
+            if let Err(e) = move_patiently(tmp, t) {
+                if i == 0 {
+                    let _ = std::fs::remove_file(&pending); // all the disks are still the old ones
+                }
+                return Err(e).with_context(|| format!("reemplazando {}", t.display()));
+            }
         }
+        std::fs::remove_file(&pending)?;
         Ok(())
     })();
     if result.is_err() {
@@ -183,9 +202,25 @@ pub fn restore(vm: &Vm, id: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<
     result
 }
 
+/// Fails if a restore ended halfway: some disks are from the snapshot and some are not, and a system that uses several
+/// must not start like that.
+pub fn check_whole(vm: &Vm) -> Result<()> {
+    match std::fs::read_to_string(vm.dir.join(PENDING_FILE)) {
+        Ok(id) => bail!("la restauración del snapshot {id} quedó a medias: restauralo de nuevo para que todos los discos sean del mismo momento"),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Deletes the copies of a restore that died before it used them.
+pub(crate) fn remove_staged(vm: &Vm) {
+    for d in vm.config.disks.iter().filter(|d| !d.read_only && d.bus != crate::DiskBus::Cdrom) {
+        let _ = std::fs::remove_file(sibling(&vm.resolve_disk(d), "restoring"));
+    }
+}
+
 pub fn delete(vm: &Vm, id: &str) -> Result<()> {
-    let dir = snapshot_dir(vm, id)?;
-    std::fs::remove_dir_all(&dir).with_context(|| format!("borrando {}", dir.display()))
+    snapshot_dir(vm, id)?;
+    delete_dir(&snapshots_dir(vm), id)
 }
 
 /// Disk space the snapshot really uses (sparse files count only their allocated parts on
@@ -346,6 +381,50 @@ mod tests {
         assert!(delete(&vm, &s.id).is_err());
         assert!(delete(&vm, "..").is_err());
         assert!(restore(&vm, "nope", &mut |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn restore_leaves_disks_of_other_vms_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut vm = vm_with_disks(tmp.path());
+        let outside = tmp.path().join("outside.img");
+        poke(&outside, 0, b"mine");
+        let s = take(&vm, "x", false, &mut |_, _| {}).unwrap();
+        vm.config.disks.remove(1); // and now another VM has it
+        poke(&outside, 0, b"hers");
+        poke(&vm.dir.join("a.img"), 0, b"new");
+        assert!(restore(&vm, &s.id, &mut |_, _| {}).is_err());
+        assert_eq!(peek(&outside, 0, 4), b"hers");
+        assert_eq!(peek(&vm.dir.join("a.img"), 0, 3), b"new");
+    }
+
+    #[test]
+    fn a_restore_that_died_halfway_is_noticed_and_can_be_repeated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vm = vm_with_disks(tmp.path());
+        let s = take(&vm, "x", false, &mut |_, _| {}).unwrap();
+        check_whole(&vm).unwrap();
+        std::fs::write(vm.dir.join(PENDING_FILE), &s.id).unwrap();
+        let staged = sibling(&tmp.path().join("outside.img"), "restoring");
+        std::fs::write(&staged, "half").unwrap();
+        assert!(check_whole(&vm).unwrap_err().to_string().contains(&s.id));
+        restore(&vm, &s.id, &mut |_, _| {}).unwrap();
+        check_whole(&vm).unwrap();
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn a_half_made_snapshot_is_not_listed_and_goes_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vm = vm_with_disks(tmp.path());
+        let s = take(&vm, "x", false, &mut |_, _| {}).unwrap();
+        let half = snapshots_dir(&vm).join(".new-20260101-000000");
+        std::fs::create_dir(&half).unwrap();
+        std::fs::copy(snapshots_dir(&vm).join(&s.id).join(INFO_FILE), half.join(INFO_FILE)).unwrap();
+        assert_eq!(list(&vm).len(), 1);
+        Library::new(tmp.path()).remove_leftovers();
+        assert!(!half.exists());
+        assert_eq!(list(&vm).len(), 1);
     }
 
     #[test]

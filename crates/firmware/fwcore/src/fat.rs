@@ -4,8 +4,12 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// Largest directory the FAT specification allows.
+const MAX_DIRECTORY: usize = 2 << 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FatError {
+    TooBig,
     Io,
     NotFat,
     NotFound,
@@ -133,7 +137,9 @@ impl<D: BlockRead> Fat<D> {
         let mut guard = 0u32;
         while let Some(cl) = c {
             guard += 1;
-            if guard > self.clusters + 1 {
+            // A directory has at most 2 MiB by the FAT specification. A loop would use up the heap well before it
+            // has gone over every cluster.
+            if cl < 2 || guard > self.clusters + 1 || out.len() >= MAX_DIRECTORY {
                 return Err(FatError::Corrupt);
             }
             let at = out.len();
@@ -277,7 +283,11 @@ impl<D: BlockRead> Fat<D> {
         Ok(total)
     }
 
-    pub fn read_file(&mut self, file: &DirEntry) -> Result<Vec<u8>, FatError> {
+    /// Reads a whole file of at most `max` bytes: the size comes from the disk, which may be damaged, and memory is short.
+    pub fn read_file(&mut self, file: &DirEntry, max: usize) -> Result<Vec<u8>, FatError> {
+        if file.size as usize > max {
+            return Err(FatError::TooBig);
+        }
         let mut v = vec![0u8; file.size as usize];
         let n = self.read_at(file, 0, &mut v)?;
         v.truncate(n);
@@ -341,16 +351,16 @@ mod tests {
         let p = Partition { start: parts[0].first_lba, len: parts[0].sectors(), dev: &mut dev };
         let mut fat = Fat::open(p).unwrap();
         let f = fat.lookup(r"\sharpnessvm\BOOT.TOML").unwrap();
-        assert_eq!(fat.read_file(&f).unwrap(), b"timeout_ms = 1000\n");
+        assert_eq!(fat.read_file(&f, 1 << 24).unwrap(), b"timeout_ms = 1000\n");
         let k = fat.lookup("/alpine/vmlinuz-virt").unwrap();
         assert_eq!(k.size as usize, big.len());
-        assert_eq!(fat.read_file(&k).unwrap(), big);
+        assert_eq!(fat.read_file(&k, 1 << 24).unwrap(), big);
         // Unaligned partial read.
         let mut buf = vec![0u8; 5000];
         let n = fat.read_at(&k, 1000, &mut buf).unwrap();
         assert_eq!(&buf[..n], &big[1000..6000]);
         let l = fat.lookup("/a-very-long-file-name-that-needs-several-lfn-entries.txt").unwrap();
-        assert_eq!(fat.read_file(&l).unwrap(), b"long");
+        assert_eq!(fat.read_file(&l, 1 << 24).unwrap(), b"long");
         assert_eq!(fat.lookup("/nope"), Err(FatError::NotFound));
         let dir = fat.lookup("/EFI/BOOT").unwrap();
         assert!(dir.is_dir);
@@ -358,21 +368,25 @@ mod tests {
     }
 
     /// A 1.44 MB floppy like the boot image of Windows DVDs, with a file whose clusters are not contiguous.
-    #[test]
-    fn fat12_floppy() {
+    fn floppy(chain: &[(usize, u32)]) -> Vec<u8> {
         let mut d = vec![0u8; 2880 * 512];
         d[11..13].copy_from_slice(&512u16.to_le_bytes());
         (d[13], d[14], d[16], d[17], d[22]) = (1, 1, 2, 224, 9);
         d[19..21].copy_from_slice(&2880u16.to_le_bytes());
         (d[510], d[511]) = (0x55, 0xAA);
-        // Entries 340..344 straddle the first FAT sector (byte 510 = entry 340).
-        let chain = [(340usize, 341u32), (341, 343), (343, 0xFFF)];
-        for (c, v) in chain {
+        for &(c, v) in chain {
             let o = 512 + c * 3 / 2;
             let shift = 4 * (c & 1);
             let old = u16le(&d, o) as u32 & !(0xFFF << shift);
             d[o..o + 2].copy_from_slice(&((old | v << shift) as u16).to_le_bytes());
         }
+        d
+    }
+
+    #[test]
+    fn fat12_floppy() {
+        // Entries 340..344 straddle the first FAT sector (byte 510 = entry 340).
+        let mut d = floppy(&[(340, 341), (341, 343), (343, 0xFFF)]);
         let root = 19 * 512;
         d[root..root + 11].copy_from_slice(b"BOOT    BIN");
         d[root + 26..root + 28].copy_from_slice(&340u16.to_le_bytes());
@@ -383,8 +397,19 @@ mod tests {
         }
         let mut fat = Fat::open(MemDisk(d)).unwrap();
         let f = fat.lookup(r"\boot.bin").unwrap();
-        let b = fat.read_file(&f).unwrap();
+        let b = fat.read_file(&f, 1 << 24).unwrap();
         assert_eq!((b.len(), b[0], b[511], b[512], b[1023], b[1024], b[1299]), (1300, 1, 1, 2, 2, 3, 3));
+    }
+
+    #[test]
+    fn damaged_disks_end_in_an_error() {
+        let mut fat = Fat::open(MemDisk(floppy(&[(340, 341), (341, 340)]))).unwrap();
+        // A directory whose clusters go round in circles.
+        let looped = DirEntry { name: String::new(), is_dir: true, size: 0, first_cluster: 340 };
+        assert_eq!(fat.read_dir(&looped), Err(FatError::Corrupt));
+        assert_eq!(fat.read_dir(&DirEntry { first_cluster: 1, ..looped }), Err(FatError::Corrupt));
+        let huge = DirEntry { name: String::new(), is_dir: false, size: u32::MAX, first_cluster: 340 };
+        assert_eq!(fat.read_file(&huge, 1 << 20), Err(FatError::TooBig));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use tgsi::{StreamOutput, StreamOutputInfo};
 /// Guests use one sub-context per GL context of an application.
 const MAX_SUBS: usize = 256;
 /// Longest shader text; Mesa's largest are a few hundred kilobytes.
-const MAX_SHADER: usize = 16 << 20;
+const MAX_SHADER: usize = 4 << 20;
 
 pub struct Shared<'a> {
     pub scratch: &'a mut Scratch,
@@ -662,10 +662,7 @@ impl Ctx {
             }
             _ => return bad("object type"),
         };
-        let sub = self.sub()?;
-        sub.destroy_object(handle);
-        sub.objects.insert(handle, o);
-        Ok(())
+        self.sub()?.insert_object(handle, o)
     }
 
     fn create_shader(&mut self, handle: u32, p: &[u32]) -> Result<(), Error> {
@@ -720,9 +717,7 @@ fn finish_shader(sub: &mut Sub, st: usize, l: LongShader) -> Result<(), Error> {
     let Some(end) = end else { return bad("shader text is not terminated") };
     let Ok(text) = std::str::from_utf8(&l.text[..end]) else { return bad("shader text") };
     let s = Rc::new(Selector::new(st, text, l.so, l.local_mem));
-    sub.destroy_object(l.handle);
-    sub.objects.insert(l.handle, Object::Shader(s));
-    Ok(())
+    sub.insert_object(l.handle, Object::Shader(s))
 }
 
 fn stream_output(p: &[u32]) -> Result<StreamOutputInfo, Error> {

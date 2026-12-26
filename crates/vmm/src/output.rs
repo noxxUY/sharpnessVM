@@ -3,6 +3,10 @@
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 
+/// Output waiting for a sink that is stuck (a console with text selected stops). More than this is dropped: the guest
+/// must not be able to use up the memory of the host.
+const MAX_WAITING: usize = 4 << 20;
+
 struct State {
     buf: Vec<u8>,
     closed: bool,
@@ -49,6 +53,9 @@ impl Write for AsyncWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         let (m, cv) = &*self.shared;
         let mut st = m.lock().unwrap();
+        if st.buf.len() + data.len() > MAX_WAITING {
+            return Ok(data.len());
+        }
         let was_empty = st.buf.is_empty();
         st.buf.extend_from_slice(data);
         if was_empty {

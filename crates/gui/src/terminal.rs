@@ -355,7 +355,7 @@ fn paint_terminal(
     let cursor_pos = {
         let row = cursor.point.line.0 + offset;
         (row >= 0 && (row as usize) < rows && cursor.point.column.0 < cols)
-            .then(|| (row as usize, cursor.point.column.0))
+            .then_some((row as usize, cursor.point.column.0))
     };
     let _ = (Point::<Line, Column>::default, hide_cursor);
 

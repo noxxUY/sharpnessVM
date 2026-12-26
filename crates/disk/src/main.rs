@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use disk::{
-    BootDiskSpec, create_boot_disk, extract_alpine_iso, fetch_alpine, fetch_alpine_iso, list_esp,
+    BootDiskSpec, create_boot_disk, fetch_alpine, list_esp,
 };
 use std::path::PathBuf;
 
@@ -95,9 +95,7 @@ fn parse_size(input: &str) -> std::result::Result<u64, String> {
         .ok_or_else(|| format!("invalid size: {input}"))
 }
 
-/// ISO boot modules plus the ESP boot media used by SharpnessVM. The console goes to the screen
-/// (`tty0`) and to COM1; the serial port is listed last so it stays `/dev/console`.
-const ALPINE_CMDLINE: &str = "console=tty0 console=ttyS0,115200 modules=loop,squashfs,sd-mod,usb-storage,virtio_pci,virtio_blk quiet alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
+/// Alpine's network payload has no packages: it starts a rescue shell, unless `--cmdline` says where to get them.
 const NETBOOT_CMDLINE: &str = "console=tty0 console=ttyS0,115200 modules=loop,squashfs,sd-mod,vfat,virtio_pci,virtio_blk alpine_dev=vda1:vfat modloop=/alpine/modloop-virt";
 
 fn main() -> Result<()> {
@@ -135,24 +133,19 @@ fn main() -> Result<()> {
             netboot,
             entries,
         } => {
-            let mut spec = BootDiskSpec::new(out, size);
-            if netboot {
+            let mut spec = if netboot {
                 let dir = fetch_alpine("guest/alpine", version.as_deref())?;
+                let mut spec = BootDiskSpec::new(out, size);
                 spec.kernel = Some(dir.join("vmlinuz-virt"));
                 spec.initrd = Some(dir.join("initramfs-virt"));
                 spec.modloop = Some(dir.join("modloop-virt"));
-                spec.cmdline = cmdline.unwrap_or_else(|| NETBOOT_CMDLINE.into());
+                spec.cmdline = NETBOOT_CMDLINE.into();
+                spec
             } else {
-                let iso = fetch_alpine_iso("guest/alpine", version.as_deref())?;
-                let version_dir = iso.parent().context("ISO cache has no version directory")?;
-                let root = extract_alpine_iso(&iso, version_dir.join("iso-root"))?;
-                spec.kernel = Some(root.join("boot/vmlinuz-virt"));
-                spec.initrd = Some(root.join("boot/initramfs-virt"));
-                spec.modloop = Some(root.join("boot/modloop-virt"));
-                spec.alpine_root = Some(root);
-                spec.kernel_esp_path = "\\alpine\\vmlinuz-virt".into();
-                spec.initrd_esp_path = "\\alpine\\initramfs-virt".into();
-                spec.cmdline = cmdline.unwrap_or_else(|| ALPINE_CMDLINE.into());
+                disk::alpine_disk("guest/alpine", version.as_deref(), out, size)?
+            };
+            if let Some(c) = cmdline {
+                spec.cmdline = c;
             }
             spec.extra_entries = entries;
             create_boot_disk(&spec)?;

@@ -128,16 +128,16 @@ impl Manager {
     fn can(&self) -> Can {
         let any = self.selected_vm().is_some();
         let st = self.selected.as_deref().map_or(RunState::Stopped, |n| self.state_of(n));
+        let copying = self.selected.as_deref().is_some_and(|n| self.is_copying(n));
         Can {
             any,
-            start: any && !st.active(),
+            start: any && !st.active() && !copying,
             show: any && st.active(),
-            // A snapshot holds the machine still while it copies the disks.
-            pause: matches!(st, RunState::Running | RunState::Paused) && self.snap_busy.lock().unwrap().is_none(),
+            pause: matches!(st, RunState::Running | RunState::Paused) && !copying,
             paused: st == RunState::Paused,
             stop: matches!(st, RunState::Running | RunState::Paused | RunState::Starting),
-            edit: any && !st.active(),
-            snapshot: any && self.snap_busy.lock().unwrap().is_none() && !matches!(st, RunState::Starting | RunState::Stopping),
+            edit: any && !st.active() && !copying,
+            snapshot: any && !copying && self.snap_busy.lock().unwrap().is_none() && !matches!(st, RunState::Starting | RunState::Stopping),
         }
     }
 
@@ -190,7 +190,7 @@ impl Manager {
                 tool("start", "Iniciar", "icons/play.svg", can.start, |m, vm, _, cx| m.start(vm, cx)).primary()
             })
             .child(if can.paused {
-                tool("pause", "Reanudar", "icons/play.svg", true, |m, vm, _, cx| m.toggle_pause(vm, cx)).ghost()
+                tool("pause", "Reanudar", "icons/play.svg", can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)).ghost()
             } else {
                 tool("pause", "Pausar", "icons/pause.svg", can.pause, |m, vm, _, cx| m.toggle_pause(vm, cx)).ghost()
             })

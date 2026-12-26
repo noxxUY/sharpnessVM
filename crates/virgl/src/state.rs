@@ -13,6 +13,12 @@ use std::rc::Rc;
 use tgsi::{ShaderKey, VariantInfo};
 
 pub const MAX_VIEWS: usize = 32;
+/// Contexts and sub-contexts of the whole guest; the driver keeps megabytes for each.
+const MAX_CONTEXTS: usize = 1024;
+const MAX_OBJECTS: usize = 1 << 17;
+const MAX_XFBS: usize = 256;
+/// Linked programs kept; those of shader variants that are gone are not told apart.
+const MAX_PROGRAMS: usize = 4096;
 
 const D_BLEND: u32 = 1 << 0;
 const D_DEPTH: u32 = 1 << 1;
@@ -99,6 +105,13 @@ pub struct DrawInfo {
     pub indirect: Option<Indirect>,
 }
 
+impl DrawInfo {
+    /// Number of vertices or indices, and the first. The count may come from a stream output target.
+    fn vertices(&self) -> (u32, u32) {
+        if self.so_count != 0 { (self.so_count, 0) } else { (self.count, self.start) }
+    }
+}
+
 pub struct Indirect {
     pub res: Rc<Resource>,
     pub offset: u32,
@@ -182,6 +195,10 @@ fn put<T: Default + Clone>(v: &mut Vec<T>, i: usize, x: T) {
 impl Sub {
     /// Creates the GL context and leaves it current.
     pub fn new(host: Rc<Host>) -> Result<Self, Error> {
+        // Every context and sub-context holds the host once.
+        if Rc::strong_count(&host) > MAX_CONTEXTS {
+            return bad("too many GL contexts");
+        }
         let Some(ctx) = host.wgl.create_context() else { return bad("cannot create a GL context") };
         if !host.wgl.make_current(&ctx) {
             host.wgl.delete_context(ctx);
@@ -447,6 +464,15 @@ impl Sub {
         self.dirty |= D_FRAMEBUFFER;
     }
 
+    pub fn insert_object(&mut self, handle: u32, o: Object) -> Result<(), Error> {
+        self.destroy_object(handle);
+        if self.objects.len() >= MAX_OBJECTS {
+            return bad("too many objects");
+        }
+        self.objects.insert(handle, o);
+        Ok(())
+    }
+
     pub fn destroy_object(&mut self, handle: u32) {
         match self.objects.remove(&handle) {
             Some(Object::Shader(s)) => {
@@ -502,6 +528,9 @@ impl Sub {
                     targets,
                     state: std::cell::Cell::new(XfbState::NeedBegin),
                 });
+                if self.xfbs.len() >= MAX_XFBS {
+                    self.xfbs.remove(0);
+                }
                 self.xfbs.push(x.clone());
                 x
             }
@@ -1042,6 +1071,9 @@ impl Sub {
         let fs_outputs = variants[FS].as_ref().map_or(0, |v| v.glsl.shader_info.num_outputs);
         let dual = self.blend.is_dual() && fs_outputs > 1;
         let limits = &self.host.unit_limits;
+        if self.programs.len() >= MAX_PROGRAMS {
+            self.programs.clear();
+        }
         self.programs
             .entry((uids, dual))
             .or_insert_with(|| Program::link(&variants, dual, limits).map(Rc::new))
@@ -1286,7 +1318,7 @@ impl Sub {
                     2 => gl::UNSIGNED_SHORT,
                     _ => gl::UNSIGNED_INT,
                 };
-                let end = u64::from(self.index_offset) + u64::from(self.index_size) * u64::from(info.count);
+                let end = u64::from(self.index_offset) + u64::from(self.index_size) * u64::from(info.vertices().0);
                 if info.indirect.is_none() && end > u64::from(res.args.width) {
                     return;
                 }
@@ -1323,7 +1355,7 @@ impl Sub {
         let signed = |v: u32| GLsizei::try_from(v).unwrap_or(0);
         // The guest sends 0 for draws that are not instanced.
         let instances = signed(info.instance_count.max(1));
-        let (count, start) = if info.so_count != 0 { (info.so_count, 0) } else { (info.count, info.start) };
+        let (count, start) = info.vertices();
         let (count, start) = (signed(count), signed(start));
         // SAFETY: the index range was checked by the caller.
         unsafe {
@@ -1375,6 +1407,9 @@ impl Sub {
         }
         let Some(v) = self.stages[CS].shader.as_ref().and_then(|s| s.current.borrow().clone()) else { return };
         let limits = &self.host.unit_limits;
+        if self.cs_programs.len() >= MAX_PROGRAMS {
+            self.cs_programs.clear();
+        }
         let program = self
             .cs_programs
             .entry(v.uid)

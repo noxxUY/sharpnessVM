@@ -8,6 +8,9 @@ use devices::{StopReason, VmControl};
 use hv::whp::Whp;
 use library::Vm;
 use vmm::{DiskConfig, Machine, MachineConfig};
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::Threading::GetCurrentProcess;
 
 /// The host side of a machine that is about to run.
 #[derive(Clone)]
@@ -19,9 +22,34 @@ pub struct Handles {
     pub pointer: Option<devices::virtio::input::PointerInput>,
 }
 
+/// What the process may use on top of the guest's RAM; most of it is for the graphics driver.
+const HOST_MEMORY: u64 = 8 << 30;
+
+/// The devices limit what a guest can make them allocate. This is for what they miss: such a guest ends its own VM
+/// instead of leaving the whole computer without memory.
+fn limit_memory(guest: u64) {
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    info.ProcessMemoryLimit = guest.saturating_add(HOST_MEMORY) as usize;
+    let size = size_of_val(&info) as u32;
+    // SAFETY: `info` is what this class of information asks for. The job lives as long as the process is in it.
+    let limited = unsafe {
+        CreateJobObjectW(None, None).and_then(|job| {
+            let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size);
+            let result = set.and_then(|()| AssignProcessToJobObject(job, GetCurrentProcess()));
+            let _ = CloseHandle(job);
+            result
+        })
+    };
+    if let Err(e) = limited {
+        log::warn!("the memory of the VM process is not limited: {e}");
+    }
+}
+
 /// Runs `vm` until it stops for good. `serial` makes the sink for COM1, and `ready` gets the handles of every machine
 /// that is built (a guest reset builds a new one).
 pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(Handles)) -> Result<StopReason> {
+    library::snapshot::check_whole(vm)?;
     let cfg = &vm.config;
     let fw_path = vm.firmware_path();
     let firmware = std::fs::read(&fw_path)
@@ -45,6 +73,7 @@ pub fn run(vm: &Vm, serial: impl Fn() -> Box<dyn Write + Send>, ready: impl Fn(H
     let local = |port| std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let hostfwd: Vec<_> = cfg.net.forwards.iter().map(|f| vmm::HostFwd { host: local(f.host), guest_port: f.guest }).collect();
     let whp = Whp::new().context("Windows Hypervisor Platform no está disponible")?;
+    limit_memory(cfg.memory_mib << 20);
     // A guest reset rebuilds the machine with the same disks (like pressing the reset button).
     loop {
         let machine = Machine::new(

@@ -78,6 +78,9 @@ impl Queue {
         if avail_idx == self.next_avail {
             return Ok(None);
         }
+        if avail_idx.wrapping_sub(self.next_avail) > self.size {
+            return Err(QueueError::Malformed("more buffers than the ring holds"));
+        }
         barrier(); // read ring entries only after seeing the index
         let slot = self.next_avail % self.size;
         let head = mem.read_u16(self.avail_ring + 4 + slot as u64 * 2)?;
@@ -86,6 +89,7 @@ impl Queue {
         let mut descs = Vec::new();
         let (mut table, mut table_len, mut i) = (self.desc_table, self.size, head);
         let mut budget = self.size as usize + 1;
+        let mut indirect = false;
         loop {
             if i >= table_len {
                 return Err(QueueError::Malformed("descriptor index out of range"));
@@ -93,11 +97,13 @@ impl Queue {
             budget = budget.checked_sub(1).ok_or(QueueError::Malformed("descriptor loop"))?;
             let (addr, len, flags, next) = Self::read_desc(mem, table, i)?;
             if flags & DESC_F_INDIRECT != 0 {
-                if table != self.desc_table || len % 16 != 0 || len == 0 {
+                let entries = u16::try_from(len / 16).unwrap_or(0);
+                if indirect || len % 16 != 0 || entries == 0 {
                     return Err(QueueError::Malformed("bad indirect descriptor"));
                 }
+                indirect = true;
                 table = addr;
-                table_len = (len / 16) as u16;
+                table_len = entries;
                 budget = table_len as usize + 1;
                 i = 0;
                 continue;
@@ -197,5 +203,30 @@ mod tests {
         q.push_used(&mem, 0, 513).unwrap();
         assert_eq!(mem.read_u16(0x3002).unwrap(), 1);
         assert_eq!(mem.read_u32(0x3008).unwrap(), 513);
+    }
+
+    #[test]
+    fn hostile_rings_end_in_an_error() {
+        let mem = TestMemory::new(0x200000);
+        let ring = || Queue { desc_table: 0x1000, avail_ring: 0x2000, used_ring: 0x3000, ready: true, ..Queue::new(8) };
+        let first = |addr: u64, len: u32, flags: u16| {
+            mem.write_bytes(0x1000, &addr.to_le_bytes()).unwrap();
+            mem.write_u32(0x1008, len).unwrap();
+            mem.write_u16(0x100C, flags).unwrap();
+        };
+        mem.write_u16(0x2002, 1).unwrap();
+        // An indirect table that is the descriptor table itself: it leads back to the same descriptor for ever.
+        first(0x1000, 128, DESC_F_INDIRECT);
+        assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed(_))));
+        // 65536 entries do not fit the 16-bit index.
+        first(0x10000, 65536 * 16, DESC_F_INDIRECT);
+        assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed(_))));
+        // A descriptor that is its own successor.
+        first(0x4000, 16, DESC_F_NEXT);
+        assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed(_))));
+        first(0x4000, 16, 0);
+        assert!(ring().pop(&mem).unwrap().is_some());
+        mem.write_u16(0x2002, 9).unwrap();
+        assert!(matches!(ring().pop(&mem), Err(QueueError::Malformed(_))));
     }
 }

@@ -85,6 +85,8 @@ pub struct Manager {
     selftest: Option<SelfTest>,
     /// Progress line of a snapshot being taken or restored in the background.
     pub(crate) snap_busy: Arc<Mutex<Option<String>>>,
+    /// VMs whose disks are being copied or replaced in the background: they must not run meanwhile.
+    copying: Vec<String>,
     /// Snapshots of the selected VM (with the disk space each uses), and which VM they belong to.
     pub(crate) snapshots: Vec<(Snapshot, u64)>,
     pub(crate) snapshots_of: Option<String>,
@@ -170,6 +172,7 @@ impl Manager {
         let snapshot_test = selftest_snapshot_vm.is_some();
         let mut this = Self { window: None, requests, looked: Instant::now(), lib, vms, selected, runtimes: HashMap::new(), creating: Arc::new(Mutex::new(None)), flash: None,
             snap_busy: Arc::new(Mutex::new(None)),
+            copying: Vec::new(),
             snapshots: Vec::new(),
             snapshots_of: None,
             disk_sizes: Vec::new(),
@@ -246,6 +249,9 @@ impl Manager {
     fn refresh(&mut self) {
         self.snapshots_of = None;
         self.vms = self.lib.list();
+        if let Some((name, why)) = self.lib.broken().into_iter().next() {
+            self.flash = Some(format!("No se puede leer la máquina «{name}»: {why}"));
+        }
         if self.selected.as_ref().is_none_or(|s| !self.vms.iter().any(|v| &v.config.name == s)) {
             self.selected = self.vms.first().map(|v| v.config.name.clone());
         }
@@ -258,6 +264,25 @@ impl Manager {
 
     pub(crate) fn state_of(&self, name: &str) -> RunState {
         self.runtimes.get(name).map_or(RunState::Stopped, |r| r.state)
+    }
+
+    /// True while the disks of the VM are being copied or replaced.
+    pub(crate) fn is_copying(&self, name: &str) -> bool {
+        self.copying.iter().any(|n| n == name)
+    }
+
+    /// Like [`Manager::is_copying`], and tells the user to wait.
+    fn wait_for_copy(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let copying = self.is_copying(name);
+        if copying {
+            self.flash = Some(format!("Esperá a que termine la copia de los discos de «{name}»"));
+            cx.notify();
+        }
+        copying
+    }
+
+    fn copy_ended(&mut self, name: &str) {
+        self.copying.retain(|n| n != name);
     }
 
     /// Drains VM events; runs every 100 ms.
@@ -296,7 +321,7 @@ impl Manager {
                     }
                     Ok(Event::Exited(r)) => {
                         rt.stopped_at = Some(Instant::now());
-                        rt.note = Some(describe(&r)).filter(|_| !matches!(r, Ok(StopReason::HostRequest)));
+                        rt.note = (!matches!(r, Ok(StopReason::HostRequest))).then(|| describe(&r));
                         rt.failed = matches!(r, Err(_) | Ok(StopReason::Error(_)));
                         rt.state = RunState::Stopped;
                         rt.control = None;
@@ -606,7 +631,7 @@ impl Manager {
                 if let Some(rt) = rt {
                     let s = rt.screen.read(cx);
                     match (st.menu_mode, s.lit_pixels()) {
-                        (Some(before), _) if before == (1024, 768) => {
+                        (Some((1024, 768)), _) => {
                             println!("selftest: the menu was already 1024x768, nothing to switch");
                             self.stop(&st.vm, cx);
                             st.stage = 3;
@@ -775,7 +800,7 @@ impl Manager {
     pub(crate) fn start(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(vm) = self.vms.iter().find(|v| v.config.name == name).cloned() else { return };
         let name = vm.config.name.clone();
-        if self.state_of(&name).active() || self.quit_by.is_some() {
+        if self.state_of(&name).active() || self.quit_by.is_some() || self.wait_for_copy(&name, cx) {
             return;
         }
         self.follow(&vm, client::start(&vm.dir), cx);
@@ -815,9 +840,9 @@ impl Manager {
     pub(crate) fn stop(&mut self, name: &str, cx: &mut Context<Self>) {
         if let Some(rt) = self.runtimes.get_mut(name) {
             if rt.state.active() && rt.state != RunState::Stopping {
-                match &rt.control {
-                    Some(c) => c.stop(),
-                    None => {} // still starting: stop as soon as it is ready
+                // Without a control it is still starting, and stops as soon as it is ready.
+                if let Some(c) = &rt.control {
+                    c.stop();
                 }
                 rt.state = RunState::Stopping;
                 cx.notify();
@@ -827,6 +852,9 @@ impl Manager {
 
     /// Presses the reset button of the VM.
     pub(crate) fn reset(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.wait_for_copy(name, cx) {
+            return;
+        }
         if let Some(rt) = self.runtimes.get_mut(name).filter(|r| matches!(r.state, RunState::Running | RunState::Paused)) {
             if let Some(c) = &rt.control {
                 c.reset();
@@ -886,6 +914,9 @@ impl Manager {
         if self.state_of(name).active() {
             return Err("Apagá la VM para cambiar su configuración".into());
         }
+        if self.is_copying(name) {
+            return Err("Esperá a que termine la copia de los discos".into());
+        }
         let Some(vm) = self.vms.iter().find(|v| v.config.name == name) else { return Err("La VM ya no existe".into()) };
         let new = Vm { dir: vm.dir.clone(), config: VmConfig { name: name.to_string(), ..config.clone() } };
         let mut created = Vec::new();
@@ -915,6 +946,10 @@ impl Manager {
     }
 
     pub(crate) fn toggle_pause(&mut self, name: &str, cx: &mut Context<Self>) {
+        // A snapshot holds the machine still while it copies the disks.
+        if self.wait_for_copy(name, cx) {
+            return;
+        }
         let Some(rt) = self.runtimes.get_mut(name) else { return };
         let Some(control) = rt.control.clone() else { return };
         // The new state shows when the engine tells about it.
@@ -1001,6 +1036,8 @@ impl Manager {
             }
         };
         let label = name.trim().to_string();
+        let copied = vm.config.name.clone();
+        self.copying.push(copied.clone());
         *self.snap_busy.lock().unwrap() = Some(format!("Guardando el snapshot «{label}»…"));
         let busy = self.snap_busy.clone();
         let task = cx.background_spawn(async move {
@@ -1025,6 +1062,7 @@ impl Manager {
             let result = task.await;
             *busy.lock().unwrap() = None;
             let _ = this.update(cx, |m, cx| {
+                m.copy_ended(&copied);
                 m.flash = Some(match result {
                     Ok(n) => format!("Snapshot «{n}» guardado"),
                     Err(e) => format!("No se pudo guardar el snapshot: {e}"),
@@ -1065,6 +1103,11 @@ impl Manager {
         if self.snap_busy.lock().unwrap().is_some() {
             return;
         }
+        let copied = vm.config.name.clone();
+        if self.wait_for_copy(&copied, cx) {
+            return;
+        }
+        self.copying.push(copied.clone());
         *self.snap_busy.lock().unwrap() = Some("Restaurando el snapshot…".into());
         let busy = self.snap_busy.clone();
         let task = cx.background_spawn(async move {
@@ -1080,6 +1123,7 @@ impl Manager {
             let result = task.await;
             *busy.lock().unwrap() = None;
             let _ = this.update(cx, |m, cx| {
+                m.copy_ended(&copied);
                 m.flash = Some(match result {
                     Ok(n) => format!("Se restauró «{n}»: los discos volvieron a ese punto"),
                     Err(e) => format!("No se pudo restaurar: {e}"),
@@ -1130,6 +1174,10 @@ impl Manager {
                 .footer(footer("Eliminar", true))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |m, cx| {
+                        // It may have been started (from the tray icon) since the question came up.
+                        if m.state_of(&name).active() || m.wait_for_copy(&name, cx) {
+                            return;
+                        }
                         match m.lib.delete(&name) {
                             Ok(()) => {
                                 m.runtimes.remove(&name);
@@ -1181,8 +1229,12 @@ impl Manager {
         if self.names().iter().any(|n| n.eq_ignore_ascii_case(&name)) {
             return Err(format!("Ya hay una máquina llamada «{name}»"));
         }
+        if self.state_of(&vm.config.name).active() || self.is_copying(&vm.config.name) {
+            return Err("La máquina tiene que estar apagada y sin copias en curso".into());
+        }
         let (lib, vm, to) = (self.lib.clone(), vm.clone(), name.clone());
-        self.build(format!("Duplicando «{}»…", vm.config.name), format!("Se creó «{name}»"), cx, move |progress| {
+        let copied = vm.config.name.clone();
+        self.build(Some(copied), format!("Duplicando «{}»…", vm.config.name), format!("Se creó «{name}»"), cx, move |progress| {
             lib.duplicate(&vm, &to, &mut |done, total| progress(format!("Duplicando «{}»… {}%", vm.config.name, done * 100 / total.max(1))))
         })
     }
@@ -1200,16 +1252,17 @@ impl Manager {
 
     pub(crate) fn create_vm(&mut self, opts: NewVm, cx: &mut Context<Self>) {
         let (lib, name) = (self.lib.clone(), opts.name.clone());
-        let r = self.build(format!("Creando «{name}»…"), format!("Se creó «{name}»"), cx, move |progress| lib.create(opts, &mut |s| progress(s.to_string())));
+        let r = self.build(None, format!("Creando «{name}»…"), format!("Se creó «{name}»"), cx, move |progress| lib.create(opts, &mut |s| progress(s.to_string())));
         if let Err(e) = r {
             self.flash = Some(e);
             cx.notify();
         }
     }
 
-    /// Makes a VM in the background with `work`, one at a time, and selects it.
+    /// Makes a VM in the background with `work`, one at a time, and selects it. `source` is the VM it copies.
     fn build(
         &mut self,
+        source: Option<String>,
         starting: String,
         done: String,
         cx: &mut Context<Self>,
@@ -1219,6 +1272,7 @@ impl Manager {
             return Err("Ya hay una máquina creándose, esperá a que termine".into());
         }
         *self.creating.lock().unwrap() = Some(starting);
+        self.copying.extend(source.clone());
         let progress = self.creating.clone();
         let task = cx.background_spawn(async move { work(&|s| *progress.lock().unwrap() = Some(s)).map(|v| v.config.name) });
         let creating = self.creating.clone();
@@ -1226,6 +1280,9 @@ impl Manager {
             let result = task.await;
             *creating.lock().unwrap() = None;
             let _ = this.update(cx, |m, cx| {
+                if let Some(name) = source {
+                    m.copy_ended(&name);
+                }
                 match result {
                     Ok(name) => {
                         m.flash = Some(done);

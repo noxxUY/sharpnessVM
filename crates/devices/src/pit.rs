@@ -182,10 +182,11 @@ impl Pit {
     pub fn next_irq_deadline(&self) -> Option<Instant> {
         let c = &self.ch[0];
         let start = c.start?;
-        let period = Duration::from_nanos(c.period() * 1_000_000_000 / PIT_HZ);
+        let nanos = c.period() * 1_000_000_000 / PIT_HZ;
+        let period = Duration::from_nanos(nanos);
         match c.mode {
             0 if self.irq_fired == 0 => Some(start + period),
-            2 | 3 => Some(start + period * (self.irq_fired as u32 + 1)),
+            2 | 3 => Some(start + Duration::from_nanos(nanos * (self.irq_fired + 1))),
             _ => None,
         }
     }

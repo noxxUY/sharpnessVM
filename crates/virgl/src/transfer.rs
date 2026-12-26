@@ -29,6 +29,13 @@ impl Span {
         }
         let bytes = u64::from(res.desc.block_bytes);
         let (lw, lh, _) = res.level_size(t.level);
+        // GL refuses parts of compressed blocks, except at the edges of the level.
+        let whole = |at: u32, n: u32, size: u32, block: u32| {
+            at.is_multiple_of(block) && (n.is_multiple_of(block) || at + n == size)
+        };
+        if !whole(b.x, b.w, lw, res.desc.block_w.max(1)) || !whole(b.y, b.h, lh, res.desc.block_h.max(1)) {
+            return Err(Error::Invalid("transfer box cuts a compressed block"));
+        }
         let (cols, rows) = res.desc.blocks(b.w, b.h);
         let (level_cols, level_rows) = res.desc.blocks(lw, lh);
         let row = u64::from(cols) * bytes;
